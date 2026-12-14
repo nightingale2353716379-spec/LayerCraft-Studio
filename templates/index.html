@@ -5,15 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
   <link rel="icon" type="image/png" href="/static/img/logo.png?v=4.0" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=5.0" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=5.1" />
 </head>
 <body data-theme="dark" data-layout="ps" data-font-scale="md">
   <!-- PS 风格软件顶部主菜单栏 -->
   <nav class="app-menubar" aria-label="软件主菜单">
     <div class="menubar-left">
-      <div class="menubar-nav-group" role="group" aria-label="视图历史导航">
-        <button id="btnNavBack" class="menu-nav-btn" title="返回上一视图 / 工程 (Alt+←)" disabled>←</button>
-        <button id="btnNavForward" class="menu-nav-btn" title="前进下一视图 / 工程 (Alt+→)" disabled>→</button>
+      <div class="menubar-nav-group" role="group" aria-label="层级导航">
+        <button id="btnNavBack" class="menu-nav-btn" title="返回上一级（退出 3D/全检 或 返回主页 · Alt+←）">←</button>
+        <button id="btnNavForward" class="menu-nav-btn" title="前进进入当前工程画布 (Alt+→)" disabled>→</button>
       </div>
       <button id="btnGoHome" class="menu-home-btn" title="切换至 LayerCraft Studio 主页 / 最近工程">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
@@ -147,8 +147,8 @@
           </div>
           <h1 class="ps-hero-title">欢迎使用 LayerCraft Studio</h1>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <button id="btnHomeReturnTop" class="btn" style="height:34px;padding:0 13px;font-size:13px">← 返回画布</button>
-            <button id="btnHomeSetupWizard" class="btn primary-soft" style="height:34px;padding:0 13px;font-size:13px">✨ 初始化设置引导</button>
+            <button id="btnHomeReturnTop" class="btn primary-soft" style="height:34px;padding:0 13px;font-size:13px">进入当前画布 →</button>
+            <button id="btnHomeSetupWizard" class="btn" style="height:34px;padding:0 13px;font-size:13px">✨ 初始化设置引导</button>
             <button id="btnHomeWatchFullVideo" class="btn" style="height:34px;padding:0 13px;font-size:13px">🎬 全功能宣传片</button>
           </div>
         </div>
@@ -1637,6 +1637,6 @@
   <!-- 小眼睛右键快捷菜单 -->
   <div id="eyeContextMenu" class="ctx-menu" role="menu" hidden></div>
 
-  <script type="module" src="/static/js/app.js?v=5.0"></script>
+  <script type="module" src="/static/js/app.js?v=5.1"></script>
 </body>
 </html>

@@ -1011,21 +1011,24 @@ input[type="range"] {
 /* --- PS 风格软件顶部主菜单栏（v5.0 更舒适尺寸 + 返回/前进导航 + 全局 UI 缩放调节） --- */
 .app-menubar {
   height: var(--menubar-h, 36px);
-  padding: 0 14px;
+  padding: 0 10px;
   background: var(--bg-subtle);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 13.5px;
+  gap: 8px;
+  font-size: 13px;
   user-select: none;
   position: relative;
   z-index: 80;
+  white-space: nowrap;
 }
 .menubar-left, .menubar-right {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+  flex-shrink: 0;
 }
 .menubar-nav-group {
   display: inline-flex;
@@ -2207,23 +2210,24 @@ body[data-font-scale="sm"] .modal-dialog { zoom: 0.92; }
 body[data-font-scale="md"] { --menubar-h: 36px; font-size: 13.5px; }
 body[data-font-scale="md"] .home-screen { zoom: 1.04; }
 
-body[data-font-scale="lg"] { --menubar-h: 40px; font-size: 15px; }
-body[data-font-scale="lg"] .app-menubar { font-size: 14.5px; }
-body[data-font-scale="lg"] .menu-trigger, body[data-font-scale="lg"] .menu-home-btn { height: 32px; font-size: 14.5px; }
+body[data-font-scale="lg"] { --menubar-h: 38px; font-size: 14.5px; }
+body[data-font-scale="lg"] .app-menubar { font-size: 13.5px; }
+body[data-font-scale="lg"] .menu-trigger, body[data-font-scale="lg"] .menu-home-btn { height: 29px; font-size: 13.5px; }
 body[data-font-scale="lg"] .home-screen,
 body[data-font-scale="lg"] .modal-dialog { zoom: 1.14; }
-body[data-font-scale="lg"] .btn { font-size: 13.5px; }
+body[data-font-scale="lg"] .btn { font-size: 13px; }
 body[data-font-scale="lg"] .layer-title { font-size: 14.5px; }
 body[data-font-scale="lg"] .layer-sub, body[data-font-scale="lg"] .hint-text { font-size: 12.5px; }
 
-body[data-font-scale="xl"] { --menubar-h: 44px; font-size: 16px; }
-body[data-font-scale="xl"] .app-menubar { font-size: 15.5px; }
-body[data-font-scale="xl"] .menu-trigger, body[data-font-scale="xl"] .menu-home-btn { height: 34px; font-size: 15.5px; }
+body[data-font-scale="xl"] { --menubar-h: 40px; font-size: 15px; }
+body[data-font-scale="xl"] .app-menubar { font-size: 14px; }
+body[data-font-scale="xl"] .menu-trigger, body[data-font-scale="xl"] .menu-home-btn { height: 30px; font-size: 14px; padding: 0 9px; }
 body[data-font-scale="xl"] .home-screen,
-body[data-font-scale="xl"] .modal-dialog { zoom: 1.26; }
-body[data-font-scale="xl"] .btn { font-size: 14.5px; height: 34px; }
-body[data-font-scale="xl"] .layer-title { font-size: 15.5px; }
-body[data-font-scale="xl"] .layer-sub, body[data-font-scale="xl"] .hint-text { font-size: 13.5px; }
+body[data-font-scale="xl"] .modal-dialog { zoom: 1.24; }
+body[data-font-scale="xl"] .btn { font-size: 13px; height: 30px; }
+body[data-font-scale="xl"] .project-select { max-width: 220px; height: 30px; }
+body[data-font-scale="xl"] .layer-title { font-size: 15px; }
+body[data-font-scale="xl"] .layer-sub, body[data-font-scale="xl"] .hint-text { font-size: 13px; }
 body[data-font-scale="xl"] .dock-btn span { font-size: 11px; }
 
 /* --- 黄金视觉中心核心行动坞（原红圈黄金空位：验收 / 交付全检 / 分层展示 / 导出 PSD） --- */

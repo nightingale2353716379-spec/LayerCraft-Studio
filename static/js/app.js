@@ -523,53 +523,44 @@ async function ensureSandboxProjectReady() {
 }
 
 // ============================================================================
-// 视图与工程历史导航栈（支持顶部 ← 返回 / → 前进 与 Alt+←/→ 快捷键）
+// 清晰层级导航（主页为根层级 0 → 工程画布为子层级 1 → 3D/全检为子视图 2）
+// - 在工程画布点 ← 返回：先退出 3D/全检子视图，若已在普通画布则直接返回「主页」
+// - 在主页点 → 前进：前进进入当前工程画布（主页本身已是根层级，← 置灰）
 // ============================================================================
-const navHistory = { stack: [], idx: -1, applying: false };
-
 function syncNavButtons() {
-  if ($('btnNavBack')) $('btnNavBack').disabled = navHistory.idx <= 0;
-  if ($('btnNavForward')) $('btnNavForward').disabled = navHistory.idx >= navHistory.stack.length - 1;
+  const onHome = !$('homeScreen')?.hidden;
+  const hasProj = !!(store.projectId && (store.projects || []).length > 0);
+  if ($('btnNavBack')) {
+    $('btnNavBack').disabled = onHome;
+    $('btnNavBack').title = onHome ? '当前已在主页' : (store.view3d ? '退出 3D 视图返回画布 (Alt+←)' : '返回主页 (Alt+←)');
+  }
+  if ($('btnNavForward')) {
+    $('btnNavForward').disabled = !onHome || !hasProj;
+    $('btnNavForward').title = onHome && hasProj ? '进入当前工程画布 (Alt+→)' : '当前已在画布中';
+  }
 }
 
-function pushNavEntry(view, projectId = store.projectId) {
-  if (navHistory.applying) return;
-  const cur = navHistory.stack[navHistory.idx];
-  if (cur && cur.view === view && cur.projectId === projectId) return;
-  navHistory.stack = navHistory.stack.slice(0, navHistory.idx + 1);
-  navHistory.stack.push({ view, projectId: projectId || null });
-  if (navHistory.stack.length > 30) navHistory.stack.shift();
-  navHistory.idx = navHistory.stack.length - 1;
+function pushNavEntry() {
   syncNavButtons();
 }
 
 async function navigateHistory(delta) {
-  const nextIdx = navHistory.idx + delta;
-  if (nextIdx < 0 || nextIdx >= navHistory.stack.length) return;
-  navHistory.idx = nextIdx;
-  syncNavButtons();
-  const entry = navHistory.stack[nextIdx];
-  navHistory.applying = true;
-  try {
-    if (entry.view === 'home') {
-      await openHomeScreen({ recordNav: false });
-    } else {
-      if (entry.projectId && entry.projectId !== store.projectId && (store.projects || []).some((p) => p.id === entry.projectId)) {
-        store.projectId = entry.projectId;
-        if ($('projectSelect')) $('projectSelect').value = entry.projectId;
-        localStorage.setItem('lc_last_project_id', entry.projectId);
-        store.project = null;
-        store.versionToken = null;
-        await loadProject({ isRefresh: false, fit: true });
-      }
-      closeHomeScreen({ recordNav: false });
+  const onHome = !$('homeScreen')?.hidden;
+  if (delta < 0) {
+    // ← 返回上一级：若弹窗开着先关弹窗 → 若 3D 开着退 3D → 若在全检退全检 → 在画布里则直接返回主页！
+    if (onHome) return;
+    if (store.view3d) { toggleView3d(false); syncNavButtons(); return; }
+    if (qcGate?.active) { stopQcGate?.(); syncNavButtons(); return; }
+    await openHomeScreen();
+  } else if (delta > 0) {
+    // → 前进进入画布：从主页进入当前工程画布
+    if (onHome && store.projectId && (store.projects || []).length > 0) {
+      closeHomeScreen();
     }
-  } finally {
-    navHistory.applying = false;
   }
 }
 
-async function openHomeScreen({ recordNav = true } = {}) {
+async function openHomeScreen() {
   try {
     localStorage.setItem('lc_active_view', 'home');
     if (window.location.hash !== '#home') history.replaceState(null, '', '#home');
@@ -579,17 +570,17 @@ async function openHomeScreen({ recordNav = true } = {}) {
   $('homeScreen').hidden = false;
   $('btnGoHome')?.classList.add('active');
   if ($('btnHomeReturnTop')) $('btnHomeReturnTop').hidden = !(store.projects || []).length;
-  if (recordNav) pushNavEntry('home', store.projectId);
+  syncNavButtons();
 }
 
-function closeHomeScreen({ recordNav = true } = {}) {
+function closeHomeScreen() {
   try {
     localStorage.setItem('lc_active_view', 'editor');
     if (window.location.hash === '#home') history.replaceState(null, '', '#editor');
   } catch (e) {}
   $('homeScreen').hidden = true;
   $('btnGoHome')?.classList.remove('active');
-  if (recordNav) pushNavEntry('editor', store.projectId);
+  syncNavButtons();
   engine?.requestRender();
 }
 
