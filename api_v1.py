@@ -2170,7 +2170,9 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
             with _SPLIT_JOBS_LOCK:
                 if project_id in _SPLIT_JOBS:
                     _SPLIT_JOBS[project_id]["current_layer_name"] = lname
-            publish_event("layer_updated", {"project_id": project_id, "layer_id": lid, "reason": "split_running"})
+                    _SPLIT_JOBS[project_id]["current_layer_percent"] = 20
+                    _SPLIT_JOBS[project_id]["current_layer_stage"] = "调用 AI 1:1 纯底精抠..."
+            publish_event("progress_updated", {"project_id": project_id, "layer_id": lid, "progress": {"state": "running", "percent": 20, "stage": "正在调用 AI 1:1 纯底精抠..."}})
             log(f"开始拆层 ({idx + 1}/{len(target_ids)}): {lname}")
 
             try:
@@ -2183,6 +2185,11 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
                         n2["progress"] = {"state": "running", "percent": 75, "stage": "亚像素对齐 + 已知底色 Alpha 反解..."}
                         data["tree"] = srv.strip_runtime_fields(tree)
                         cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                with _SPLIT_JOBS_LOCK:
+                    if project_id in _SPLIT_JOBS:
+                        _SPLIT_JOBS[project_id]["current_layer_percent"] = 75
+                        _SPLIT_JOBS[project_id]["current_layer_stage"] = "亚像素对齐 + Alpha 反解..."
+                publish_event("progress_updated", {"project_id": project_id, "layer_id": lid, "progress": {"state": "running", "percent": 75, "stage": "亚像素对齐 + 已知底色 Alpha 反解..."}})
 
                 rgba_u8 = _unmix_isolated_part(gen_im, orig_rgb, key_mode)
                 with srv._LOCK:
@@ -2217,7 +2224,7 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
                         ne["progress"] = {"state": "error", "percent": 0, "stage": f"拆层失败：{err_txt[:60]}"}
                         data["tree"] = srv.strip_runtime_fields(tree)
                         cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-                publish_event("layer_updated", {"project_id": project_id, "layer_id": lid, "reason": "split_error"})
+                publish_event("progress_updated", {"project_id": project_id, "layer_id": lid, "progress": {"state": "error", "percent": 0, "stage": f"拆层失败：{err_txt[:60]}"}})
 
         # 拆层收尾强制自动自检（零人工点「找茬」）：自动跑 qc_scanner + 清理明显悬浮碎点/白边 + 推送 SSE 自检结果！
         qc_report = None
@@ -2403,6 +2410,21 @@ def v1_run_split(project_id: str):
             "error": "尚未填入 API Key。请在上方填入你自己的 Gemini / OpenAI 兼容 API Key，或切换到「外部 Agent 派单」/「离线钢笔魔棒手抠」模式。",
         }), 400
 
+    # 启动瞬间先将全部待拆层标为「排队中」，让左侧图层列表立刻显示每一层的实时队列状态！
+    with srv._LOCK:
+        try:
+            data_q, cfg_q = srv.load_project(project_id)
+            tree_q = srv.ensure_tree(data_q)
+            for tid in target_ids:
+                tn = srv.find_node(tree_q, tid)
+                if tn and tn.get("kind") != "folder":
+                    tn["progress"] = {"state": "queued", "percent": 5, "stage": "排队等待后台拆层..."}
+            data_q["tree"] = srv.strip_runtime_fields(tree_q)
+            cfg_q.write_text(json.dumps(data_q, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    publish_event("tree_changed", {"project_id": project_id, "reason": "split_ai_queued", "count": len(target_ids)})
+
     with _SPLIT_JOBS_LOCK:
         cur = _SPLIT_JOBS.get(project_id)
         if cur and cur.get("running"):
@@ -2416,6 +2438,8 @@ def v1_run_split(project_id: str):
             "total_count": len(target_ids),
             "current_layer_id": target_ids[0],
             "current_layer_name": targets[0].get("name", target_ids[0]),
+            "current_layer_percent": 10,
+            "current_layer_stage": "准备启动后台拆层...",
             "logs": [f"[{time.strftime('%H:%M:%S')}] 已启动 AI 自动拆层（共 {len(target_ids)} 层，Provider={api_cfg.get('provider') or 'gemini'}）"],
             "error": None,
         }

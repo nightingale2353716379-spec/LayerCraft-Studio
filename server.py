@@ -382,6 +382,17 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/favicon.ico")
+def favicon():
+    ico = BASE_DIR / "static" / "img" / "logo.ico"
+    if ico.exists():
+        return send_file(ico, mimetype="image/x-icon", max_age=86400)
+    png = BASE_DIR / "static" / "img" / "logo.png"
+    if png.exists():
+        return send_file(png, mimetype="image/png", max_age=86400)
+    return ("", 204)
+
+
 @app.route("/api/projects")
 def api_projects():
     return jsonify({"projects": discover_projects()})

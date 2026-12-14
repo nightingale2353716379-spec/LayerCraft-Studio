@@ -510,25 +510,52 @@ export function renderLayerTree(containerEl, callbacks) {
       }
       meta.appendChild(sub);
 
-      // 实时进度条（仅返工/进行中显示）
+      // 实时进度条（排队中 / 拆层中 / 失败 / 返工均在图层名正下方直观展示！）
       const prog = node.progress;
-      if (!isFolder && !node.is_original && prog && (prog.state === 'running' || prog.state === 'queued' || node.status === 'rework')) {
+      const pState = prog?.state || '';
+      if (!isFolder && !node.is_original && prog && (pState === 'running' || pState === 'queued' || pState === 'error' || node.status === 'rework')) {
         const bar = document.createElement('div');
-        bar.className = 'mini-prog';
-        bar.innerHTML = `<div class="mini-prog-track"><div class="mini-prog-fill" style="width:${prog.percent || 10}%"></div></div><span>${prog.percent || 10}% · ${prog.stage || '队列中'}</span>`;
+        bar.className = `mini-prog ${pState === 'error' ? 'is-error' : ''}`;
+        const pct = Math.max(4, Math.min(100, Number(prog.percent || (pState === 'error' ? 100 : 10))));
+        const stageTxt = prog.stage || (pState === 'queued' ? '排队中...' : (pState === 'error' ? '拆层失败' : '处理中...'));
+        bar.innerHTML = `<div class="mini-prog-track"><div class="mini-prog-fill" style="width:${pct}%"></div></div><span></span>`;
+        bar.querySelector('span').textContent = pState === 'error' ? stageTxt : `${pct}% · ${stageTxt}`;
         meta.appendChild(bar);
       }
       row.appendChild(meta);
 
-      // 右侧状态徽章与微调按钮
+      // 右侧状态徽章（实时优先展示 拆层中 / 排队中 / 失败+重试）与微调按钮
       const right = document.createElement('div');
       right.className = 'layer-right';
       if (!isFolder && !node.is_original) {
-        const st = STATUS_LABEL[node.status] || STATUS_LABEL.todo;
         const badge = document.createElement('span');
-        badge.className = `status-pill ${st.cls}`;
-        badge.textContent = st.text;
+        if (pState === 'running') {
+          badge.className = 'status-pill st-running';
+          badge.textContent = `拆层 ${Math.round(Number(prog.percent || 20))}%`;
+        } else if (pState === 'queued') {
+          badge.className = 'status-pill st-queued';
+          badge.textContent = '排队中';
+        } else if (pState === 'error') {
+          badge.className = 'status-pill st-error';
+          badge.textContent = '失败';
+        } else {
+          const st = STATUS_LABEL[node.status] || STATUS_LABEL.todo;
+          badge.className = `status-pill ${st.cls}`;
+          badge.textContent = st.text;
+        }
         right.appendChild(badge);
+        if (pState === 'error') {
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'mini-retry-btn';
+          retryBtn.title = '重试拆这一层';
+          retryBtn.textContent = '↻ 重试';
+          retryBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            callbacks.onRetryLayer?.(node);
+          };
+          right.appendChild(retryBtn);
+        }
       }
 
       const movers = document.createElement('div');

@@ -169,12 +169,18 @@ function applyUiLayout(layout) {
   });
 }
 
+const UI_SCALE_ORDER = ['sm', 'md', 'lg', 'xl'];
+const UI_SCALE_LABEL = { sm: '紧凑', md: '标准', lg: '大号', xl: '超大' };
+
 function applySettingsToDom(cfg) {
   document.body.dataset.theme = cfg.theme || 'dark';
-  document.body.dataset.fontScale = cfg.uiFontScale || 'md';
+  const fs = cfg.uiFontScale || 'md';
+  document.body.dataset.fontScale = fs;
+  if ($('uiScaleReadout')) $('uiScaleReadout').textContent = UI_SCALE_LABEL[fs] || '标准';
   if (cfg.uiLayout && cfg.uiLayout !== store.uiLayout) {
     applyUiLayout(cfg.uiLayout);
   }
+  setTimeout(() => { engine?.resize?.(); engine?.requestRender?.(); }, 60);
   document.body.classList.toggle('reduced-motion', !!cfg.reducedMotion);
   $('btnQuality2k')?.classList.toggle('active', cfg.quality !== 'full');
   $('btnQualityFull')?.classList.toggle('active', cfg.quality === 'full');
@@ -516,7 +522,54 @@ async function ensureSandboxProjectReady() {
   return true;
 }
 
-async function openHomeScreen() {
+// ============================================================================
+// 视图与工程历史导航栈（支持顶部 ← 返回 / → 前进 与 Alt+←/→ 快捷键）
+// ============================================================================
+const navHistory = { stack: [], idx: -1, applying: false };
+
+function syncNavButtons() {
+  if ($('btnNavBack')) $('btnNavBack').disabled = navHistory.idx <= 0;
+  if ($('btnNavForward')) $('btnNavForward').disabled = navHistory.idx >= navHistory.stack.length - 1;
+}
+
+function pushNavEntry(view, projectId = store.projectId) {
+  if (navHistory.applying) return;
+  const cur = navHistory.stack[navHistory.idx];
+  if (cur && cur.view === view && cur.projectId === projectId) return;
+  navHistory.stack = navHistory.stack.slice(0, navHistory.idx + 1);
+  navHistory.stack.push({ view, projectId: projectId || null });
+  if (navHistory.stack.length > 30) navHistory.stack.shift();
+  navHistory.idx = navHistory.stack.length - 1;
+  syncNavButtons();
+}
+
+async function navigateHistory(delta) {
+  const nextIdx = navHistory.idx + delta;
+  if (nextIdx < 0 || nextIdx >= navHistory.stack.length) return;
+  navHistory.idx = nextIdx;
+  syncNavButtons();
+  const entry = navHistory.stack[nextIdx];
+  navHistory.applying = true;
+  try {
+    if (entry.view === 'home') {
+      await openHomeScreen({ recordNav: false });
+    } else {
+      if (entry.projectId && entry.projectId !== store.projectId && (store.projects || []).some((p) => p.id === entry.projectId)) {
+        store.projectId = entry.projectId;
+        if ($('projectSelect')) $('projectSelect').value = entry.projectId;
+        localStorage.setItem('lc_last_project_id', entry.projectId);
+        store.project = null;
+        store.versionToken = null;
+        await loadProject({ isRefresh: false, fit: true });
+      }
+      closeHomeScreen({ recordNav: false });
+    }
+  } finally {
+    navHistory.applying = false;
+  }
+}
+
+async function openHomeScreen({ recordNav = true } = {}) {
   try {
     localStorage.setItem('lc_active_view', 'home');
     if (window.location.hash !== '#home') history.replaceState(null, '', '#home');
@@ -525,15 +578,18 @@ async function openHomeScreen() {
   renderHomeGrid();
   $('homeScreen').hidden = false;
   $('btnGoHome')?.classList.add('active');
+  if ($('btnHomeReturnTop')) $('btnHomeReturnTop').hidden = !(store.projects || []).length;
+  if (recordNav) pushNavEntry('home', store.projectId);
 }
 
-function closeHomeScreen() {
+function closeHomeScreen({ recordNav = true } = {}) {
   try {
     localStorage.setItem('lc_active_view', 'editor');
     if (window.location.hash === '#home') history.replaceState(null, '', '#editor');
   } catch (e) {}
   $('homeScreen').hidden = true;
   $('btnGoHome')?.classList.remove('active');
+  if (recordNav) pushNavEntry('editor', store.projectId);
   engine?.requestRender();
 }
 
@@ -1230,6 +1286,11 @@ const treeCallbacks = {
   },
   onEyeContextMenu(ev, node) {
     openEyeContextMenu(ev, node);
+  },
+  onRetryLayer(node) {
+    if (!node || !store.projectId) return;
+    store.selectedId = node.id;
+    window.__lcRetrySingleLayer?.(node.id, node.name);
   },
   onTreeVisualChange() {
     renderLayerTree($('layerTree'), treeCallbacks);
@@ -2165,7 +2226,21 @@ async function loadProject({ isRefresh = false, fit = false } = {}) {
   try {
     proj = await API.getProject(store.projectId);
   } catch (e) {
-    if (!isRefresh) showToast(`加载工程失败：${e.message}`);
+    const errMsg = String(e?.message || e || '');
+    if (errMsg.includes('404') || errMsg.includes('Not Found')) {
+      // 工程已在其他标签页或主页被删除：立刻停止轮询死 ID，刷新工程列表并干净切回主页！
+      store.projectId = null;
+      store.project = null;
+      store.versionToken = null;
+      localStorage.removeItem('lc_last_project_id');
+      await loadProjectsList();
+      if (store.projectId) {
+        return loadProject({ isRefresh: false, fit: true });
+      }
+      await openHomeScreen();
+      return;
+    }
+    if (!isRefresh) showToast(`加载工程失败：${errMsg}`);
     return;
   }
 
@@ -2490,6 +2565,13 @@ function bindKeyboard() {
 
     // 正在图层列表原地改名时，所有键盘事件完全交给改名输入框
     if (document.activeElement?.classList?.contains('inline-rename')) return;
+
+    // Alt+← / Alt+→ 快速返回/前进视图与工程历史
+    if (!inInput && ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.code === 'ArrowLeft' || ev.code === 'ArrowRight')) {
+      ev.preventDefault();
+      navigateHistory(ev.code === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
 
     // F2 快速原地重命名当前选中图层/文件夹（PS / Windows 习惯）
     if (!inInput && ev.code === 'F2' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && store.selectedId) {
@@ -3114,18 +3196,47 @@ function bindUiEvents() {
     recordingActionId = btn.dataset.act;
     renderSettingsModal();
   };
+  // 顶部返回/前进导航 + 全局 UI 缩放调节 (A- / A+) + 主页返回画布按钮
+  if ($('btnNavBack')) $('btnNavBack').onclick = () => navigateHistory(-1);
+  if ($('btnNavForward')) $('btnNavForward').onclick = () => navigateHistory(1);
+  if ($('btnHomeReturnTop')) {
+    $('btnHomeReturnTop').onclick = () => $('btnHomeBackEditor')?.click();
+  }
+  const stepUiScale = (delta) => {
+    const cur = settings.data?.uiFontScale || 'md';
+    const idx = Math.max(0, UI_SCALE_ORDER.indexOf(cur));
+    const next = UI_SCALE_ORDER[Math.max(0, Math.min(UI_SCALE_ORDER.length - 1, idx + delta))];
+    if (next === cur) return;
+    settings.update({ uiFontScale: next });
+    showToast(`全局界面 UI 大小已切换为「${UI_SCALE_LABEL[next]}」`);
+  };
+  if ($('btnUiScaleDown')) $('btnUiScaleDown').onclick = () => stepUiScale(-1);
+  if ($('btnUiScaleUp')) $('btnUiScaleUp').onclick = () => stepUiScale(1);
+
   $('btnSaveApiSettings').onclick = async () => {
+    const provider = $('setApiProvider').value;
+    const apiKey = ($('setApiKey')?.value || '').trim();
+    const endpoint = $('setApiEndpoint').value.trim();
     await settings.update({
       api: {
-        provider: $('setApiProvider').value,
+        provider,
         model: $('setApiModel').value.trim(),
-        apiKey: ($('setApiKey')?.value || '').trim(),
-        endpoint: $('setApiEndpoint').value.trim(),
+        apiKey,
+        endpoint,
         webhookUrl: $('setApiWebhook').value.trim(),
         autoWatchRework: true,
       },
     });
-    showToast('API 与模型配置已加密保存至本机');
+    const out = $('apiTestResult');
+    if (provider !== 'gemini' && apiKey.startsWith('sk-') && !endpoint) {
+      if (out) {
+        out.style.color = 'var(--warn)';
+        out.textContent = '⚠️ 已保存，但提示：「API 接口地址 (Base URL)」为空，系统会默认请求 OpenAI 官方；如果你使用的是国内中转站/聚合平台，请补填带 /v1 的接口地址并点「测试 API 连通性」！';
+      }
+      showToast('已保存（⚠️ 用中转站 Key 请务必补填 Base URL，否则会报 401）');
+    } else {
+      showToast('API 与模型配置已加密保存至本机');
+    }
   };
   if ($('btnTestApiSettings')) {
     $('btnTestApiSettings').onclick = async () => {
@@ -4374,22 +4485,35 @@ function bindUiEvents() {
     const progBox = $('srProgBox');
     const btnStart = $('btnStartAiSplit');
     const btnCancel = $('btnCancelAiSplit');
+    const liveHud = $('liveSplitHud');
     if (!st) return;
 
     if (st.running) {
+      const doneN = Number(st.done_count || 0);
+      const totN = Math.max(1, Number(st.total_count || 1));
+      const curLayerPct = Number(st.current_layer_percent || 20);
+      const overallPct = Math.min(99, Math.max(6, Math.round(((doneN + curLayerPct / 100) / totN) * 100)));
+      const curName = st.current_layer_name || st.current_layer_id || '...';
+      const curStage = st.current_layer_stage ? ` · ${st.current_layer_stage}` : '';
+
       if (btnMain) {
         btnMain.classList.add('is-running');
-        btnMain.textContent = `⚡ 拆层中 ${st.done_count || 0}/${st.total_count || 0}...`;
+        btnMain.textContent = `⚡ 拆层中 ${doneN}/${totN}...`;
+      }
+      if (liveHud) {
+        liveHud.hidden = false;
+        if ($('liveSplitText')) $('liveSplitText').textContent = `⚡ 后台拆层 ${doneN}/${totN} · ${curName} (${curLayerPct}%)${curStage}`;
+        if ($('liveSplitFill')) $('liveSplitFill').style.width = `${overallPct}%`;
       }
       if (progBox) progBox.hidden = false;
       if (btnStart) btnStart.disabled = true;
       if (btnCancel) btnCancel.hidden = false;
-      const pct = st.total_count > 0 ? Math.round(((st.done_count || 0) / st.total_count) * 100) : 5;
-      if ($('srProgText')) $('srProgText').textContent = `正在精抠：${st.current_layer_name || st.current_layer_id || '...'}`;
-      if ($('srProgPct')) $('srProgPct').textContent = `${st.done_count || 0} / ${st.total_count || 0}`;
-      if ($('srProgFill')) $('srProgFill').style.width = `${Math.max(8, pct)}%`;
+      if ($('srProgText')) $('srProgText').textContent = `正在精抠：${curName}${curStage}`;
+      if ($('srProgPct')) $('srProgPct').textContent = `${doneN} / ${totN}`;
+      if ($('srProgFill')) $('srProgFill').style.width = `${overallPct}%`;
     } else {
       if (btnMain) btnMain.classList.remove('is-running');
+      if (liveHud) liveHud.hidden = true;
       syncEmptyProjectGuide();
       if (btnStart) btnStart.disabled = false;
       if (btnCancel) btnCancel.hidden = true;
@@ -4405,6 +4529,36 @@ function bindUiEvents() {
       $('srLogBox').scrollTop = $('srLogBox').scrollHeight;
     }
   }
+
+  if ($('btnLiveSplitLogs')) $('btnLiveSplitLogs').onclick = () => openSplitRunModal({ tab: 'ai_api' });
+  if ($('btnLiveSplitStop')) $('btnLiveSplitStop').onclick = async () => {
+    const res = await API.cancelSplit(store.projectId);
+    showToast(res.message || '已发送停止指令');
+  };
+
+  window.__lcRetrySingleLayer = async (layerId, layerName) => {
+    const apiCfg = settings.data?.api || {};
+    if (!apiCfg.apiKey) {
+      openSplitRunModal({ scope: 'selected_only', tab: 'ai_api' });
+      return;
+    }
+    try {
+      const res = await API.runSplit(store.projectId, {
+        mode: 'ai_api',
+        layer_ids: [layerId],
+        include_existing: true,
+        api_provider: apiCfg.provider === 'openai' ? 'openai' : 'gemini',
+        api_model: apiCfg.model || '',
+        api_key: apiCfg.apiKey,
+        api_endpoint: apiCfg.endpoint || '',
+      });
+      if (!res.ok) throw new Error(res.error || '重试失败');
+      showToast(`已重新启动单层拆图：${layerName || layerId}`);
+      pollSplitStatusOnce();
+    } catch (err) {
+      showToast(`重试失败：${err.message}`);
+    }
+  };
 
   async function pollSplitStatusOnce() {
     if (!store.projectId) return;
@@ -4508,7 +4662,7 @@ function bindUiEvents() {
         api_endpoint: $('srEndpointInput').value.trim(),
       });
       if (!res.ok) throw new Error(res.error || '启动拆层失败');
-      // 同步本地前端设置缓存
+      // 同步本地前端设置缓存，立刻收起弹窗不挡画布，转为顶部非阻塞浮条 + 图层树逐行实时进度！
       settings.data.api = {
         ...(settings.data.api || {}),
         provider: $('srProviderSel').value,
@@ -4516,7 +4670,9 @@ function bindUiEvents() {
         apiKey,
         endpoint: $('srEndpointInput').value.trim(),
       };
-      showToast(`已启动 AI 后台拆层（共 ${res.total_count} 层），每完成一层会自动刷进画布！`);
+      $('splitRunModal').hidden = true;
+      showToast(`已转入后台拆层（共 ${res.total_count} 层），画布顶条与图层列表将实时同步进度！`);
+      await loadProject({ isRefresh: false });
       pollSplitStatusOnce();
     } catch (err) {
       showToast(err.message);
@@ -4577,42 +4733,71 @@ function bindUiEvents() {
 
   $('btnClosePlanner').onclick = () => { $('plannerModal').hidden = true; };
   $('plannerModal').onclick = (e) => { if (e.target.id === 'plannerModal') $('plannerModal').hidden = true; };
-  const summonAiForPlanning = () => {
-    $('plannerModal').hidden = true;
-    closeHomeScreen();
-    setAiChatOpen(true, {
-      includeOriginal: true,
-      prefill: '请帮我看看这张原画，按「由前到后真剥洋葱」逻辑规划一套细拆图层清单（标出每个图层的白名单、黑名单和动态用途）。',
-    });
-    showToast('已喊出 AI 助手并自动勾选「带原画」，直接按回车或修改需求即可对话！');
-  };
-  if ($('btnGuideSummonAi')) $('btnGuideSummonAi').onclick = summonAiForPlanning;
-  if ($('btnPlannerSummonAi')) $('btnPlannerSummonAi').onclick = summonAiForPlanning;
-  if ($('btnPlannerSummonAiBottom')) $('btnPlannerSummonAiBottom').onclick = summonAiForPlanning;
-  $('btnPlannerCopyPrompt').onclick = copyAiContractPrompt;
-  $('btnPlannerStartPen').onclick = () => { $('plannerModal').hidden = true; startManualPenFromOrig(); };
-  $('btnPlanByAiVision').onclick = async () => {
-    const btn = $('btnPlanByAiVision');
-    btn.disabled = true;
-    btn.textContent = 'AI 看图分析中...';
+  const runBackgroundAiPlan = async ({ btn, progBox, progText, progPct, progFill, closeModal = false }) => {
+    if (!store.projectId) return;
+    if (btn) btn.disabled = true;
+    if (progBox) progBox.hidden = false;
+    const stages = [
+      [18, '① 正在压缩原画并提交后台视觉模型...'],
+      [48, '② 正在识别前景、人物五官发丝与背景遮挡层级...'],
+      [78, '③ 正在按「真剥洋葱」规范生成分层契约与图层树...'],
+    ];
+    let stIdx = 0;
+    const setProg = (pct, txt) => {
+      if (progText) progText.textContent = txt;
+      if (progPct) progPct.textContent = `${pct}%`;
+      if (progFill) progFill.style.width = `${pct}%`;
+    };
+    setProg(stages[0][0], stages[0][1]);
+    const progTimer = setInterval(() => {
+      stIdx = Math.min(stages.length - 1, stIdx + 1);
+      setProg(stages[stIdx][0], stages[stIdx][1]);
+    }, 2400);
+
     try {
       const r = await API.planLayers(store.projectId, { mode: 'ai_vision', replace_empty: true });
-      if (!r.ok) throw new Error(r.error || '规划失败');
-      $('plannerModal').hidden = true;
+      clearInterval(progTimer);
+      if (!r.ok) throw new Error(r.error || '后台分析规划失败');
+      setProg(100, `✅ 分析完成，已自动写入 ${r.added_count} 个可动图层！`);
       await loadProject({ isRefresh: false });
       syncEmptyProjectGuide();
-      showToast(`AI 看图规划完成！已自动生成 ${r.added_count} 个专属拆层契约`);
+      setTimeout(() => {
+        if (progBox) progBox.hidden = true;
+        if (closeModal && $('plannerModal')) $('plannerModal').hidden = true;
+      }, 450);
+      showToast(`✨ AI 后台规划完成（共 ${r.added_count} 层），直接点击「⚡ 开始拆层」即可自动执行！`);
     } catch (err) {
+      clearInterval(progTimer);
+      if (progBox) progBox.hidden = true;
       showToast(err.message);
-      if (String(err.message).includes('API Key')) {
-        $('plannerModal').hidden = true;
+      if (String(err.message).includes('API Key') || String(err.message).includes('401')) {
+        if (closeModal && $('plannerModal')) $('plannerModal').hidden = true;
         openSettingsModal('api');
       }
     } finally {
-      btn.disabled = false;
-      btn.textContent = 'AI 看图规划';
+      if (btn) btn.disabled = false;
     }
   };
+
+  if ($('btnGuideAiPlan')) {
+    $('btnGuideAiPlan').onclick = () => runBackgroundAiPlan({
+      btn: $('btnGuideAiPlan'),
+      progBox: $('guideAiProgBox'),
+      progText: $('guideAiProgText'),
+      progPct: $('guideAiProgPct'),
+      progFill: $('guideAiProgFill'),
+      closeModal: false,
+    });
+  }
+  $('btnPlannerStartPen').onclick = () => { $('plannerModal').hidden = true; startManualPenFromOrig(); };
+  $('btnPlanByAiVision').onclick = () => runBackgroundAiPlan({
+    btn: $('btnPlanByAiVision'),
+    progBox: $('plannerAiProgBox'),
+    progText: $('plannerAiProgText'),
+    progPct: $('plannerAiProgPct'),
+    progFill: $('plannerAiProgFill'),
+    closeModal: true,
+  });
 
   $('btnCloseNewLayer').onclick = () => { $('newLayerModal').hidden = true; };
   $('newLayerModal').onclick = (e) => { if (e.target.id === 'newLayerModal') $('newLayerModal').hidden = true; };
@@ -4836,6 +5021,8 @@ async function init() {
     const savedView = window.location.hash === '#home' ? 'home' : (window.location.hash === '#editor' ? 'editor' : localStorage.getItem('lc_active_view'));
     if (isFirstRun || (store.projects || []).length === 0 || savedView === 'home') {
       await openHomeScreen();
+    } else {
+      pushNavEntry('editor', store.projectId);
     }
   } catch (e) {}
 

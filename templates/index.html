@@ -5,14 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
   <link rel="icon" type="image/png" href="/static/img/logo.png?v=4.0" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=4.3" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=5.0" />
 </head>
 <body data-theme="dark" data-layout="ps" data-font-scale="md">
   <!-- PS 风格软件顶部主菜单栏 -->
   <nav class="app-menubar" aria-label="软件主菜单">
     <div class="menubar-left">
+      <div class="menubar-nav-group" role="group" aria-label="视图历史导航">
+        <button id="btnNavBack" class="menu-nav-btn" title="返回上一视图 / 工程 (Alt+←)" disabled>←</button>
+        <button id="btnNavForward" class="menu-nav-btn" title="前进下一视图 / 工程 (Alt+→)" disabled>→</button>
+      </div>
       <button id="btnGoHome" class="menu-home-btn" title="切换至 LayerCraft Studio 主页 / 最近工程">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
         <span>主页</span>
       </button>
       <div class="menu-item">
@@ -90,6 +94,11 @@
       </div>
     </div>
     <div class="menubar-right">
+      <div class="ui-scale-pill" title="调节全局界面与主页 UI 缩放大小">
+        <button id="btnUiScaleDown" type="button" class="ui-scale-btn" title="缩小界面 UI">A-</button>
+        <span id="uiScaleReadout" class="ui-scale-val">标准</span>
+        <button id="btnUiScaleUp" type="button" class="ui-scale-btn" title="放大界面 UI（适合 2K/4K 屏）">A+</button>
+      </div>
       <button id="btnStartQcGateTop" class="menu-pill-btn" title="交付前 4 步全检：分层展示 → 独显三底 → 隐藏查底 → 部件微移震动">交付前全检</button>
       <button id="btnImportPsdTop" class="menu-pill-btn" title="导入已有 PSD 文件进行编辑、细拆、抗锯齿或重绘">导入 PSD</button>
     </div>
@@ -137,9 +146,10 @@
             <span class="hint-text" style="font-weight:600">LayerCraft Studio</span>
           </div>
           <h1 class="ps-hero-title">欢迎使用 LayerCraft Studio</h1>
-          <div style="display:flex;align-items:center;gap:8px">
-            <button id="btnHomeSetupWizard" class="btn primary-soft" style="height:30px;padding:0 11px;font-size:12px">✨ 初始化设置引导</button>
-            <button id="btnHomeWatchFullVideo" class="btn" style="height:30px;padding:0 11px;font-size:12px">🎬 全功能宣传片</button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button id="btnHomeReturnTop" class="btn" style="height:34px;padding:0 13px;font-size:13px">← 返回画布</button>
+            <button id="btnHomeSetupWizard" class="btn primary-soft" style="height:34px;padding:0 13px;font-size:13px">✨ 初始化设置引导</button>
+            <button id="btnHomeWatchFullVideo" class="btn" style="height:34px;padding:0 13px;font-size:13px">🎬 全功能宣传片</button>
           </div>
         </div>
 
@@ -421,15 +431,22 @@
         </div>
       </div>
 
-      <!-- 新手零拆分图层时的起拆引导卡（让刚导入原图的新手一眼知道下一步） -->
+      <!-- 新手零拆分图层时的起拆引导卡（后台智能分析，零复制提示词） -->
       <div id="emptyProjectGuide" class="empty-guide-card" hidden>
-        <div class="eg-title">原画已导入 · 下一步如何开始拆图？</div>
-        <div class="eg-desc">当前工程还没有拆分图层，你可以任选下面一种方式立刻开工：</div>
+        <div class="eg-title">原画已导入 · 下一步开始拆图</div>
+        <div class="eg-desc">AI 在后台自动看图建立图层树，完成后直接一键开始拆层，每一层旁边实时显示进度：</div>
         <div class="eg-actions">
-          <button id="btnGuidePlan" class="btn primary">① 一键规划拆层契约（模板 / AI）</button>
-          <button id="btnGuideSummonAi" class="btn accent">💬 直接喊出 AI 助手聊拆层</button>
-          <button id="btnGuidePen" class="btn primary-soft">② 用钢笔 (P) 直接从原画起抠第一层</button>
-          <button id="btnGuideAddLayer" class="btn">③ 手动新建待拆图层并上传 PNG</button>
+          <button id="btnGuideAiPlan" class="btn primary">✨ AI 后台智能分析并规划图层</button>
+          <button id="btnGuidePlan" class="btn primary-soft">📋 选用预设拆层模板（免额度）</button>
+          <button id="btnGuidePen" class="btn">✒️ 跳过规划 · 钢笔 (P) 直接手抠</button>
+          <button id="btnGuideAddLayer" class="btn">+ 手动新建空图层</button>
+        </div>
+        <div id="guideAiProgBox" class="planner-ai-prog" hidden>
+          <div class="planner-ai-prog-head">
+            <span id="guideAiProgText">正在后台分析原画结构...</span>
+            <span id="guideAiProgPct">15%</span>
+          </div>
+          <div class="planner-ai-prog-track"><div id="guideAiProgFill" class="planner-ai-prog-fill"></div></div>
         </div>
       </div>
 
@@ -744,6 +761,14 @@
       </div>
 
       <div id="canvasViewport" class="canvas-viewport">
+        <!-- v5.0 非阻塞后台拆层实时进度浮条（拆层期间不挡画布，随时看进度/查日志/停止） -->
+        <div id="liveSplitHud" class="live-split-hud" hidden>
+          <span class="live-split-dot"></span>
+          <span id="liveSplitText" class="live-split-text">⚡ 后台拆层中 0/0...</span>
+          <div class="live-split-track"><div id="liveSplitFill" class="live-split-fill"></div></div>
+          <button id="btnLiveSplitLogs" type="button" class="btn" style="height:24px;padding:0 9px;font-size:11.5px">日志</button>
+          <button id="btnLiveSplitStop" type="button" class="btn bad-btn" style="height:24px;padding:0 9px;font-size:11.5px">停止</button>
+        </div>
         <canvas id="studioCanvas"></canvas>
         <div id="stage3dOverlay" class="stage-3d-overlay" hidden>
           <div id="stage3dScene" class="stage-3d-scene"></div>
@@ -1236,29 +1261,29 @@
       </div>
       <div class="modal-body">
         <div class="planner-guide-steps">
-          <span class="pg-step active"><b>① 立标准</b> 选模板或喊 AI 助手聊清拆法</span>
+          <span class="pg-step active"><b>① 后台分析立标准</b> AI 看图或套模板自动建树</span>
           <span class="pg-arrow">→</span>
-          <span class="pg-step"><b>② 拆层</b> 点「⚡ 开始拆层」或钢笔 (P) 起抠</span>
+          <span class="pg-step"><b>② 一键开始拆层</b> 图层旁实时跑进度，边拆边看</span>
           <span class="pg-arrow">→</span>
           <span class="pg-step"><b>③ 验片导出</b> 独显三底质检 + 导出 PSD</span>
         </div>
-        <div class="hint-text" style="margin-bottom:4px">选一套预设模板或直接喊出右侧 AI 助手看原画聊需求，自动写入图层树后即可开工：</div>
-        <div id="plannerTemplateList" class="planner-tpl-list"></div>
-        <div class="planner-ai-bar">
+        <div class="planner-ai-bar" style="margin-bottom:10px">
           <div>
-            <strong>AI 视觉看图自动规划（支持自定义对话 / 一键直出契约）</strong>
-            <div class="hint-text">直接把当前 L00 原画发给你的 Gemini / OpenAI 视觉模型，聊清细节或自动生成 12~20 层清单</div>
+            <strong>✨ AI 视觉后台自动分析（推荐 · 零复制指令）</strong>
+            <div class="hint-text">在后台自动识别画面前景、人物五官、发丝与背景层次，直接生成专属真剥洋葱图层树</div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0">
-            <button id="btnPlannerSummonAi" class="btn accent">💬 喊出 AI 助手聊拆层</button>
-            <button id="btnPlanByAiVision" class="btn primary-soft">⚡ AI 一键看图规划</button>
-          </div>
+          <button id="btnPlanByAiVision" class="btn primary" style="flex-shrink:0">✨ 开始后台分析</button>
         </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap">
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button id="btnPlannerSummonAiBottom" class="btn primary-soft">💬 喊出 AI 助手（自动带原画）</button>
-            <button id="btnPlannerCopyPrompt" class="btn">复制当前工程 AI 拆图指令</button>
+        <div id="plannerAiProgBox" class="planner-ai-prog" hidden>
+          <div class="planner-ai-prog-head">
+            <span id="plannerAiProgText">正在后台分析原画主体与前后遮挡关系...</span>
+            <span id="plannerAiProgPct">15%</span>
           </div>
+          <div class="planner-ai-prog-track"><div id="plannerAiProgFill" class="planner-ai-prog-fill"></div></div>
+        </div>
+        <div class="hint-text" style="margin:8px 0 4px">或者直接套用一套零额度预设模板，随后可双击图层名自由增改：</div>
+        <div id="plannerTemplateList" class="planner-tpl-list"></div>
+        <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
           <button id="btnPlannerStartPen" class="btn">跳过模板 · 直接钢笔 (P) 手工起抠</button>
         </div>
       </div>
@@ -1612,6 +1637,6 @@
   <!-- 小眼睛右键快捷菜单 -->
   <div id="eyeContextMenu" class="ctx-menu" role="menu" hidden></div>
 
-  <script type="module" src="/static/js/app.js?v=4.3"></script>
+  <script type="module" src="/static/js/app.js?v=5.0"></script>
 </body>
 </html>
