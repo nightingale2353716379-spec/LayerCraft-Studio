@@ -33,11 +33,8 @@ def build_beta(password: str = "") -> Path:
     (stage / "outputs").mkdir(exist_ok=True)
     if tpl_root.exists():
         shutil.copytree(tpl_root, stage / "template_projects")
-        # 同步预置到新用户的 outputs/，下载启动即见官方 17 层 Q 版全五官细拆模板工程！
-        for tpl_dir in sorted(tpl_root.iterdir()):
-            if tpl_dir.is_dir() and (tpl_dir / "contract.json").exists():
-                shutil.copytree(tpl_dir, stage / "outputs" / tpl_dir.name)
-        (stage / "outputs" / ".official_templates_seeded").write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+        # 首次启动时由 server.py 的 ensure_official_templates_seeded() 自动将模板工程复制到 outputs/，
+        # 不在压缩包里存双份，直接省下 ~18.4 MB 无用重复体积。
     for fname in ("requirements.txt", "start_studio.bat", "start_studio.sh", "README.md"):
         src = BASE_DIR / fname
         if src.exists():
@@ -79,7 +76,7 @@ def build_beta(password: str = "") -> Path:
             print(f"[OK] 已生成 AES-256 加密内测包: {out_zip}")
             return out_zip
 
-    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for p in stage.rglob("*"):
             if p.is_file():
                 zf.write(p, p.relative_to(DIST_DIR))
