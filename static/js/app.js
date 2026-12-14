@@ -3797,6 +3797,9 @@ function bindUiEvents() {
           const res = await API.importPsd(fd);
           if (!res.ok) throw new Error(res.error || '导入失败');
           homeQuickFile = null;
+          if ($('homeQuickPromptInput')) $('homeQuickPromptInput').value = '';
+          if ($('homeQuickResHint')) $('homeQuickResHint').textContent = '支持拖拽 PNG/JPG/WebP 或 .psd · 零门槛独立运行';
+          syncHomeCmdUi();
           closeHomeScreen();
           await loadProjectsList(res.project_id);
           store.projectId = res.project_id;
@@ -3811,6 +3814,9 @@ function bindUiEvents() {
           const res = await API.createProject(fd);
           if (!res.ok) throw new Error(res.error || '创建失败');
           homeQuickFile = null;
+          if ($('homeQuickPromptInput')) $('homeQuickPromptInput').value = '';
+          if ($('homeQuickResHint')) $('homeQuickResHint').textContent = '支持拖拽 PNG/JPG/WebP 或 .psd · 零门槛独立运行';
+          syncHomeCmdUi();
           closeHomeScreen();
           await loadProjectsList(res.project_id);
           store.projectId = res.project_id;
@@ -4724,14 +4730,15 @@ function bindUiEvents() {
 
   $('btnClosePlanner').onclick = () => { $('plannerModal').hidden = true; };
   $('plannerModal').onclick = (e) => { if (e.target.id === 'plannerModal') $('plannerModal').hidden = true; };
-  const runBackgroundAiPlan = async ({ btn, progBox, progText, progPct, progFill, closeModal = false }) => {
+  const runBackgroundAiPlan = async ({ btn, progBox, progText, progPct, progFill, errBox, closeModal = false }) => {
     if (!store.projectId) return;
     if (btn) btn.disabled = true;
+    if (errBox) { errBox.hidden = true; errBox.textContent = ''; }
     if (progBox) progBox.hidden = false;
     const stages = [
-      [18, '① 正在压缩原画并提交后台视觉模型...'],
-      [48, '② 正在识别前景、人物五官发丝与背景遮挡层级...'],
-      [78, '③ 正在按「真剥洋葱」规范生成分层契约与图层树...'],
+      [18, '① 正在上传压缩原画到后台视觉模型...'],
+      [48, '② 正在识别前景、人物五官发丝与背景层次...'],
+      [78, '③ 正在自动生成分层契约与图层树...'],
     ];
     let stIdx = 0;
     const setProg = (pct, txt) => {
@@ -4760,6 +4767,10 @@ function bindUiEvents() {
     } catch (err) {
       clearInterval(progTimer);
       if (progBox) progBox.hidden = true;
+      if (errBox) {
+        errBox.hidden = false;
+        errBox.textContent = `❌ ${err.message}（可点右上角「设置 → 开放 API」检查中转站与模型名，或直接选用预设模板）`;
+      }
       showToast(err.message);
       if (String(err.message).includes('API Key') || String(err.message).includes('401')) {
         if (closeModal && $('plannerModal')) $('plannerModal').hidden = true;
@@ -4777,6 +4788,7 @@ function bindUiEvents() {
       progText: $('guideAiProgText'),
       progPct: $('guideAiProgPct'),
       progFill: $('guideAiProgFill'),
+      errBox: $('guideAiErrBox'),
       closeModal: false,
     });
   }
@@ -4787,6 +4799,7 @@ function bindUiEvents() {
     progText: $('plannerAiProgText'),
     progPct: $('plannerAiProgPct'),
     progFill: $('plannerAiProgFill'),
+    errBox: $('plannerAiErrBox'),
     closeModal: true,
   });
 

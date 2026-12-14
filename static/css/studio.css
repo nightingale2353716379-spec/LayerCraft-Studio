@@ -2268,10 +2268,12 @@ body[data-theme="light"] .hero-pill.hero-review,
 body[data-theme="sai"] .hero-pill.hero-review {
   color: #0284c7;
 }
-.hero-pill.hero-review.active {
-  background: #0284c7;
-  border-color: #0284c7;
-  color: #ffffff;
+.hero-pill.hero-review.active,
+body[data-theme="light"] .hero-pill.hero-review.active,
+body[data-theme="sai"] .hero-pill.hero-review.active {
+  background: #0284c7 !important;
+  border-color: #0284c7 !important;
+  color: #ffffff !important;
 }
 .hero-pill.hero-qc {
   background: rgba(245, 158, 11, 0.13);
@@ -2282,19 +2284,23 @@ body[data-theme="light"] .hero-pill.hero-qc,
 body[data-theme="sai"] .hero-pill.hero-qc {
   color: #b45309;
 }
-.hero-pill.hero-qc.active {
-  background: #d97706;
-  border-color: #d97706;
-  color: #ffffff;
+.hero-pill.hero-qc.active,
+body[data-theme="light"] .hero-pill.hero-qc.active,
+body[data-theme="sai"] .hero-pill.hero-qc.active {
+  background: #d97706 !important;
+  border-color: #d97706 !important;
+  color: #ffffff !important;
 }
 .hero-pill.hero-play {
   background: var(--accent-soft);
   border-color: rgba(52, 211, 153, 0.45);
   color: var(--accent);
 }
-.hero-pill.hero-play.active {
-  background: var(--accent);
-  color: #ffffff;
+.hero-pill.hero-play.active,
+body[data-theme="light"] .hero-pill.hero-play.active,
+body[data-theme="sai"] .hero-pill.hero-play.active {
+  background: var(--accent) !important;
+  color: #ffffff !important;
 }
 .hero-pill.hero-export {
   background: linear-gradient(135deg, #10b981, #059669);
@@ -2925,6 +2931,31 @@ body[data-theme="sai"] .status-pill.st-queued {
   width: 10%;
   background: linear-gradient(90deg, var(--accent), #a855f7);
   transition: width 0.35s ease;
+}
+.planner-ai-err {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.42);
+  color: #ef4444;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.layer-right {
+  flex-shrink: 0;
+  max-width: 108px;
+}
+.eg-actions .btn,
+.inspector-body .btn {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 30px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  line-height: 1.3;
 }
 
 body[data-layout="ps"] .ai-chat-pane,

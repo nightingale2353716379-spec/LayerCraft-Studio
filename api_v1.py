@@ -1453,6 +1453,11 @@ def _normalize_openai_base(endpoint: str) -> str:
 def _urlopen_json(req, timeout: int = 120) -> dict:
     import urllib.error
     import urllib.request
+    # 注入标准客户端请求头，防止 Cloudflare WAF (1010) 拦截 Python 默认 urllib User-Agent！
+    if not req.has_header("User-agent"):
+        req.add_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LayerCraftStudio/5.3")
+    if not req.has_header("Accept"):
+        req.add_header("Accept", "application/json, text/plain, */*")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -2160,6 +2165,8 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
         if cw > 0 and ch > 0 and orig_im.size != (cw, ch):
             orig_im = orig_im.resize((cw, ch), Image.LANCZOS)
         orig_rgb = np.asarray(orig_im, dtype=np.float32)
+        succeeded_count = 0
+        failed_count = 0
 
         for idx, lid in enumerate(target_ids):
             with _SPLIT_JOBS_LOCK:
@@ -2177,7 +2184,7 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
                 if not node or node.get("kind") == "folder":
                     continue
                 lname = node.get("name", lid)
-                node["progress"] = {"state": "running", "percent": 20, "stage": "正在调用 AI 1:1 纯底精抠..."}
+                node["progress"] = {"state": "running", "percent": 20, "stage": "AI 后台精抠中..."}
                 data["tree"] = srv.strip_runtime_fields(tree)
                 cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -2185,8 +2192,8 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
                 if project_id in _SPLIT_JOBS:
                     _SPLIT_JOBS[project_id]["current_layer_name"] = lname
                     _SPLIT_JOBS[project_id]["current_layer_percent"] = 20
-                    _SPLIT_JOBS[project_id]["current_layer_stage"] = "调用 AI 1:1 纯底精抠..."
-            publish_event("progress_updated", {"project_id": project_id, "layer_id": lid, "progress": {"state": "running", "percent": 20, "stage": "正在调用 AI 1:1 纯底精抠..."}})
+                    _SPLIT_JOBS[project_id]["current_layer_stage"] = "AI 后台精抠中..."
+            publish_event("progress_updated", {"project_id": project_id, "layer_id": lid, "progress": {"state": "running", "percent": 20, "stage": "AI 后台精抠中..."}})
             log(f"开始拆层 ({idx + 1}/{len(target_ids)}): {lname}")
 
             try:
@@ -2196,14 +2203,14 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
                     tree = srv.ensure_tree(data)
                     n2 = srv.find_node(tree, lid)
                     if n2:
-                        n2["progress"] = {"state": "running", "percent": 75, "stage": "亚像素对齐 + 已知底色 Alpha 反解..."}
+                        n2["progress"] = {"state": "running", "percent": 75, "stage": "正在边缘净化与坐标对齐..."}
                         data["tree"] = srv.strip_runtime_fields(tree)
                         cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
                 with _SPLIT_JOBS_LOCK:
                     if project_id in _SPLIT_JOBS:
                         _SPLIT_JOBS[project_id]["current_layer_percent"] = 75
-                        _SPLIT_JOBS[project_id]["current_layer_stage"] = "亚像素对齐 + Alpha 反解..."
-                publish_event("progress_updated", {"project_id": project_id, "layer_id": lid, "progress": {"state": "running", "percent": 75, "stage": "亚像素对齐 + 已知底色 Alpha 反解..."}})
+                        _SPLIT_JOBS[project_id]["current_layer_stage"] = "边缘净化与对齐..."
+                publish_event("progress_updated", {"project_id": project_id, "layer_id": lid, "progress": {"state": "running", "percent": 75, "stage": "正在边缘净化与坐标对齐..."}})
 
                 rgba_u8 = _unmix_isolated_part(gen_im, orig_rgb, key_mode)
                 with srv._LOCK:
@@ -2225,9 +2232,11 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
                         data["tree"] = srv.strip_runtime_fields(tree)
                         cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
+                succeeded_count += 1
                 publish_event("layer_updated", {"project_id": project_id, "layer_id": lid, "reason": "split_done"})
-                log(f"✅ 完成 {lname}（底色模式: {key_mode}）")
+                log(f"✅ 完成 {lname}")
             except Exception as exc:
+                failed_count += 1
                 err_txt = str(exc)[:180]
                 log(f"❌ {lname} 失败：{err_txt}")
                 with srv._LOCK:
@@ -2240,13 +2249,13 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
                         cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
                 publish_event("progress_updated", {"project_id": project_id, "layer_id": lid, "progress": {"state": "error", "percent": 0, "stage": f"拆层失败：{err_txt[:60]}"}})
 
-        # 拆层收尾强制自动自检（零人工点「找茬」）：自动跑 qc_scanner + 清理明显悬浮碎点/白边 + 推送 SSE 自检结果！
+        # 拆层收尾强制自动自检（仅在至少成功拆出 1 层时运行，避免全失败时卡住！）
         qc_report = None
         was_cancelled = False
         with _SPLIT_JOBS_LOCK:
             job = _SPLIT_JOBS.get(project_id)
             was_cancelled = bool(job and job.get("cancel_requested"))
-        if not was_cancelled:
+        if not was_cancelled and succeeded_count > 0:
             try:
                 log("🔍 正在执行拆后强制像素级自检（qc_scanner）...")
                 import qc_scanner as _qcs
@@ -2289,11 +2298,15 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
             job = _SPLIT_JOBS.get(project_id)
             if job:
                 job["done_count"] = len(target_ids) if not job.get("cancel_requested") else job.get("done_count", 0)
+                job["succeeded_count"] = succeeded_count
+                job["failed_count"] = failed_count
                 job["running"] = False
                 job["finished"] = True
+                if succeeded_count == 0 and failed_count > 0:
+                    job["error"] = f"本轮 {failed_count} 层拆层失败，请点击图层旁「↻ 重试」或检查 API 配置"
                 if qc_report:
                     job["qc_summary"] = qc_report.get("summary")
-                log("本轮自动拆层与强制自检闭环结束。")
+                log(f"本轮任务结束（成功 {succeeded_count} 层 / 失败 {failed_count} 层）。")
         publish_event("tree_changed", {"project_id": project_id, "reason": "split_batch_finished"})
         if qc_report:
             publish_event("qc_auto_checked", {
