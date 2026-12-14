@@ -2788,7 +2788,7 @@ function bindUiEvents() {
       if ($('aboutVerPill')) $('aboutVerPill').textContent = `v${info.version}`;
       if ($('aboutRuntimeMeta')) {
         const modeTxt = info.is_frozen ? '免环境独立桌面版 (.exe)' : `源码运行版 (Python ${info.python_version})`;
-        $('aboutRuntimeMeta').textContent = `作者：Nightingale · ${modeTxt} · 面向 Live2D / Spine / 4K-5K 动态壁纸`;
+        $('aboutRuntimeMeta').textContent = `作者：夜莺Night · QQ 交流群：1126290785 · ${modeTxt}`;
       }
       if ($('setVersionDesc')) {
         $('setVersionDesc').textContent = `当前版本：v${info.version}（支持保留工程与 API 配置一键热更新）`;
@@ -2838,6 +2838,16 @@ function bindUiEvents() {
     $('setAutoCheckUpdate').onchange = (e) => {
       settings.update({ autoCheckUpdate: e.target.checked });
       showToast(e.target.checked ? '已开启启动自动检测更新' : '已关闭启动自动检测更新');
+    };
+  }
+  if ($('btnCopyQqGroup')) {
+    $('btnCopyQqGroup').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText('1126290785');
+        showToast('✅ 已复制 QQ 交流群号：1126290785');
+      } catch (e) {
+        showToast('QQ 交流群号：1126290785');
+      }
     };
   }
   if ($('btnCopyDiagnostics')) {
@@ -5292,6 +5302,7 @@ async function init() {
       $('btnBannerUpdateNow').textContent = info.download_url ? '应用内下载安装' : '前往 GitHub 下载';
     }
     if ($('appUpdateBanner')) $('appUpdateBanner').hidden = false;
+    document.body.classList.add('has-upd-banner');
   };
   const openUpdateModal = (info) => {
     pendingUpdateInfo = info;
@@ -5362,7 +5373,10 @@ async function init() {
   $('btnUpdateNow')?.addEventListener('click', startInAppUpdate);
   $('btnBannerUpdateNow')?.addEventListener('click', startInAppUpdate);
   $('btnBannerUpdateDetail')?.addEventListener('click', () => { if (pendingUpdateInfo) openUpdateModal(pendingUpdateInfo); });
-  $('btnBannerUpdateLater')?.addEventListener('click', () => { if ($('appUpdateBanner')) $('appUpdateBanner').hidden = true; });
+  $('btnBannerUpdateLater')?.addEventListener('click', () => {
+    if ($('appUpdateBanner')) $('appUpdateBanner').hidden = true;
+    document.body.classList.remove('has-upd-banner');
+  });
   window.__lcCheckAppUpdate = async ({ manual = false } = {}) => {
     try {
       const info = await API.checkAppUpdate();
