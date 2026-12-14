@@ -19,7 +19,7 @@ DIST_DIR = BASE_DIR / "dist_beta"
 PY_MODULES = ["server.py", "api_v1.py", "auto_sort.py", "qc_scanner.py"]
 
 
-def build_beta(password: str = "") -> Path:
+def build_beta(password: str = "", bytecode_only: bool = False) -> Path:
     stamp = time.strftime("%Y%m%d_%H%M")
     stage = DIST_DIR / f"LayerCraft_Studio_Beta_{stamp}"
     if stage.exists():
@@ -40,29 +40,35 @@ def build_beta(password: str = "") -> Path:
         if src.exists():
             shutil.copy2(src, stage / fname)
 
-    # 2. 编译核心 Python 模块为 .pyc（legacy 扁平字节码，剥离明文 .py 源码）
-    core_dir = stage / "_lc_core"
-    core_dir.mkdir(exist_ok=True)
-    for mod in PY_MODULES:
-        src = BASE_DIR / mod
-        if src.exists():
-            shutil.copy2(src, core_dir / mod)
-    compileall.compile_dir(str(core_dir), legacy=True, optimize=2, quiet=1)
-    for mod in PY_MODULES:
-        py_f = core_dir / mod
-        if py_f.exists():
-            py_f.unlink()
+    # 2. 默认打包标准 .py 模块（全版本兼容 Python 3.10 / 3.11 / 3.12 / 3.13，避免 .pyc magic number 报错）；
+    #    仅在显式传 --bytecode 时编译为字节码保护版（需与目标机 Python 主次版本一致）。
+    if bytecode_only:
+        core_dir = stage / "_lc_core"
+        core_dir.mkdir(exist_ok=True)
+        for mod in PY_MODULES:
+            src = BASE_DIR / mod
+            if src.exists():
+                shutil.copy2(src, core_dir / mod)
+        compileall.compile_dir(str(core_dir), legacy=True, optimize=2, quiet=1)
+        for mod in PY_MODULES:
+            py_f = core_dir / mod
+            if py_f.exists():
+                py_f.unlink()
 
-    # 写极简启动入口 server.py（仅加载编译后的字节码）
-    (stage / "server.py").write_text(
-        "import sys\n"
-        "from pathlib import Path\n"
-        "sys.path.insert(0, str(Path(__file__).resolve().parent / '_lc_core'))\n"
-        "import server as _core\n"
-        "if __name__ == '__main__':\n"
-        "    _core.main()\n",
-        encoding="utf-8",
-    )
+        (stage / "server.py").write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, str(Path(__file__).resolve().parent / '_lc_core'))\n"
+            "import server as _core\n"
+            "if __name__ == '__main__':\n"
+            "    _core.main()\n",
+            encoding="utf-8",
+        )
+    else:
+        for mod in PY_MODULES:
+            src = BASE_DIR / mod
+            if src.exists():
+                shutil.copy2(src, stage / mod)
 
     out_zip = DIST_DIR / f"LayerCraft_Studio_Beta_{stamp}.zip"
     if out_zip.exists():
@@ -87,5 +93,6 @@ def build_beta(password: str = "") -> Path:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--password", default="", help="可选：内测压缩包 AES-256 解压密码（需本机有 7-Zip）")
+    ap.add_argument("--bytecode", action="store_true", help="可选：编译为 .pyc 字节码保护包（仅限同 Python 次版本）")
     args = ap.parse_args()
-    build_beta(args.password)
+    build_beta(args.password, bytecode_only=args.bytecode)
