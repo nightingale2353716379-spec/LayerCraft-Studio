@@ -56,6 +56,7 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
     "showTransformHud": True,
     "reducedMotion": False,
     "preDeliveryGate": True,
+    "autoCheckUpdate": True,
     "keymapPreset": "sai2",         # sai2 | photoshop | csp | custom
     "keybindings": {
         "tool_hand": "KeyH",
@@ -173,7 +174,9 @@ def save_user_settings(patch: dict[str, Any]) -> dict[str, Any]:
         to_write = json.loads(json.dumps(merged))
         if isinstance(to_write.get("api"), dict) and to_write["api"].get("apiKey"):
             to_write["api"]["apiKey"] = _encrypt_secret(str(to_write["api"]["apiKey"]))
-        SETTINGS_PATH.write_text(json.dumps(to_write, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path = SETTINGS_PATH.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(to_write, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_path, SETTINGS_PATH)
         return merged
 
 
@@ -200,18 +203,24 @@ def v1_health():
 @v1_bp.route("/settings", methods=["GET", "PUT", "PATCH"])
 def v1_settings():
     if request.method == "GET":
-        return jsonify({"ok": True, "settings": load_user_settings()})
+        resp = jsonify({"ok": True, "settings": load_user_settings()})
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        return resp
     payload = request.get_json(force=True) or {}
     if not isinstance(payload, dict):
         return jsonify({"ok": False, "error": "Invalid JSON object"}), 400
     if payload.get("_reset"):
         with _SETTINGS_LOCK:
-            SETTINGS_PATH.write_text(json.dumps(DEFAULT_USER_SETTINGS, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_path = SETTINGS_PATH.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(DEFAULT_USER_SETTINGS, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp_path, SETTINGS_PATH)
         merged = load_user_settings()
     else:
         merged = save_user_settings(payload)
     publish_event("settings_updated", {"settings": merged})
-    return jsonify({"ok": True, "settings": merged})
+    resp = jsonify({"ok": True, "settings": merged})
+    resp.headers["Cache-Control"] = "no-store, max-age=0"
+    return resp
 
 
 @v1_bp.route("/events")
@@ -2895,7 +2904,7 @@ def v1_download_fx_export(project_id: str, filename: str):
 # ============================================================================
 # 自动更新系统（GitHub Releases 检测 + 保留用户工程/配置的静默热更新）
 # ============================================================================
-APP_VERSION = "0.1.1-beta"
+APP_VERSION = "0.1.2-beta"
 GITHUB_REPO = "nightingale2353716379-spec/LayerCraft-Studio"
 _UPDATE_LOCK = threading.RLock()
 _UPDATE_STATE: dict[str, Any] = {
@@ -3116,3 +3125,68 @@ def v1_apply_update():
 
     threading.Thread(target=_worker, daemon=True, name="lc-auto-updater").start()
     return jsonify({"ok": True, "status": "downloading"})
+
+
+@v1_bp.route("/system/storage", methods=["GET"])
+def v1_system_storage():
+    """返回工程输出目录、配置文件路径与预览缓存占用，用于设置面板「数据与存储」和「关于我们」。"""
+    srv = _srv()
+    cache_bytes = 0
+    cache_files = 0
+    if srv.CACHE_DIR.exists():
+        for p in srv.CACHE_DIR.rglob("*"):
+            if p.is_file():
+                cache_files += 1
+                try:
+                    cache_bytes += p.stat().st_size
+                except OSError:
+                    pass
+    return jsonify({
+        "ok": True,
+        "version": APP_VERSION,
+        "is_frozen": bool(getattr(sys, "frozen", False)),
+        "outputs_dir": str(srv.OUTPUTS_DIR),
+        "settings_path": str(SETTINGS_PATH),
+        "cache_dir": str(srv.CACHE_DIR),
+        "cache_files": cache_files,
+        "cache_size_mb": round(cache_bytes / (1024 * 1024), 2),
+        "python_version": sys.version.split()[0],
+        "platform": sys.platform,
+    })
+
+
+@v1_bp.route("/system/open-outputs", methods=["POST"])
+def v1_open_outputs_dir():
+    """在系统文件管理器中打开本地 outputs 工程目录。"""
+    import subprocess
+    srv = _srv()
+    srv.OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        if os.name == "nt":
+            os.startfile(str(srv.OUTPUTS_DIR))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(srv.OUTPUTS_DIR)])
+        else:
+            subprocess.Popen(["xdg-open", str(srv.OUTPUTS_DIR)])
+        return jsonify({"ok": True, "path": str(srv.OUTPUTS_DIR)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@v1_bp.route("/system/clear-cache", methods=["POST"])
+def v1_clear_preview_cache():
+    """安全清空 .preview_cache 预览缓存（不影响任何原图与拆层工程）。"""
+    srv = _srv()
+    removed = 0
+    if srv.CACHE_DIR.exists():
+        for p in list(srv.CACHE_DIR.iterdir()):
+            try:
+                if p.is_file():
+                    p.unlink()
+                    removed += 1
+                elif p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                    removed += 1
+            except OSError:
+                pass
+    return jsonify({"ok": True, "removed": removed})

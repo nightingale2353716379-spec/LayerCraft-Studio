@@ -5,9 +5,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
   <link rel="icon" type="image/png" href="/static/img/logo.png?v=4.0" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=5.5" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=5.9" />
 </head>
 <body data-theme="dark" data-layout="ps" data-font-scale="md">
+  <!-- 顶部非打扰式新版本更新通知横幅（检测到新版本时自动滑出） -->
+  <div id="appUpdateBanner" class="app-upd-banner" hidden>
+    <div class="app-upd-left">
+      <span class="app-upd-ico">↑</span>
+      <strong id="appUpdBannerText">发现新版本</strong>
+      <div id="appUpdBannerBarWrap" class="app-upd-mini-bar" hidden><i id="appUpdBannerBar"></i></div>
+      <span id="appUpdBannerSub" style="opacity:.82;font-size:12px"></span>
+    </div>
+    <div class="app-upd-actions">
+      <button id="btnBannerUpdateDetail" class="app-upd-btn-ghost" type="button">更新日志</button>
+      <button id="btnBannerUpdateNow" class="app-upd-btn-primary" type="button">应用内下载安装</button>
+      <button id="btnBannerUpdateLater" class="app-upd-btn-ghost" type="button">稍后</button>
+    </div>
+  </div>
+
   <!-- PS 风格软件顶部主菜单栏 -->
   <nav class="app-menubar" aria-label="软件主菜单">
     <div class="menubar-left">
@@ -1024,198 +1039,259 @@
   </div>
   <div id="toast" class="toast"></div>
 
-  <!-- 偏好设置与自定义快捷键弹窗 -->
+  <!-- 偏好设置与自定义快捷键弹窗（专业双栏可搜索架构） -->
   <div id="settingsModal" class="modal-backdrop" hidden>
-    <div class="modal-dialog" role="dialog" aria-labelledby="settingsTitle">
+    <div class="modal-dialog settings-pro-dialog" role="dialog" aria-labelledby="settingsTitle">
       <div class="modal-head">
-        <h3 id="settingsTitle">软件偏好设置与快捷键</h3>
+        <h3 id="settingsTitle">设置</h3>
         <button id="btnCloseSettings" class="btn">关闭 (Esc)</button>
       </div>
-      <div class="modal-tabs">
-        <button class="stab-btn active" data-stab="appearance">外观与画布</button>
-        <button class="stab-btn" data-stab="controls">操作与交互</button>
-        <button class="stab-btn" data-stab="keybindings">快捷键自定义</button>
-        <button class="stab-btn" data-stab="api">开放 API 与模型</button>
+      <div class="settings-pro-body">
+        <aside class="settings-sidebar" aria-label="设置分类导航">
+          <input id="settingsSearchInput" class="settings-search" type="search" placeholder="🔍 查找设置..." />
+          <button class="stab-btn active" data-stab="appearance">🎨 外观与布局</button>
+          <button class="stab-btn" data-stab="performance">⚡ 性能与精度</button>
+          <button class="stab-btn" data-stab="controls">🖱️ 操作与交互</button>
+          <button class="stab-btn" data-stab="keybindings">⌨️ 快捷键自定义</button>
+          <button class="stab-btn" data-stab="api">🔑 API 配置</button>
+          <button class="stab-btn" data-stab="storage">📁 数据与存储</button>
+          <button class="stab-btn" data-stab="about">ℹ️ 关于我们</button>
+        </aside>
+        <div class="settings-content">
+          <!-- Tab 1: 外观与布局 -->
+          <div class="stab-pane" data-spane="appearance">
+            <div class="form-row">
+              <div><label for="setThemeSelect">界面主题风格</label><small>柔白提供舒适呼吸感留白，暗灰与经典 SAI 2 适合长时间暗房审色</small></div>
+              <select id="setThemeSelect" class="form-input">
+                <option value="dark">专业暗灰 Studio Dark（推荐）</option>
+                <option value="light">柔白 Studio Light</option>
+                <option value="sai">经典 PaintTool SAI 2</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <div><label for="setLayoutSelect">工作区面板布局</label><small>Photoshop 布局（左工具+中画布+右图层）或 SAI 2 布局（左图层+中画布）</small></div>
+              <select id="setLayoutSelect" class="form-input">
+                <option value="ps">Photoshop 专业布局（默认）</option>
+                <option value="sai">PaintTool SAI 2 布局</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <div><label for="setFontScaleSelect">界面字体大小</label><small>适配笔记本小屏或 2K/4K 高分显示器，选择后即时生效并永久记住</small></div>
+              <select id="setFontScaleSelect" class="form-input">
+                <option value="sm">紧凑小号 (小)</option>
+                <option value="md">默认标准 (中)</option>
+                <option value="lg">舒适大号 (大)</option>
+                <option value="xl">高分屏超大 (特大)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <div><label for="setCheckerSelect">透明棋盘格尺寸</label><small>画布底部透明网格方块大小</small></div>
+              <select id="setCheckerSelect" class="form-input">
+                <option value="8">细密 (8px)</option>
+                <option value="16">标准 (16px)</option>
+                <option value="24">宽大 (24px)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <div><label for="setReducedMotion">减少界面过渡动画</label><small>关闭面板与弹窗缓动</small></div>
+              <input id="setReducedMotion" type="checkbox" />
+            </div>
+            <div class="form-row">
+              <div><label>新手初始化配置引导</label><small>随时重新打开 30 秒引导卡片，可视化选择色调、布局、字体与像素标准</small></div>
+              <button id="btnOpenSetupFromSettings" class="btn primary-soft" type="button">✨ 重新打开设置引导</button>
+            </div>
+          </div>
+
+          <!-- Tab 2: 性能与精度 -->
+          <div class="stab-pane" data-spane="performance" hidden>
+            <div class="form-row">
+              <div><label for="setQualitySelect">默认工作画布预览精度</label><small>支持常用预设与自定义长边像素（512~8192px），低配电脑调小即享 60fps 极速流畅，终审可切 1:1</small></div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+                <select id="setQualitySelect" class="form-input" style="min-width:210px">
+                  <option value="1440">1080p 轻量极速（≤1440px · 低配流畅）</option>
+                  <option value="2k">2K 极速流畅缓存（≤2200px · 推荐）</option>
+                  <option value="3072">3K 清晰平衡（≤3072px）</option>
+                  <option value="3840">4K 超清预览（≤3840px）</option>
+                  <option value="full">1:1 原始全分辨率</option>
+                  <option value="custom">自定义长边像素...</option>
+                </select>
+                <div id="setQualityCustomWrap" hidden style="display:flex;align-items:center;gap:4px">
+                  <input id="setQualityCustomPx" class="form-input" type="number" min="512" max="8192" step="64" value="2200" style="width:92px" title="自定义预览最大长边像素 (512~8192)" />
+                  <span style="font-size:12px;color:var(--text-muted)">px</span>
+                </div>
+              </div>
+            </div>
+            <div class="form-row">
+              <div><label for="setMaxImportSelect">导入原图最大像素上限</label><small>超限时自动等比无损缩小；原图偏小时仅提醒，绝不强行放大糊图（支持自定义像素）</small></div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+                <select id="setMaxImportSelect" class="form-input" style="min-width:210px">
+                  <option value="2560">2K 上限 (长边 ≤ 2560px · 轻量省内存)</option>
+                  <option value="3840">4K 上限 (长边 ≤ 3840px · 推荐标准)</option>
+                  <option value="5440">5K 上限 (长边 ≤ 5440px · 旗舰壁纸)</option>
+                  <option value="0">不限制 · 100% 保留原图尺寸</option>
+                  <option value="custom">自定义像素上限...</option>
+                </select>
+                <div id="setMaxImportCustomWrap" hidden style="display:flex;align-items:center;gap:4px">
+                  <input id="setMaxImportCustomPx" class="form-input" type="number" min="512" max="16384" step="64" value="3840" style="width:92px" title="自定义导入最大长边像素 (512~16384)" />
+                  <span style="font-size:12px;color:var(--text-muted)">px</span>
+                </div>
+              </div>
+            </div>
+            <div class="form-row">
+              <div><label for="setPixelated">高倍放大像素锐显</label><small>放大 300% 以上观察像素边缘时不插值模糊</small></div>
+              <input id="setPixelated" type="checkbox" />
+            </div>
+          </div>
+
+          <!-- Tab 3: 操作与交互 -->
+          <div class="stab-pane" data-spane="controls" hidden>
+            <div class="form-row">
+              <div><label for="setWheelCursor">滚轮以鼠标光标为中心缩放</label><small>符合专业绘画与修图软件直觉</small></div>
+              <input id="setWheelCursor" type="checkbox" />
+            </div>
+            <div class="form-row">
+              <div><label for="setInvertWheel">反转滚轮缩放方向</label><small>适配触控板或个人滚轮习惯</small></div>
+              <input id="setInvertWheel" type="checkbox" />
+            </div>
+            <div class="form-row">
+              <div><label for="setSpaceAction">按住空格键 (Space) 行为</label><small>可选择按住速览 100% 原画，或按住临时切换抓手平移</small></div>
+              <select id="setSpaceAction" class="form-input">
+                <option value="peek_orig">按住速览 L00 原画（松开恢复）</option>
+                <option value="pan">按住临时抓手平移画布（PS 习惯）</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <div><label for="setNudgeStep">移动模式方向键微调步长 (px)</label><small>普通方向键单次移动像素数</small></div>
+              <input id="setNudgeStep" class="form-input" type="number" min="1" max="50" value="1" />
+            </div>
+            <div class="form-row">
+              <div><label for="setNudgeFast">Shift + 方向键快速步长 (px)</label><small>按住 Shift 时的加速移动像素数</small></div>
+              <input id="setNudgeFast" class="form-input" type="number" min="2" max="200" value="10" />
+            </div>
+            <div class="form-row">
+              <div><label for="setTransformHud">移动图层时显示变换外框与十字准星</label><small>方便观察当前图层边界与中心</small></div>
+              <input id="setTransformHud" type="checkbox" />
+            </div>
+            <div class="form-row">
+              <div><label for="setShowcaseSpeed">自动分层展示默认打开间隔 (ms)</label><small>数值越小开层越快（150ms ~ 3000ms，播放中也可随时滑块调速）</small></div>
+              <input id="setShowcaseSpeed" class="form-input" type="number" min="150" max="5000" step="50" value="700" />
+            </div>
+            <div class="form-row">
+              <div><label for="setPreDeliveryGate">交付导出前启用 4 步质检门禁</label><small>开启后导出 PSD 前提醒过一遍：分层展示 → 独显三底 → 隐藏查底 → 部件微移</small></div>
+              <input id="setPreDeliveryGate" type="checkbox" checked />
+            </div>
+          </div>
+
+          <!-- Tab 4: 快捷键 -->
+          <div class="stab-pane" data-spane="keybindings" hidden>
+            <div class="form-row">
+              <div><label for="setKeymapPreset">一键切换行业软件键位方案</label><small>点击下方任意快捷键按钮即可直接按键录制自定义组合</small></div>
+              <select id="setKeymapPreset" class="form-input">
+                <option value="sai2">PaintTool SAI 2（默认）</option>
+                <option value="photoshop">Adobe Photoshop 习惯</option>
+                <option value="csp">Clip Studio Paint 习惯</option>
+                <option value="custom">自定义方案</option>
+              </select>
+            </div>
+            <div id="keymapList" class="keymap-list"></div>
+          </div>
+
+          <!-- Tab 5: API 配置 -->
+          <div class="stab-pane" data-spane="api" hidden>
+            <div class="form-row">
+              <div><label for="setApiProvider">拆补模型后端 Provider</label><small>开源社区用户可配置自有 API 或本地 ComfyUI 工作流</small></div>
+              <select id="setApiProvider" class="form-input">
+                <option value="custom_agent">外部 Agent / SSE 协同模式</option>
+                <option value="gemini">Google Gemini / Banana Image API</option>
+                <option value="openai">OpenAI Compatible Image API</option>
+                <option value="comfyui">本地 ComfyUI HTTP Endpoint</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <div><label for="setApiModel">生图拆层模型 (Image Model ID)</label><small>负责实际拆层与部件重绘，例如 gemini-nano-banana-3 / gpt-image-1</small></div>
+              <input id="setApiModel" class="form-input" type="text" placeholder="gemini-nano-banana-3" />
+            </div>
+            <div class="form-row">
+              <div><label for="setApiPlanModel">看图规划 / 助手对话模型 (Vision Text Model)</label><small>负责第一步自动看图规划图层树与 AI 助手对话，例如 gemini-3.8-flash / gpt-4o-mini（留空则沿用上方模型）</small></div>
+              <input id="setApiPlanModel" class="form-input" type="text" placeholder="gemini-3.8-flash" />
+            </div>
+            <div class="form-row">
+              <div><label for="setApiKey">API Key（本地加密保存）</label><small>仅保存在本机 user_settings.json；填入 Gemini / OpenAI 兼容 Key 即可使用 AI 自动规划拆层</small></div>
+              <input id="setApiKey" class="form-input" type="password" placeholder="sk-... 或 AIza..." autocomplete="off" />
+            </div>
+            <div class="form-row">
+              <div><label for="setApiEndpoint">API 接口地址 / Base URL（用中转站 / OneAPI 必填！）</label><small>中转站请填入带 /v1 的完整地址；Google 官方 Gemini Key 可留空</small></div>
+              <input id="setApiEndpoint" class="form-input" type="text" placeholder="https://你的中转站域名/v1（Google 官方留空）" />
+            </div>
+            <div class="form-row">
+              <div><label for="setApiWebhook">返工事件 Webhook 回调地址</label><small>点击「打回返工」时自动 POST JSON 到外部自动化服务</small></div>
+              <input id="setApiWebhook" class="form-input" type="text" placeholder="http://127.0.0.1:9000/webhook/rework" />
+            </div>
+            <div id="apiTestResult" class="hint-text" style="min-height:18px;margin-top:2px"></div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:6px">
+              <button id="btnTestApiSettings" class="btn primary-soft" type="button">🔌 测试 API 连通性</button>
+              <button id="btnSaveApiSettings" class="btn primary" type="button">保存 API 配置</button>
+            </div>
+          </div>
+
+          <!-- Tab 6: 数据与存储 -->
+          <div class="stab-pane" data-spane="storage" hidden>
+            <div class="form-row" style="flex-direction:column;align-items:stretch;gap:8px">
+              <div><label>工程与导出文件目录 (outputs)</label><small>所有拆图工程、历史快照与导出的 PSD/ZIP 均保存在此目录；软件自动更新时 100% 保留。</small></div>
+              <div id="setOutputsPathBox" class="storage-path-box">读取中...</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button id="btnOpenOutputsDir" class="btn primary-soft" type="button">📂 打开工程输出目录</button>
+              </div>
+            </div>
+            <div class="form-row" style="flex-direction:column;align-items:stretch;gap:8px">
+              <div><label>偏好设置持久化文件</label><small>主题、布局、字体大小、预览精度、快捷键与加密后的 API 密钥均永久保存在此文件。</small></div>
+              <div id="setConfigPathBox" class="storage-path-box">读取中...</div>
+            </div>
+            <div class="form-row">
+              <div><label>画布预览 WebP 缓存</label><small id="setCacheStatsDesc">用于 60fps 极速加载，随时可安全清理（不影响任何原图与图层）</small></div>
+              <button id="btnClearPreviewCache" class="btn" type="button">🧹 清理预览缓存</button>
+            </div>
+          </div>
+
+          <!-- Tab 7: 关于我们 -->
+          <div class="stab-pane" data-spane="about" hidden>
+            <div class="about-hero-card">
+              <img src="/static/img/logo.png?v=4.0" alt="LayerCraft Studio" />
+              <div>
+                <div style="font-size:16px;font-weight:800;color:var(--text-1)">
+                  LayerCraft Studio
+                  <span id="aboutVerPill" class="about-ver-pill">v0.1.2-beta</span>
+                </div>
+                <div id="aboutRuntimeMeta" style="font-size:12px;color:var(--text-3);margin-top:4px">
+                  作者：Nightingale · 面向 Live2D / Spine / 4K-5K 动态壁纸的 AI 拆图精修工作台
+                </div>
+              </div>
+            </div>
+            <div class="form-row">
+              <div><label for="setAutoCheckUpdate">启动时自动检测新版本</label><small>开启后每次打开软件静默检查 GitHub Releases，有新版本将在顶部横幅提醒</small></div>
+              <input id="setAutoCheckUpdate" type="checkbox" checked />
+            </div>
+            <div class="form-row">
+              <div><label>软件版本与自动更新</label><small id="setVersionDesc">检测 GitHub 最新版本并支持保留工程配置一键热更新</small></div>
+              <button id="btnCheckUpdateManual" class="btn primary" type="button">🔄 检查新版本</button>
+            </div>
+            <div class="form-row">
+              <div><label>开源仓库与问题反馈</label><small>欢迎提 Issue 反馈 Bug、提建议或查看最新更新说明</small></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <a class="btn" href="https://github.com/nightingale2353716379-spec/LayerCraft-Studio" target="_blank" rel="noopener" style="text-decoration:none">GitHub 主页</a>
+                <a class="btn" href="https://github.com/nightingale2353716379-spec/LayerCraft-Studio/issues" target="_blank" rel="noopener" style="text-decoration:none">反馈问题</a>
+              </div>
+            </div>
+            <div class="form-row">
+              <div><label>一键复制环境诊断信息</label><small>反馈 Bug 时粘贴给开发者（已自动隐藏全部 API Key，零隐私泄露）</small></div>
+              <button id="btnCopyDiagnostics" class="btn" type="button">📋 复制诊断信息</button>
+            </div>
+          </div>
+        </div>
       </div>
-      <div class="modal-body">
-        <!-- Tab 1: 外观 -->
-        <div class="stab-pane" data-spane="appearance">
-          <div class="form-row">
-            <div><label for="setThemeSelect">界面主题风格</label><small>柔白提供舒适呼吸感留白，暗灰与经典 SAI 2 适合长时间暗房审色</small></div>
-            <select id="setThemeSelect" class="form-input">
-              <option value="dark">专业暗灰 Studio Dark（推荐）</option>
-              <option value="light">柔白 Studio Light</option>
-              <option value="sai">经典 PaintTool SAI 2</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div><label for="setLayoutSelect">工作区面板布局</label><small>Photoshop 布局（左工具+中画布+右图层）或 SAI 2 布局（左图层+中画布）</small></div>
-            <select id="setLayoutSelect" class="form-input">
-              <option value="ps">Photoshop 专业布局（默认）</option>
-              <option value="sai">PaintTool SAI 2 布局</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div><label for="setFontScaleSelect">界面字体大小</label><small>适配笔记本小屏或 2K/4K 高分显示器，选择后即时生效</small></div>
-            <select id="setFontScaleSelect" class="form-input">
-              <option value="sm">紧凑小号 (小)</option>
-              <option value="md">默认标准 (中)</option>
-              <option value="lg">舒适大号 (大)</option>
-              <option value="xl">高分屏超大 (特大)</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div><label for="setQualitySelect">默认工作画布预览精度</label><small>支持常用预设与自定义长边像素（512~8192px），低配电脑调小即享 60fps 极速流畅，终审可切 1:1</small></div>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
-              <select id="setQualitySelect" class="form-input" style="min-width:210px">
-                <option value="1440">1080p 轻量极速（≤1440px · 低配流畅）</option>
-                <option value="2k">2K 极速流畅缓存（≤2200px · 推荐）</option>
-                <option value="3072">3K 清晰平衡（≤3072px）</option>
-                <option value="3840">4K 超清预览（≤3840px）</option>
-                <option value="full">1:1 原始全分辨率</option>
-                <option value="custom">自定义长边像素...</option>
-              </select>
-              <div id="setQualityCustomWrap" hidden style="display:flex;align-items:center;gap:4px">
-                <input id="setQualityCustomPx" class="form-input" type="number" min="512" max="8192" step="64" value="2200" style="width:92px" title="自定义预览最大长边像素 (512~8192)" />
-                <span style="font-size:12px;color:var(--text-muted)">px</span>
-              </div>
-            </div>
-          </div>
-          <div class="form-row">
-            <div><label for="setMaxImportSelect">导入原图最大像素上限</label><small>超限时自动等比无损缩小；原图偏小时仅提醒，绝不强行放大糊图（支持自定义像素）</small></div>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
-              <select id="setMaxImportSelect" class="form-input" style="min-width:210px">
-                <option value="2560">2K 上限 (长边 ≤ 2560px · 轻量省内存)</option>
-                <option value="3840">4K 上限 (长边 ≤ 3840px · 推荐标准)</option>
-                <option value="5440">5K 上限 (长边 ≤ 5440px · 旗舰壁纸)</option>
-                <option value="0">不限制 · 100% 保留原图尺寸</option>
-                <option value="custom">自定义像素上限...</option>
-              </select>
-              <div id="setMaxImportCustomWrap" hidden style="display:flex;align-items:center;gap:4px">
-                <input id="setMaxImportCustomPx" class="form-input" type="number" min="512" max="16384" step="64" value="3840" style="width:92px" title="自定义导入最大长边像素 (512~16384)" />
-                <span style="font-size:12px;color:var(--text-muted)">px</span>
-              </div>
-            </div>
-          </div>
-          <div class="form-row">
-            <div><label>软件版本与自动更新</label><small id="setVersionDesc">检测 GitHub 最新版本并支持保留工程配置一键热更新</small></div>
-            <button id="btnCheckUpdateManual" class="btn primary" type="button">🔄 检查新版本</button>
-          </div>
-          <div class="form-row">
-            <div><label>新手初始化配置引导</label><small>随时重新打开 30 秒引导卡片，可视化选择色调、布局、字体与像素标准</small></div>
-            <button id="btnOpenSetupFromSettings" class="btn primary-soft">✨ 重新打开设置引导</button>
-          </div>
-          <div class="form-row">
-            <div><label for="setCheckerSelect">透明棋盘格尺寸</label><small>画布底部透明网格方块大小</small></div>
-            <select id="setCheckerSelect" class="form-input">
-              <option value="8">细密 (8px)</option>
-              <option value="16">标准 (16px)</option>
-              <option value="24">宽大 (24px)</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div><label for="setPixelated">高倍放大像素锐显</label><small>放大 300% 以上观察像素边缘时不插值模糊</small></div>
-            <input id="setPixelated" type="checkbox" />
-          </div>
-          <div class="form-row">
-            <div><label for="setReducedMotion">减少界面过渡动画</label><small>关闭面板与弹窗缓动</small></div>
-            <input id="setReducedMotion" type="checkbox" />
-          </div>
-        </div>
-
-        <!-- Tab 2: 操作 -->
-        <div class="stab-pane" data-spane="controls" hidden>
-          <div class="form-row">
-            <div><label for="setWheelCursor">滚轮以鼠标光标为中心缩放</label><small>符合专业绘画与修图软件直觉</small></div>
-            <input id="setWheelCursor" type="checkbox" />
-          </div>
-          <div class="form-row">
-            <div><label for="setInvertWheel">反转滚轮缩放方向</label><small>适配触控板或个人滚轮习惯</small></div>
-            <input id="setInvertWheel" type="checkbox" />
-          </div>
-          <div class="form-row">
-            <div><label for="setSpaceAction">按住空格键 (Space) 行为</label><small>可选择按住速览 100% 原画，或按住临时切换抓手平移</small></div>
-            <select id="setSpaceAction" class="form-input">
-              <option value="peek_orig">按住速览 L00 原画（松开恢复）</option>
-              <option value="pan">按住临时抓手平移画布（PS 习惯）</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div><label for="setNudgeStep">移动模式方向键微调步长 (px)</label><small>普通方向键单次移动像素数</small></div>
-            <input id="setNudgeStep" class="form-input" type="number" min="1" max="50" value="1" />
-          </div>
-          <div class="form-row">
-            <div><label for="setNudgeFast">Shift + 方向键快速步长 (px)</label><small>按住 Shift 时的加速移动像素数</small></div>
-            <input id="setNudgeFast" class="form-input" type="number" min="2" max="200" value="10" />
-          </div>
-          <div class="form-row">
-            <div><label for="setTransformHud">移动图层时显示变换外框与十字准星</label><small>方便观察当前图层边界与中心</small></div>
-            <input id="setTransformHud" type="checkbox" />
-          </div>
-          <div class="form-row">
-            <div><label for="setShowcaseSpeed">自动分层展示默认打开间隔 (ms)</label><small>数值越小开层越快（150ms ~ 3000ms，播放中也可随时滑块调速）</small></div>
-            <input id="setShowcaseSpeed" class="form-input" type="number" min="150" max="5000" step="50" value="700" />
-          </div>
-          <div class="form-row">
-            <div><label for="setPreDeliveryGate">交付导出前启用 4 步质检门禁</label><small>开启后导出 PSD 前提醒过一遍：分层展示 → 独显三底 → 隐藏查底 → 部件微移（本地运行 0 额度消耗，可随时开关）</small></div>
-            <input id="setPreDeliveryGate" type="checkbox" checked />
-          </div>
-        </div>
-
-        <!-- Tab 3: 快捷键 -->
-        <div class="stab-pane" data-spane="keybindings" hidden>
-          <div class="form-row">
-            <div><label for="setKeymapPreset">一键切换行业软件键位方案</label><small>点击下方任意快捷键按钮即可直接按键录制自定义组合</small></div>
-            <select id="setKeymapPreset" class="form-input">
-              <option value="sai2">PaintTool SAI 2（默认）</option>
-              <option value="photoshop">Adobe Photoshop 习惯</option>
-              <option value="csp">Clip Studio Paint 习惯</option>
-              <option value="custom">自定义方案</option>
-            </select>
-          </div>
-          <div id="keymapList" class="keymap-list"></div>
-        </div>
-
-        <!-- Tab 4: 开放 API -->
-        <div class="stab-pane" data-spane="api" hidden>
-          <div class="form-row">
-            <div><label for="setApiProvider">拆补模型后端 Provider</label><small>开源社区用户可配置自有 API 或本地 ComfyUI 工作流</small></div>
-            <select id="setApiProvider" class="form-input">
-              <option value="custom_agent">外部 Agent / SSE 协同模式</option>
-              <option value="gemini">Google Gemini / Banana Image API</option>
-              <option value="openai">OpenAI Compatible Image API</option>
-              <option value="comfyui">本地 ComfyUI HTTP Endpoint</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div><label for="setApiModel">生图拆层模型 (Image Model ID)</label><small>负责实际拆层与部件重绘，例如 gemini-nano-banana-3 / gpt-image-1</small></div>
-            <input id="setApiModel" class="form-input" type="text" placeholder="gemini-nano-banana-3" />
-          </div>
-          <div class="form-row">
-            <div><label for="setApiPlanModel">看图规划 / 助手对话模型 (Vision Text Model)</label><small>负责第一步自动看图规划图层树与 AI 助手对话，例如 gemini-3.8-flash / gpt-4o-mini（留空则沿用上方模型）</small></div>
-            <input id="setApiPlanModel" class="form-input" type="text" placeholder="gemini-3.8-flash" />
-          </div>
-          <div class="form-row">
-            <div><label for="setApiKey">API Key（本地保存，供 AI 看图规划拆层使用）</label><small>仅保存在本机 user_settings.json；填入你自己的 Gemini / OpenAI 兼容 Key 即可独立使用 AI 自动规划</small></div>
-            <input id="setApiKey" class="form-input" type="password" placeholder="sk-... 或 AIza..." autocomplete="off" />
-          </div>
-          <div class="form-row">
-            <div><label for="setApiEndpoint">API 接口地址 / Base URL（用中转站 / OneAPI 必填！）</label><small>中转站 / 聚合 API 请务必填入带 /v1 的完整地址（否则默认发给 OpenAI 官方会报 401）；Google 官方 Gemini Key 可留空</small></div>
-            <input id="setApiEndpoint" class="form-input" type="text" placeholder="https://你的中转站域名/v1（Google 官方留空）" />
-          </div>
-          <div class="form-row">
-            <div><label for="setApiWebhook">返工事件 Webhook 回调地址</label><small>点击「打回返工」时自动 POST JSON 到外部自动化服务</small></div>
-            <input id="setApiWebhook" class="form-input" type="text" placeholder="http://127.0.0.1:9000/webhook/rework" />
-          </div>
-          <div id="apiTestResult" class="hint-text" style="min-height:18px;margin-top:2px"></div>
-          <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px">
-            <button id="btnResetSettings" class="btn">恢复全部默认设置</button>
-            <div style="display:flex;gap:8px">
-              <button id="btnTestApiSettings" class="btn primary-soft">🔌 测试 API 连通性</button>
-              <button id="btnSaveApiSettings" class="btn primary">保存 API 配置</button>
-            </div>
-          </div>
-        </div>
+      <div class="settings-pro-foot">
+        <button id="btnResetSettings" class="btn" type="button">恢复全部默认设置</button>
+        <button id="btnCloseSettingsFoot" class="btn primary" type="button">✓ 关闭</button>
       </div>
     </div>
   </div>
@@ -1691,6 +1767,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/app.js?v=5.8"></script>
+  <script type="module" src="/static/js/app.js?v=5.9"></script>
 </body>
 </html>

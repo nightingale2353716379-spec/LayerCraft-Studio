@@ -3168,3 +3168,206 @@ body[data-layout="sai"] .ai-chat-pane {
   line-height: 1.45;
   resize: none;
 }
+
+/* --- 顶部非打扰式新版本更新横幅 (Langbai 同款精致桌面风格) --- */
+.app-upd-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+  background: linear-gradient(90deg, rgba(24, 38, 52, 0.98), rgba(22, 52, 46, 0.98));
+  border-bottom: 1px solid rgba(52, 211, 153, 0.35);
+  color: #ecfdf5;
+  font-size: 12.5px;
+  z-index: 950;
+  flex-shrink: 0;
+}
+.app-upd-banner[hidden] { display: none !important; }
+body[data-theme="light"] .app-upd-banner,
+body[data-theme="sai"] .app-upd-banner {
+  background: linear-gradient(90deg, #ecfdf5, #e0f2fe);
+  border-bottom-color: rgba(16, 185, 129, 0.38);
+  color: #064e3b;
+}
+.app-upd-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.app-upd-ico {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(16, 185, 129, 0.22);
+  color: #34d399;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+body[data-theme="light"] .app-upd-ico,
+body[data-theme="sai"] .app-upd-ico {
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+}
+.app-upd-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.app-upd-btn-primary {
+  height: 28px;
+  padding: 0 13px;
+  border-radius: 7px;
+  border: none;
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.app-upd-btn-primary:hover { filter: brightness(1.08); }
+.app-upd-btn-primary:disabled { opacity: 0.6; cursor: wait; }
+.app-upd-btn-ghost {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.app-upd-btn-ghost:hover { background: rgba(255, 255, 255, 0.14); }
+.app-upd-mini-bar {
+  width: 120px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+.app-upd-mini-bar > i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: #34d399;
+  transition: width 0.2s ease;
+}
+
+/* --- 专业双栏可搜索设置面板 (左侧导航 + 查找设置 + 右侧卡片) --- */
+.settings-pro-dialog {
+  width: min(920px, 94vw) !important;
+  height: min(680px, 88vh) !important;
+  max-height: 88vh !important;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.settings-pro-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 208px 1fr;
+  overflow: hidden;
+}
+.settings-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 10px;
+  border-right: 1px solid var(--border);
+  background: var(--bg-subtle);
+  overflow-y: auto;
+}
+.settings-search {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: 12px;
+  outline: none;
+}
+.settings-search:focus { border-color: var(--accent); }
+.settings-sidebar .stab-btn {
+  width: 100%;
+  text-align: left;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.settings-sidebar .stab-btn:hover {
+  background: var(--bg-surface);
+  color: var(--text-1);
+}
+.settings-sidebar .stab-btn.active {
+  background: var(--accent-soft);
+  border-color: rgba(45, 138, 104, 0.38);
+  color: var(--accent);
+}
+.settings-content {
+  padding: 16px 20px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.settings-pro-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+.about-hero-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.about-hero-card img {
+  width: 58px;
+  height: 58px;
+  border-radius: 14px;
+  flex-shrink: 0;
+}
+.about-ver-pill {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.storage-path-box {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-1);
+  word-break: break-all;
+}

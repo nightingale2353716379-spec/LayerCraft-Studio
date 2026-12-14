@@ -61,7 +61,7 @@ export const API = {
   },
 
   async getSettings() {
-    const r = await fetch('/api/v1/settings');
+    const r = await fetch(`/api/v1/settings?_t=${Date.now()}`, { cache: 'no-store' });
     return r.json();
   },
 
@@ -303,7 +303,22 @@ export const API = {
   },
 
   async getAppUpdateStatus() {
-    const r = await fetch('/api/v1/update/status');
+    const r = await fetch('/api/v1/update/status', { cache: 'no-store' });
+    return r.json();
+  },
+
+  async getStorageInfo() {
+    const r = await fetch('/api/v1/system/storage', { cache: 'no-store' });
+    return r.json();
+  },
+
+  async openOutputsDir() {
+    const r = await fetch('/api/v1/system/open-outputs', { method: 'POST' });
+    return r.json();
+  },
+
+  async clearPreviewCache() {
+    const r = await fetch('/api/v1/system/clear-cache', { method: 'POST' });
     return r.json();
   },
 

@@ -2434,6 +2434,7 @@ function renderSettingsModal() {
   $('setTransformHud').checked = !!cfg.showTransformHud;
   $('setShowcaseSpeed').value = String(cfg.showcaseIntervalMs || 700);
   if ($('setPreDeliveryGate')) $('setPreDeliveryGate').checked = cfg.preDeliveryGate !== false;
+  if ($('setAutoCheckUpdate')) $('setAutoCheckUpdate').checked = cfg.autoCheckUpdate !== false;
   $('setKeymapPreset').value = cfg.keymapPreset;
 
   $('setApiProvider').value = cfg.api?.provider || 'custom_agent';
@@ -2724,8 +2725,8 @@ function bindUiEvents() {
   $('btnUndo').onclick = async () => { const l = await store.undoStack.undo(); if (l) showToast(`已撤销：${l}`); syncUndoButtons(); };
   $('btnRedo').onclick = async () => { const l = await store.undoStack.redo(); if (l) showToast(`已重做：${l}`); syncUndoButtons(); };
 
-  $('btnLayoutPs').onclick = () => { applyUiLayout('ps'); showToast('已切换为 Photoshop 布局：左竖排工具箱 · 中 100% 纯净画布 · 右图层与质检'); };
-  $('btnLayoutSai').onclick = () => { applyUiLayout('sai'); showToast('已切换为 SAI2 布局：左工具箱 + 左图层树 · 中 100% 纯净画布 · 右质检'); };
+  $('btnLayoutPs').onclick = () => { applyUiLayout('ps'); settings.update({ uiLayout: 'ps' }); showToast('已切换为 Photoshop 布局（已永久记住）'); };
+  $('btnLayoutSai').onclick = () => { applyUiLayout('sai'); settings.update({ uiLayout: 'sai' }); showToast('已切换为 SAI2 布局（已永久记住）'); };
 
   $('btnQuality2k').onclick = () => {
     const target = settings.data.quality === 'full' ? '2k' : settings.data.quality;
@@ -2769,12 +2770,108 @@ function bindUiEvents() {
     doExportPsdNow();
   };
   $('btnOpenApiDocs').onclick = () => window.open('/api/v1/docs', '_blank');
-  $('btnOpenSettings').onclick = () => openSettingsModal('appearance');
+  $('btnOpenSettings').onclick = () => { openSettingsModal('appearance'); refreshStorageAndAbout(); };
   $('btnCloseSettings').onclick = closeSettingsModal;
+  if ($('btnCloseSettingsFoot')) $('btnCloseSettingsFoot').onclick = closeSettingsModal;
   $('settingsModal').onclick = (e) => { if (e.target.id === 'settingsModal') closeSettingsModal(); };
 
+  // 设置面板实时搜索 + 数据与存储 + 关于我们
+  async function refreshStorageAndAbout() {
+    try {
+      const info = await API.getStorageInfo();
+      if (!info?.ok) return;
+      if ($('setOutputsPathBox')) $('setOutputsPathBox').textContent = info.outputs_dir || '-';
+      if ($('setConfigPathBox')) $('setConfigPathBox').textContent = info.settings_path || '-';
+      if ($('setCacheStatsDesc')) {
+        $('setCacheStatsDesc').textContent = `当前占用 ${info.cache_size_mb} MB（共 ${info.cache_files} 个预览缓存文件，清理不影响原图与工程）`;
+      }
+      if ($('aboutVerPill')) $('aboutVerPill').textContent = `v${info.version}`;
+      if ($('aboutRuntimeMeta')) {
+        const modeTxt = info.is_frozen ? '免环境独立桌面版 (.exe)' : `源码运行版 (Python ${info.python_version})`;
+        $('aboutRuntimeMeta').textContent = `作者：Nightingale · ${modeTxt} · 面向 Live2D / Spine / 4K-5K 动态壁纸`;
+      }
+      if ($('setVersionDesc')) {
+        $('setVersionDesc').textContent = `当前版本：v${info.version}（支持保留工程与 API 配置一键热更新）`;
+      }
+      window.__lcStorageDiag = info;
+    } catch (e) {}
+  }
+  if ($('settingsSearchInput')) {
+    $('settingsSearchInput').oninput = (e) => {
+      const q = (e.target.value || '').trim().toLowerCase();
+      const panes = document.querySelectorAll('#settingsModal .stab-pane');
+      if (!q) {
+        const activeTab = document.querySelector('#settingsModal .stab-btn.active')?.dataset?.stab || 'appearance';
+        panes.forEach((p) => {
+          p.hidden = p.dataset.spane !== activeTab;
+          p.querySelectorAll('.form-row').forEach((r) => { r.style.display = ''; });
+        });
+        return;
+      }
+      panes.forEach((p) => {
+        let anyHit = false;
+        p.querySelectorAll('.form-row').forEach((r) => {
+          const hit = (r.textContent || '').toLowerCase().includes(q);
+          r.style.display = hit ? '' : 'none';
+          if (hit) anyHit = true;
+        });
+        p.hidden = !anyHit;
+      });
+    };
+  }
+  if ($('btnOpenOutputsDir')) {
+    $('btnOpenOutputsDir').onclick = async () => {
+      const res = await API.openOutputsDir();
+      showToast(res?.ok ? '已在资源管理器中打开工程目录' : `打开失败：${res?.error || ''}`);
+    };
+  }
+  if ($('btnClearPreviewCache')) {
+    $('btnClearPreviewCache').onclick = async () => {
+      const res = await API.clearPreviewCache();
+      if (res?.ok) {
+        showToast(`已清理 ${res.removed || 0} 个预览缓存文件`);
+        refreshStorageAndAbout();
+      }
+    };
+  }
+  if ($('setAutoCheckUpdate')) {
+    $('setAutoCheckUpdate').onchange = (e) => {
+      settings.update({ autoCheckUpdate: e.target.checked });
+      showToast(e.target.checked ? '已开启启动自动检测更新' : '已关闭启动自动检测更新');
+    };
+  }
+  if ($('btnCopyDiagnostics')) {
+    $('btnCopyDiagnostics').onclick = async () => {
+      const d = window.__lcStorageDiag || {};
+      const cfg = settings.data || {};
+      const txt = [
+        `LayerCraft Studio 诊断信息（已自动隐藏 API Key）`,
+        `- 版本：v${d.version || '0.1.2-beta'} (${d.is_frozen ? '独立 exe 版' : '源码版'})`,
+        `- 系统：${d.platform || navigator.platform} · 浏览器内核：${navigator.userAgent}`,
+        `- 偏好：theme=${cfg.theme} layout=${cfg.uiLayout} font=${cfg.uiFontScale} quality=${cfg.quality}(${cfg.customPreviewPx || 2200}) maxImport=${cfg.maxImportPixels}`,
+        `- API Provider：${cfg.api?.provider || 'custom_agent'} · model=${cfg.api?.model || '-'} · planModel=${cfg.api?.planModel || '-'} · hasKey=${Boolean(cfg.api?.apiKey)}`,
+        `- 工程目录：${d.outputs_dir || '-'} · 缓存：${d.cache_size_mb ?? '-'} MB`,
+      ].join('\n');
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('✅ 已复制脱敏诊断信息（不含任何 API Key），可直接粘贴反馈！');
+      } catch (e) {
+        showToast('复制失败，请检查剪贴板权限');
+      }
+    };
+  }
+
   // 设置标签页切换与实时保存
-  document.querySelectorAll('.stab-btn').forEach((b) => { b.onclick = () => switchSettingsTab(b.dataset.stab); });
+  document.querySelectorAll('.stab-btn').forEach((b) => {
+    b.onclick = () => {
+      if ($('settingsSearchInput') && $('settingsSearchInput').value) {
+        $('settingsSearchInput').value = '';
+        document.querySelectorAll('#settingsModal .form-row').forEach((r) => { r.style.display = ''; });
+      }
+      switchSettingsTab(b.dataset.stab);
+      if (b.dataset.stab === 'storage' || b.dataset.stab === 'about') refreshStorageAndAbout();
+    };
+  });
   $('setThemeSelect').onchange = (e) => settings.update({ theme: e.target.value });
   if ($('setLayoutSelect')) {
     $('setLayoutSelect').onchange = (e) => {
@@ -3743,14 +3840,9 @@ function bindUiEvents() {
   if ($('btnFinishSetupWizard')) {
     $('btnFinishSetupWizard').onclick = async () => {
       await closeSetupWizard({ saveApi: true });
-      // 若当前 0 工程（纯新用户），保持停留在 PS 风格主页方便直接拖拽上传第一张原画！
-      if ((store.projects || []).length === 0) {
-        await openHomeScreen();
-        showToast('✅ 初始化完成！直接拖拽一张原画到上方指令台即可开始拆层');
-      } else {
-        closeHomeScreen();
-        showToast('✅ 全部初始化偏好已保存，开始高效拆图！');
-      }
+      // 始终停留在 PS 风格主页，让用户清晰看到「模板工程」与新建入口，不再直接跳进工程遮住主页
+      await openHomeScreen();
+      showToast('✅ 全部初始化偏好已永久保存！点击下方「模板工程」或直接拖图开始');
     };
   }
   document.querySelectorAll('[data-sw-theme]').forEach((b) => {
@@ -5006,10 +5098,11 @@ function bindUiEvents() {
 }
 
 async function init() {
-  applySettingsToDom(settings.data);
-  applyUiLayout(localStorage.getItem('lc_ui_layout') || 'ps');
   settings.subscribe(applySettingsToDom);
+  // 优先从本机 user_settings.json 拉取持久化偏好，彻底避免旧 localStorage 覆盖或换端口丢失设置！
   await settings.syncFromServer();
+  applySettingsToDom(settings.data);
+  applyUiLayout(settings.data.uiLayout || 'ps');
 
   engine = new CanvasEngine($('canvasViewport'), $('studioCanvas'), settings, {
     onCursorMove(x, y) {
@@ -5123,11 +5216,11 @@ async function init() {
   // 刷新页面后自动探测是否仍有后台拆层排队任务在跑，若有立即恢复顶部横贯总进度条！
   window.__lcPollSplitStatus?.();
 
-  // 记住刷新前所在视图：首次运行或 0 工程新用户始终进 PS 风格主页；老用户主页刷新留主页、工程刷新留工程！
+  // 启动视图规则：仅当地址栏显式处于 #editor（工程内按 F5 刷新）时停留在画布；
+  // 每次全新打开软件（无 hash 或 #home）始终默认进入 PS 风格主页！
   try {
-    const isFirstRun = !settings.data.onboardingDone && !localStorage.getItem('lc_onboarding_done');
-    const savedView = window.location.hash === '#home' ? 'home' : (window.location.hash === '#editor' ? 'editor' : localStorage.getItem('lc_active_view'));
-    if (isFirstRun || (store.projects || []).length === 0 || savedView === 'home') {
+    const stayInEditor = window.location.hash === '#editor' && (store.projects || []).length > 0;
+    if (!stayInEditor) {
       await openHomeScreen();
     } else {
       pushNavEntry('editor', store.projectId);
@@ -5182,9 +5275,24 @@ async function init() {
     loadProject({ isRefresh: true });
   });
 
-  // 自动更新检测弹窗逻辑（启动静默检查一次 + 设置页手动检查）
+  // 自动更新提示系统（顶部非打扰横幅 + 详情/下载弹窗，保留工程与配置热更新）
   let pendingUpdateInfo = null;
   let updPollTimer = null;
+  const showUpdateBanner = (info) => {
+    pendingUpdateInfo = info;
+    if ($('appUpdBannerText')) {
+      $('appUpdBannerText').textContent = `发现新版本 v${info.latest_version}（当前 v${info.current_version}）`;
+    }
+    if ($('appUpdBannerSub')) {
+      $('appUpdBannerSub').textContent = info.asset_size_mb ? `绿色包 ${info.asset_size_mb} MB · 更新自动保留工程与配置` : '点击查看最新更新内容';
+    }
+    if ($('appUpdBannerBarWrap')) $('appUpdBannerBarWrap').hidden = true;
+    if ($('btnBannerUpdateNow')) {
+      $('btnBannerUpdateNow').disabled = false;
+      $('btnBannerUpdateNow').textContent = info.download_url ? '应用内下载安装' : '前往 GitHub 下载';
+    }
+    if ($('appUpdateBanner')) $('appUpdateBanner').hidden = false;
+  };
   const openUpdateModal = (info) => {
     pendingUpdateInfo = info;
     if ($('updNewVerTag')) $('updNewVerTag').textContent = `v${info.latest_version}`;
@@ -5204,13 +5312,15 @@ async function init() {
   const closeUpdateModal = () => {
     if ($('appUpdateModal')) $('appUpdateModal').hidden = true;
   };
-  $('btnCloseUpdateModal')?.addEventListener('click', closeUpdateModal);
-  $('btnUpdateLater')?.addEventListener('click', closeUpdateModal);
-  $('btnUpdateNow')?.addEventListener('click', async () => {
-    if (!pendingUpdateInfo?.download_url) return;
-    $('btnUpdateNow').disabled = true;
-    $('btnUpdateNow').textContent = '正在下载更新...';
+  const startInAppUpdate = async () => {
+    if (!pendingUpdateInfo?.download_url) {
+      window.open(pendingUpdateInfo?.html_url || 'https://github.com/nightingale2353716379-spec/LayerCraft-Studio/releases', '_blank');
+      return;
+    }
+    if ($('btnUpdateNow')) { $('btnUpdateNow').disabled = true; $('btnUpdateNow').textContent = '正在下载更新...'; }
+    if ($('btnBannerUpdateNow')) { $('btnBannerUpdateNow').disabled = true; $('btnBannerUpdateNow').textContent = '正在下载...'; }
     if ($('updProgressWrap')) $('updProgressWrap').hidden = false;
+    if ($('appUpdBannerBarWrap')) $('appUpdBannerBarWrap').hidden = false;
     try {
       const res = await API.startAppUpdate(pendingUpdateInfo.download_url, pendingUpdateInfo.latest_version);
       if (!res.ok) throw new Error(res.error || '启动更新失败');
@@ -5222,10 +5332,12 @@ async function init() {
           if ($('updProgressBar')) $('updProgressBar').style.width = `${pct}%`;
           if ($('updProgressPct')) $('updProgressPct').textContent = `${pct}%`;
           if ($('updProgressText')) $('updProgressText').textContent = st.message || '正在更新...';
+          if ($('appUpdBannerBar')) $('appUpdBannerBar').style.width = `${pct}%`;
+          if ($('appUpdBannerSub')) $('appUpdBannerSub').textContent = `${pct}% · ${st.message || '正在下载...'}`;
           if (st.status === 'error') {
             clearInterval(updPollTimer);
-            $('btnUpdateNow').disabled = false;
-            $('btnUpdateNow').textContent = '重试下载更新';
+            if ($('btnUpdateNow')) { $('btnUpdateNow').disabled = false; $('btnUpdateNow').textContent = '重试下载更新'; }
+            if ($('btnBannerUpdateNow')) { $('btnBannerUpdateNow').disabled = false; $('btnBannerUpdateNow').textContent = '重试下载'; }
             showToast(`更新失败：${st.error || '网络异常'}`);
           } else if (pct >= 100) {
             clearInterval(updPollTimer);
@@ -5233,30 +5345,40 @@ async function init() {
             setTimeout(() => window.location.reload(), 4500);
           }
         } catch (e) {
-          // 后端重启中短暂断开属于正常现象，自动轮询刷新
           clearInterval(updPollTimer);
           if ($('updProgressText')) $('updProgressText').textContent = '新版本正在重启，马上自动刷新页面...';
+          if ($('appUpdBannerSub')) $('appUpdBannerSub').textContent = '新版本正在重启，即将自动刷新...';
           setTimeout(() => window.location.reload(), 3800);
         }
       }, 650);
     } catch (err) {
-      $('btnUpdateNow').disabled = false;
-      $('btnUpdateNow').textContent = '重试下载更新';
+      if ($('btnUpdateNow')) { $('btnUpdateNow').disabled = false; $('btnUpdateNow').textContent = '重试下载更新'; }
+      if ($('btnBannerUpdateNow')) { $('btnBannerUpdateNow').disabled = false; $('btnBannerUpdateNow').textContent = '应用内下载安装'; }
       showToast(`更新启动失败：${err.message}`);
     }
-  });
+  };
+  $('btnCloseUpdateModal')?.addEventListener('click', closeUpdateModal);
+  $('btnUpdateLater')?.addEventListener('click', closeUpdateModal);
+  $('btnUpdateNow')?.addEventListener('click', startInAppUpdate);
+  $('btnBannerUpdateNow')?.addEventListener('click', startInAppUpdate);
+  $('btnBannerUpdateDetail')?.addEventListener('click', () => { if (pendingUpdateInfo) openUpdateModal(pendingUpdateInfo); });
+  $('btnBannerUpdateLater')?.addEventListener('click', () => { if ($('appUpdateBanner')) $('appUpdateBanner').hidden = true; });
   window.__lcCheckAppUpdate = async ({ manual = false } = {}) => {
     try {
       const info = await API.checkAppUpdate();
       if ($('setVersionDesc') && info.current_version) {
-        $('setVersionDesc').textContent = `当前版本：v${info.current_version}（自动检测 GitHub 最新版，更新保留工程与 API 配置）`;
+        $('setVersionDesc').textContent = `当前版本：v${info.current_version}（支持保留工程与 API 配置一键热更新）`;
+      }
+      if ($('aboutVerPill') && info.current_version) {
+        $('aboutVerPill').textContent = `v${info.current_version}`;
       }
       if (!info.ok) {
         if (manual) showToast(info.error || '检查更新失败，请检查网络连接');
         return;
       }
       if (info.has_update) {
-        openUpdateModal(info);
+        showUpdateBanner(info);
+        if (manual) openUpdateModal(info);
       } else if (manual) {
         showToast(`✅ 当前已是最新版本 (v${info.current_version})`);
       }
@@ -5264,7 +5386,20 @@ async function init() {
       if (manual) showToast('检查更新失败，请稍后重试');
     }
   };
-  setTimeout(() => window.__lcCheckAppUpdate({ manual: false }), 2800);
+  // 允许 ?preview_update=0.2.0 本地快速核验横幅样式
+  const previewUpd = new URLSearchParams(window.location.search).get('preview_update');
+  if (previewUpd) {
+    showUpdateBanner({
+      current_version: '0.1.2-beta',
+      latest_version: previewUpd,
+      asset_size_mb: 121.5,
+      changelog: '这是一个新版本横幅视觉预览。',
+      html_url: 'https://github.com/nightingale2353716379-spec/LayerCraft-Studio/releases',
+      download_url: '',
+    });
+  } else if (settings.data.autoCheckUpdate !== false) {
+    setTimeout(() => window.__lcCheckAppUpdate({ manual: false }), 2400);
+  }
 
   // 低频兜底检查（仅用于外部脚本直接改 contract.json 未走 HTTP 的场景；绝不销毁已有 ImageBitmap！）
   setInterval(() => loadProject({ isRefresh: true }), 5000);

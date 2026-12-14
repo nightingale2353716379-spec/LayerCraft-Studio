@@ -138,6 +138,7 @@ export const DEFAULT_SETTINGS = {
   showTransformHud: true,
   reducedMotion: false,
   preDeliveryGate: true,
+  autoCheckUpdate: true,
   keymapPreset: 'sai2',
   keybindings: { ...KEYMAP_PRESETS.sai2.bindings },
   api: {
