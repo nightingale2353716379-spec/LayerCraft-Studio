@@ -9,7 +9,16 @@
  */
 import { API } from './api.js';
 import {
+  charSpringBank,
+  drawAmbientParticles,
+  drawCharRigOverlay,
+  hitTestCharRigPivot,
+  renderLive2DCharacterFrame,
+} from './char_anim.js';
+import { live2dWebGL } from './live2d_webgl.js';
+import {
   computeEffectiveLayerStyle,
+  findAncestors,
   findNode,
   flattenTree,
   getDescendantLayerIds,
@@ -83,10 +92,24 @@ export class CanvasEngine {
     this._pickCanvas.height = 1;
     this._pickCtx = this._pickCanvas.getContext('2d', { willReadFrequently: true });
 
-    // 60fps 离屏扁平化合成缓存（拖拽/滚轮缩放时只做 1 次 blit，不再每帧重绘 16~50 层！）
+    // 60fps 离屏扁平化合成缓存 + Mipmap 金字塔（<=1600px 极速缩放图 + <=360px 导航器专用图）+ PS 三明治分层缓存
     this._compCanvas = document.createElement('canvas');
     this._compCtx = this._compCanvas.getContext('2d');
     this._compKey = '';
+    this._compFastCanvas = document.createElement('canvas');
+    this._compFastCtx = this._compFastCanvas.getContext('2d');
+    this._navThumbCanvas = document.createElement('canvas');
+    this._navThumbCtx = this._navThumbCanvas.getContext('2d');
+    this._belowCanvas = document.createElement('canvas');
+    this._belowCtx = this._belowCanvas.getContext('2d');
+    this._belowKey = '';
+    this._aboveCanvas = document.createElement('canvas');
+    this._aboveCtx = this._aboveCanvas.getContext('2d');
+    this._aboveKey = '';
+    this._bmpQueue = [];
+    this._bmpRunning = 0;
+    this._qualityBuckets = new Map(); // qualityKey -> Map(layerId -> {key, bitmap}) 保留最近 2 档已解码位图，回切 0ms 秒切！
+    this._syncSeq = 0;
     this._bitmapVersion = 0;
     this._brushVersion = 0;
     this._cachedThemeKey = '';
@@ -145,18 +168,36 @@ export class CanvasEngine {
   }
 
   clearProjectBitmaps() {
+    const closed = new Set();
     for (const entry of this.bitmaps.values()) {
-      try { entry.bitmap?.close?.(); } catch (e) {}
+      if (entry?.bitmap && !closed.has(entry.bitmap)) {
+        closed.add(entry.bitmap);
+        try { entry.bitmap.close?.(); } catch (e) {}
+      }
     }
+    for (const bucket of this._qualityBuckets.values()) {
+      for (const entry of bucket.values()) {
+        if (entry?.bitmap && !closed.has(entry.bitmap)) {
+          closed.add(entry.bitmap);
+          try { entry.bitmap.close?.(); } catch (e) {}
+        }
+      }
+    }
+    this._qualityBuckets.clear();
     this.bitmaps.clear();
     this.inflight.clear();
     this._bitmapVersion++;
     this._compKey = '';
+    this._belowKey = '';
+    this._aboveKey = '';
+    this._bmpQueue = [];
+    this._syncSeq++;
     this.clearAnnotation();
     this.clearBrushEdits();
     this.clearSelection();
     this.clearOverlapHeatmap();
     this._fxSpriteCache.clear();
+    live2dWebGL.clearTextures();
     this.dirty = true;
   }
 
@@ -1535,52 +1576,140 @@ export class CanvasEngine {
     }
   }
 
+  _pumpBitmapQueue() {
+    const MAX_CONCURRENCY = 8;
+    while (this._bmpRunning < MAX_CONCURRENCY && this._bmpQueue.length > 0) {
+      const job = this._bmpQueue.shift();
+      if (!job) break;
+      // 抛弃已过期的旧精度排队任务，防止连续切换精度时互相抢带宽！
+      if (store.projectId !== job.pidSnapshot || job.seq !== this._syncSeq) {
+        this.inflight.delete(job.key);
+        continue;
+      }
+      this._bmpRunning++;
+      fetch(job.url)
+        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((blob) => createImageBitmap(blob))
+        .then((bmp) => {
+          this.inflight.delete(job.key);
+          if (store.projectId !== job.pidSnapshot || job.seq !== this._syncSeq) {
+            bmp.close?.();
+            return;
+          }
+          this.bitmaps.set(job.layerId, { key: job.key, bitmap: bmp });
+          // 存入当前精度桶，下次切回该精度直接 0ms 内存秒切！
+          let bucket = this._qualityBuckets.get(job.qKey);
+          if (!bucket) {
+            bucket = new Map();
+            this._qualityBuckets.set(job.qKey, bucket);
+          }
+          bucket.set(job.layerId, { key: job.key, bitmap: bmp });
+          this._bitmapVersion++;
+          clearTimeout(this._bmpBatchTimer);
+          const pendingForSeq = this._bmpQueue.some((j) => j.seq === this._syncSeq);
+          if (!pendingForSeq && this._bmpRunning <= 1) {
+            this.dirty = true;
+          } else {
+            this._bmpBatchTimer = setTimeout(() => { this.dirty = true; }, 55);
+          }
+          this.cb.onBitmapLoaded?.(job.layerId);
+        })
+        .catch(() => {
+          this.inflight.delete(job.key);
+        })
+        .finally(() => {
+          this._bmpRunning = Math.max(0, this._bmpRunning - 1);
+          if (this._bmpQueue.length > 0) {
+            requestAnimationFrame(() => this._pumpBitmapQueue());
+          }
+        });
+    }
+  }
+
   syncBitmaps(proj, quality) {
     if (!proj) return;
-    this._activeQuality = String(quality || '2k');
+    const prevQKey = `${store.projectId}|${this._activeQuality}`;
+    const qStr = String(quality || '2k');
+    const qKey = `${store.projectId}|${qStr}`;
+    const qualityChanged = prevQKey !== qKey;
+
+    // 切换精度时：把旧精度已解码的位图整桶保存到 LRU 缓存（最多保留最近 2 个精度桶，回切 0ms 秒切！）
+    if (qualityChanged && this.bitmaps.size > 0) {
+      if (!this._qualityBuckets.has(prevQKey)) {
+        this._qualityBuckets.set(prevQKey, new Map(this.bitmaps));
+      }
+      // LRU 淘汰超出 2 桶的更老缓存，避免爆内存
+      const keys = [...this._qualityBuckets.keys()].filter((k) => k !== qKey && k !== prevQKey);
+      while (keys.length > 1) {
+        const dropK = keys.shift();
+        const dropB = this._qualityBuckets.get(dropK);
+        if (dropB) {
+          for (const e of dropB.values()) {
+            try { e?.bitmap?.close?.(); } catch (err) {}
+          }
+          this._qualityBuckets.delete(dropK);
+        }
+      }
+      this._bmpQueue = [];
+      this._syncSeq++;
+    }
+
+    this._activeQuality = qStr;
     this.syncAnnotationSize(proj.canvas_width, proj.canvas_height);
     const flat = flattenTree(proj.tree || []);
     const activeIds = new Set();
 
+    // 若目标精度桶已命中缓存，直接瞬间换上已解码位图实现 0ms 秒切！
+    const cachedBucket = this._qualityBuckets.get(qKey);
+    let instantHitCount = 0;
+
+    // 工程超过 36 层且默认 2k 时自动柔和降压到 1440px 预览（full/3072/3840 严格尊重用户选择！）
+    const existingCount = flat.filter((l) => l.exists && !l.is_original).length;
+    let effQuality = quality;
+    if (existingCount >= 36 && qStr === '2k') {
+      effQuality = '1440';
+    }
+
+    const visibleJobs = [];
+    const hiddenJobs = [];
+    const seqNow = this._syncSeq;
+
     for (const l of flat) {
       if (!l.exists) continue;
       activeIds.add(l.id);
-      const url = API.layerImageUrl(store.projectId, l, quality);
+      const url = API.layerImageUrl(store.projectId, l, l.is_original ? quality : effQuality);
       const key = `${store.projectId}|${l.id}|${url}`;
-      const existing = this.bitmaps.get(l.id);
-      if (existing && existing.key === key) continue;
-      if (this.inflight.has(key)) continue;
 
+      const curEntry = this.bitmaps.get(l.id);
+      if (curEntry && curEntry.key === key) continue;
+
+      const hitEntry = cachedBucket?.get(l.id);
+      if (hitEntry && hitEntry.key === key && hitEntry.bitmap) {
+        this.bitmaps.set(l.id, hitEntry);
+        instantHitCount++;
+        continue;
+      }
+
+      if (this.inflight.has(key)) continue;
       this.inflight.add(key);
-      const pidSnapshot = store.projectId;
-      fetch(url)
-        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
-        .then((blob) => createImageBitmap(blob))
-        .then((bmp) => {
-          this.inflight.delete(key);
-          if (store.projectId !== pidSnapshot) {
-            bmp.close?.();
-            return;
-          }
-          const prev = this.bitmaps.get(l.id);
-          this.bitmaps.set(l.id, { key, bitmap: bmp });
-          this._bitmapVersion++;
-          if (prev && prev.bitmap && prev.bitmap !== bmp) {
-            try { prev.bitmap.close?.(); } catch (e) {}
-          }
-          // 批量加载合并绘制：若还有同批图层正在解码，延迟 45ms 合并一帧绘出，减少逐层闪烁！
-          clearTimeout(this._bmpBatchTimer);
-          if (this.inflight.size === 0) {
-            this.dirty = true;
-          } else {
-            this._bmpBatchTimer = setTimeout(() => { this.dirty = true; }, 45);
-          }
-          this.cb.onBitmapLoaded?.(l.id);
-        })
-        .catch(() => {
-          this.inflight.delete(key);
-        });
+      const job = { layerId: l.id, url, key, qKey, seq: seqNow, pidSnapshot: store.projectId };
+      const st = l.is_original ? { hidden: store.hiddenNodes.has(l.id) && store.viewMode !== 'onion' && store.viewMode !== 'wipe' && !store.sideCompare } : computeEffectiveLayerStyle(l.id);
+      if (l.id === store.selectedId) visibleJobs.unshift(job);
+      else if (!st.hidden) visibleJobs.push(job);
+      else hiddenJobs.push(job);
     }
+
+    if (instantHitCount > 0) {
+      this._bitmapVersion++;
+      this._compKey = '';
+      this._belowKey = '';
+      this._aboveKey = '';
+      this.dirty = true;
+    }
+
+    // 绝对优先加载可见层，隐藏层垫后，保证首屏和切精度速度翻倍！
+    this._bmpQueue.push(...visibleJobs, ...hiddenJobs);
+    this._pumpBitmapQueue();
 
     // 清理已从树中删除的旧图层缓存
     for (const [lid, entry] of this.bitmaps.entries()) {
@@ -1698,6 +1827,10 @@ export class CanvasEngine {
       const rect = this.canvas.getBoundingClientRect();
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;
+      if (store.charAnim?.playing) {
+        store.charAnim.mouseTargetX = Math.max(-1, Math.min(1, ((sx / Math.max(1, rect.width)) - 0.5) * 2));
+        store.charAnim.mouseTargetY = Math.max(-1, Math.min(1, ((sy / Math.max(1, rect.height)) - 0.5) * 2));
+      }
       // 指数丝滑缩放：同时顺滑兼容鼠标滚轮与笔记本触控板双指捏合
       const inv = this.settings.data.invertWheelZoom ? -1 : 1;
       const rawDelta = Math.max(-180, Math.min(180, ev.deltaY));
@@ -1710,6 +1843,10 @@ export class CanvasEngine {
       const rect = this.canvas.getBoundingClientRect();
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;
+      if (store.charAnim?.playing) {
+        store.charAnim.mouseTargetX = Math.max(-1, Math.min(1, ((sx / Math.max(1, rect.width)) - 0.5) * 2));
+        store.charAnim.mouseTargetY = Math.max(-1, Math.min(1, ((sy / Math.max(1, rect.height)) - 0.5) * 2));
+      }
       const art = this.screenToArtwork(sx, sy);
 
       // PS / SAI 同款画笔快捷缩放手势：Alt + 右键左右拖动实时缩放画笔直径！
@@ -1737,6 +1874,21 @@ export class CanvasEngine {
         return;
       }
       if (ev.button !== 0) return;
+
+      // 动画工作区「红蓝骨架支点」鼠标直接拖拽微调发根/关节支点（最高优先级）
+      if (store.workspaceMode === 'fx' && store.charAnim?.showRig) {
+        const hitPiv = hitTestCharRigPivot(art.x, art.y, store.zoom);
+        if (hitPiv) {
+          store.isInteracting = true;
+          this.drag = { kind: 'char_pivot', layerId: hitPiv.layerId, name: hitPiv.name };
+          this._hoveredPivotId = hitPiv.layerId;
+          this.canvas.setPointerCapture(ev.pointerId);
+          this.canvas.style.cursor = 'grabbing';
+          this.cb.onCharPivotSelect?.(hitPiv.layerId);
+          this.dirty = true;
+          return;
+        }
+      }
 
       // 卷帘模式下点击中缝附近自动拖卷帘
       if (store.viewMode === 'wipe') {
@@ -1942,6 +2094,15 @@ export class CanvasEngine {
         }
       }
 
+      // 动画工作区「Live2D 点击眨眼 / 拖拽甩发互动」（按住空格或中键仍正常平移画布！）
+      if (store.workspaceMode === 'fx' && store.charAnim?.playing && !store.spacePanning && store.tool === 'hand') {
+        store.isInteracting = true;
+        this.drag = { kind: 'live2d_interact', startX: sx, startY: sy, lastX: sx, lastY: sy, moved: 0 };
+        this.canvas.setPointerCapture(ev.pointerId);
+        this.canvas.style.cursor = 'grabbing';
+        return;
+      }
+
       this._beginPan(ev, sx, sy);
     });
 
@@ -1950,6 +2111,10 @@ export class CanvasEngine {
       const rect = this.canvas.getBoundingClientRect();
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;
+      if (store.charAnim?.playing) {
+        store.charAnim.mouseTargetX = Math.max(-1, Math.min(1, ((sx / Math.max(1, rect.width)) - 0.5) * 2));
+        store.charAnim.mouseTargetY = Math.max(-1, Math.min(1, ((sy / Math.max(1, rect.height)) - 0.5) * 2));
+      }
       const art = this.screenToArtwork(sx, sy);
       this.lastCursorArt = art;
       this.lastCursorScreen = { x: sx, y: sy };
@@ -1966,6 +2131,21 @@ export class CanvasEngine {
       }
 
       if (!this.drag) {
+        if (store.workspaceMode === 'fx' && store.charAnim?.showRig) {
+          const hitPiv = hitTestCharRigPivot(art.x, art.y, store.zoom);
+          const nextHov = hitPiv ? hitPiv.layerId : null;
+          if (nextHov !== this._hoveredPivotId) {
+            this._hoveredPivotId = nextHov;
+            this.dirty = true;
+          }
+          if (hitPiv) {
+            this.canvas.style.cursor = 'grab';
+            return;
+          }
+        } else if (this._hoveredPivotId) {
+          this._hoveredPivotId = null;
+          this.dirty = true;
+        }
         this._updateCursor(sx, sy);
         if (store.tool === 'pen') {
           const hit = this._hitTestPen(art.x, art.y, { ctrlKey: ev.ctrlKey || ev.metaKey });
@@ -1979,7 +2159,27 @@ export class CanvasEngine {
         return;
       }
 
-      if (this.drag.kind === 'pan') {
+      if (this.drag.kind === 'char_pivot') {
+        const cw = store.project.canvas_width || 1920;
+        const ch = store.project.canvas_height || 1080;
+        if (!store.charAnim.customPivots) store.charAnim.customPivots = {};
+        store.charAnim.customPivots[this.drag.layerId] = {
+          x: Math.max(0.01, Math.min(0.99, art.x / cw)),
+          y: Math.max(0.01, Math.min(0.99, art.y / ch)),
+        };
+        this.dirty = true;
+      } else if (this.drag.kind === 'live2d_interact') {
+        const ddx = sx - this.drag.lastX;
+        const ddy = sy - this.drag.lastY;
+        this.drag.moved += Math.hypot(ddx, ddy);
+        this.drag.lastX = sx;
+        this.drag.lastY = sy;
+        // 鼠标拖拽甩发物理冲量 + 顺滑带动视线转头！
+        charSpringBank.injectDragImpulse(ddx, ddy);
+        store.charAnim.mouseTargetX = Math.max(-1, Math.min(1, ((sx / Math.max(1, rect.width)) - 0.5) * 2.2));
+        store.charAnim.mouseTargetY = Math.max(-1, Math.min(1, ((sy / Math.max(1, rect.height)) - 0.5) * 2.2));
+        this.dirty = true;
+      } else if (this.drag.kind === 'pan') {
         this._markInteracting();
         store.panX = this.drag.startPanX + (sx - this.drag.startX);
         store.panY = this.drag.startPanY + (sy - this.drag.startY);
@@ -2102,7 +2302,15 @@ export class CanvasEngine {
       store.isInteracting = false;
       try { this.canvas.releasePointerCapture(ev.pointerId); } catch (e) {}
 
-      if (finished.kind === 'move') {
+      if (finished.kind === 'char_pivot') {
+        this.cb.onCharPivotChanged?.(finished.layerId, finished.name);
+      } else if (finished.kind === 'live2d_interact') {
+        if (finished.moved < 8) {
+          const nowSec = (performance.now() - (store.charAnim.t0 || 0)) * 0.001;
+          charSpringBank.triggerTapReaction(nowSec);
+          this.dirty = true;
+        }
+      } else if (finished.kind === 'move') {
         // 将整次拖拽压入撤销栈（一次拖拽 = 一步撤销）
         const before = structuredClone(finished.initialOffsets);
         const after = {};
@@ -2253,11 +2461,19 @@ export class CanvasEngine {
   _startLoop() {
     let lastAntsTs = 0;
     const tick = (now) => {
-      const needAnts = this.penClosedPaths.length > 0 && (now - lastAntsTs >= 75);
-      if (this.dirty || store.fxAnim?.playing || needAnts) {
-        if (needAnts) lastAntsTs = now;
-        this.dirty = false;
-        this._renderFrame();
+      // 3D 视图或前置节点画布全屏覆盖时暂停底层 2D 画布重绘，把全部核显算力留给当前前台视图！
+      if (!store.view3d && store.workspaceMode !== 'prep') {
+        const needAnts = this.penClosedPaths.length > 0 && (now - lastAntsTs >= 75);
+        const charPlaying = !!store.charAnim?.playing;
+        if (charPlaying) {
+          store.charAnim.mouseCurX += (store.charAnim.mouseTargetX - store.charAnim.mouseCurX) * 0.1;
+          store.charAnim.mouseCurY += (store.charAnim.mouseTargetY - store.charAnim.mouseCurY) * 0.1;
+        }
+        if (this.dirty || store.fxAnim?.playing || charPlaying || needAnts) {
+          if (needAnts) lastAntsTs = now;
+          this.dirty = false;
+          this._renderFrame();
+        }
       }
       requestAnimationFrame(tick);
     };
@@ -2348,6 +2564,8 @@ export class CanvasEngine {
         if (!entry?.bitmap) continue;
 
         if (l.is_original) {
+          // 人物动态播放时自动隐藏底层静态 L00 洋葱皮以免头发飘动时透出重影
+          if (store.charAnim?.playing) continue;
           const explicitShowOrig = (store.selectedId === l.id) && !store.hiddenNodes.has(l.id);
           if (store.sideCompare || (vm !== 'onion' && !explicitShowOrig)) continue;
           const st = computeEffectiveLayerStyle(l.id);
@@ -2372,8 +2590,106 @@ export class CanvasEngine {
         sig += `|${l.id}:${st.opacity.toFixed(3)}:${gco}:${off.dx},${off.dy}:${isBrush ? 1 : 0}`;
       }
 
-      const useDirectDraw = !!store.fxAnim?.playing || drawList.length <= 1;
-      if (!useDirectDraw) {
+      const charRigOverlayOn = store.workspaceMode === 'fx' && !!(store.charAnim?.showRig || store.charAnim?.showDepthMap || store.charAnim?.showWireframe);
+      const useDirectDraw = !!store.fxAnim?.playing || !!store.charAnim?.playing || charRigOverlayOn || drawList.length <= 1;
+      // Photoshop 经典「三明治分层缓存 (Below + Active + Above)」：
+      // 50~150 层工程中画笔涂抹 / 单层移动 / 实时调色时，每帧固定仅 3 次 drawImage，恒定 60fps！
+      let activeLayerId = null;
+      if (this.brushLayerId && (this.brushStrokes.length > 0 || this.drag?.kind === 'brush')) {
+        activeLayerId = this.brushLayerId;
+      } else if (this.drag?.kind === 'move' && this.drag.targetIds?.length === 1) {
+        activeLayerId = this.drag.targetIds[0];
+      } else if (cp?.active && cp.layerId && (cp.hue || cp.saturation || cp.brightness || cp.contrast || cp.warmth)) {
+        activeLayerId = cp.layerId;
+      }
+      const activeIdx = (!useDirectDraw && activeLayerId && drawList.length >= 4)
+        ? drawList.findIndex((it) => !it.isOrig && it.l.id === activeLayerId)
+        : -1;
+
+      if (activeIdx >= 0) {
+        let maxCompSide = Math.max(cw, ch);
+        if (activeQ !== 'full') {
+          const parsedQ = parseInt(activeQ, 10);
+          const cap = Number.isFinite(parsedQ) && parsedQ >= 512 ? Math.min(8192, parsedQ) : 2200;
+          maxCompSide = Math.min(maxCompSide, cap);
+        }
+        const compScale = Math.min(1.0, maxCompSide / Math.max(cw, ch));
+        const tw = Math.max(64, Math.round(cw * compScale));
+        const th = Math.max(64, Math.round(ch * compScale));
+
+        const buildBandSig = (arr, includeBg) => {
+          let s = `${store.projectId}|v${this._bitmapVersion}|${tw}x${th}|bg:${includeBg ? vm : 'none'}`;
+          for (const it of arr) {
+            s += `|${it.l.id}:${it.op.toFixed(3)}:${it.gco}:${it.off.dx},${it.off.dy}`;
+          }
+          return s;
+        };
+        const renderBand = (canvas, bctx, arr, includeBg) => {
+          if (canvas.width !== tw || canvas.height !== th) {
+            canvas.width = tw;
+            canvas.height = th;
+          }
+          bctx.setTransform(1, 0, 0, 1, 0, 0);
+          bctx.globalAlpha = 1;
+          bctx.globalCompositeOperation = 'source-over';
+          bctx.filter = 'none';
+          bctx.clearRect(0, 0, tw, th);
+          if (includeBg && hasSolidBg) {
+            bctx.fillStyle = vm === 'black' ? '#000000' : (vm === 'white' ? '#ffffff' : '#00ff00');
+            bctx.fillRect(0, 0, tw, th);
+          }
+          bctx.imageSmoothingEnabled = true;
+          bctx.imageSmoothingQuality = 'high';
+          for (const it of arr) {
+            bctx.globalAlpha = it.op;
+            bctx.globalCompositeOperation = it.gco;
+            bctx.drawImage(it.srcImg, it.off.dx * compScale, it.off.dy * compScale, tw, th);
+          }
+          bctx.globalAlpha = 1;
+          bctx.globalCompositeOperation = 'source-over';
+        };
+
+        const belowArr = drawList.slice(0, activeIdx);
+        const activeItem = drawList[activeIdx];
+        const aboveArr = drawList.slice(activeIdx + 1);
+
+        const bSig = buildBandSig(belowArr, true);
+        if (this._belowKey !== bSig || this._belowCanvas.width !== tw || this._belowCanvas.height !== th) {
+          renderBand(this._belowCanvas, this._belowCtx, belowArr, true);
+          this._belowKey = bSig;
+        }
+        const aSig = buildBandSig(aboveArr, false);
+        if (aboveArr.length > 0 && (this._aboveKey !== aSig || this._aboveCanvas.width !== tw || this._aboveCanvas.height !== th)) {
+          renderBand(this._aboveCanvas, this._aboveCtx, aboveArr, false);
+          this._aboveKey = aSig;
+        }
+
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.drawImage(this._belowCanvas, 0, 0, cw, ch);
+
+        ctx.globalAlpha = activeItem.op;
+        ctx.globalCompositeOperation = activeItem.gco;
+        const applyColFilter = cp?.active && cp.layerId === activeItem.l.id && (cp.hue || cp.saturation || cp.brightness || cp.contrast || cp.warmth);
+        if (applyColFilter) {
+          const bri = Math.max(0.1, 1 + (cp.brightness || 0) / 100);
+          const con = Math.max(0.1, 1 + (cp.contrast || 0) / 100);
+          const sat = Math.max(0, 1 + (cp.saturation || 0) / 100);
+          const hue = (cp.hue || 0) + (cp.warmth ? -cp.warmth * 0.14 : 0);
+          const sep = cp.warmth > 0 ? Math.min(0.6, cp.warmth / 160) : 0;
+          ctx.filter = `hue-rotate(${hue}deg) saturate(${sat}) brightness(${bri}) contrast(${con})${sep > 0 ? ` sepia(${sep})` : ''}`;
+        }
+        ctx.drawImage(activeItem.srcImg, activeItem.off.dx, activeItem.off.dy, cw, ch);
+        if (applyColFilter) ctx.filter = 'none';
+
+        if (aboveArr.length > 0) {
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.drawImage(this._aboveCanvas, 0, 0, cw, ch);
+        }
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+      } else if (!useDirectDraw) {
         let maxCompSide = Math.max(cw, ch);
         if (activeQ !== 'full') {
           const parsedQ = parseInt(activeQ, 10);
@@ -2421,31 +2737,177 @@ export class CanvasEngine {
           cctx.globalAlpha = 1;
           cctx.globalCompositeOperation = 'source-over';
           this._compKey = sig;
+
+          // 同步生成 Mipmap 金字塔：<=1600px 极速缩放层（滚轮缩放 5K 像素量降 12 倍！）+ <=360px 导航器专用图
+          const fastMax = 1600;
+          if (Math.max(tw, th) > fastMax) {
+            const fsc = fastMax / Math.max(tw, th);
+            const fw = Math.max(64, Math.round(tw * fsc));
+            const fh = Math.max(64, Math.round(th * fsc));
+            if (this._compFastCanvas.width !== fw || this._compFastCanvas.height !== fh) {
+              this._compFastCanvas.width = fw;
+              this._compFastCanvas.height = fh;
+            }
+            this._compFastCtx.clearRect(0, 0, fw, fh);
+            this._compFastCtx.imageSmoothingEnabled = true;
+            this._compFastCtx.imageSmoothingQuality = 'medium';
+            this._compFastCtx.drawImage(this._compCanvas, 0, 0, fw, fh);
+          } else {
+            this._compFastCanvas.width = 0;
+          }
+          const navMax = 360;
+          const nsc = Math.min(1, navMax / Math.max(tw, th));
+          const nw = Math.max(32, Math.round(tw * nsc));
+          const nh = Math.max(32, Math.round(th * nsc));
+          if (this._navThumbCanvas.width !== nw || this._navThumbCanvas.height !== nh) {
+            this._navThumbCanvas.width = nw;
+            this._navThumbCanvas.height = nh;
+          }
+          this._navThumbCtx.clearRect(0, 0, nw, nh);
+          this._navThumbCtx.drawImage(this._compCanvas, 0, 0, nw, nh);
         }
 
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
-        ctx.drawImage(this._compCanvas, 0, 0, cw, ch);
+        // Mipmap + 视口 Frustum 裁切绘制：滚轮缩放/缩小时用极速层，高倍放大仅贴屏幕可见局部矩形，5K 稳锁 60fps！
+        const dispW = cw * store.zoom * this.dpr;
+        const useFastMip = (this._compFastCanvas.width > 0) && (isInteractingFast || dispW <= this._compFastCanvas.width * 1.12);
+        const blitSrc = useFastMip ? this._compFastCanvas : this._compCanvas;
+        if (store.rotation === 0 && !store.flipX) {
+          const halfPane = paneW / 2;
+          const cxScr = paneX + halfPane + store.panX;
+          const cyScr = this.viewH / 2 + store.panY;
+          const ax0 = Math.max(0, Math.floor((paneX - cxScr) / store.zoom + cw / 2) - 2);
+          const ay0 = Math.max(0, Math.floor((0 - cyScr) / store.zoom + ch / 2) - 2);
+          const ax1 = Math.min(cw, Math.ceil((paneX + paneW - cxScr) / store.zoom + cw / 2) + 2);
+          const ay1 = Math.min(ch, Math.ceil((this.viewH - cyScr) / store.zoom + ch / 2) + 2);
+          if (ax1 > ax0 && ay1 > ay0) {
+            const rx = blitSrc.width / cw;
+            const ry = blitSrc.height / ch;
+            ctx.drawImage(
+              blitSrc,
+              ax0 * rx, ay0 * ry, (ax1 - ax0) * rx, (ay1 - ay0) * ry,
+              ax0, ay0, ax1 - ax0, ay1 - ay0
+            );
+          }
+        } else {
+          ctx.drawImage(blitSrc, 0, 0, cw, ch);
+        }
       } else {
-        for (const item of drawList) {
-          ctx.globalAlpha = item.op;
-          ctx.globalCompositeOperation = item.gco;
-          const applyColFilter = !item.isOrig && cp?.active && cp.layerId === item.l.id && (cp.hue || cp.saturation || cp.brightness || cp.contrast || cp.warmth);
-          if (applyColFilter) {
-            const bri = Math.max(0.1, 1 + (cp.brightness || 0) / 100);
-            const con = Math.max(0.1, 1 + (cp.contrast || 0) / 100);
-            const sat = Math.max(0, 1 + (cp.saturation || 0) / 100);
-            const hue = (cp.hue || 0) + (cp.warmth ? -cp.warmth * 0.14 : 0);
-            const sep = cp.warmth > 0 ? Math.min(0.6, cp.warmth / 160) : 0;
-            ctx.filter = `hue-rotate(${hue}deg) saturate(${sat}) brightness(${bri}) contrast(${con})${sep > 0 ? ` sepia(${sep})` : ''}`;
+        const charPlaying = !!store.charAnim?.playing;
+        const charActive = charPlaying || charRigOverlayOn;
+        const charTimeSec = charPlaying
+          ? (performance.now() - (store.charAnim.t0 || 0)) * 0.001
+          : Number(store.charAnim?.pausedTimeSec || 0);
+
+        if (charActive) {
+          // Zero-SDK WebGL2 4×4 连续贝塞尔网格 Live2D + 特效层序列帧 100% 同步同播（按精确 Z 序穿插！）
+          // 缓存 folderPath 映射，避免 66 层每帧重复递归 findAncestors！
+          if (this._folderPathTreeRef !== proj.tree) {
+            this._folderPathTreeRef = proj.tree;
+            const fpMap = new Map();
+            const walkFp = (ns, acc) => {
+              for (const n of ns || []) {
+                if (n.kind === 'folder') walkFp(n.children, acc ? `${acc} ${n.name || ''}` : (n.name || ''));
+                else fpMap.set(n.id, acc);
+              }
+            };
+            walkFp(proj.tree, '');
+            this._folderPathMap = fpMap;
           }
-          const fxCfg = (!item.isOrig && store.fxAnim?.playing) ? store.fxAnim.configs?.[item.l.id] : null;
-          if (fxCfg?.enabled) {
-            this._drawFxAnimatedLayer(ctx, item.l.id, item.srcImg, item.off, cw, ch, item.op, fxCfg);
-          } else {
-            ctx.drawImage(item.srcImg, item.off.dx, item.off.dy, cw, ch);
+          const fpMap = this._folderPathMap || new Map();
+          const enriched = drawList.map((item) => {
+            if (item.isOrig) return item;
+            const st = computeEffectiveLayerStyle(item.l.id);
+            return {
+              ...item,
+              folderPath: fpMap.get(item.l.id) || '',
+              blendMode: st.blendMode || item.l.blend_mode || 'normal',
+            };
+          });
+          // 计算当前屏幕可见的局部画布视口，让 WebGL2 直接按屏幕 1:1 物理像素光栅化！
+          let l2dViewRect = null;
+          let l2dTargetW = 0;
+          let l2dTargetH = 0;
+          if (store.rotation === 0 && !store.flipX) {
+            const halfPane = paneW / 2;
+            const cxScr = paneX + halfPane + store.panX;
+            const cyScr = this.viewH / 2 + store.panY;
+            const ax0 = Math.max(0, (paneX - cxScr) / store.zoom + cw / 2);
+            const ay0 = Math.max(0, (0 - cyScr) / store.zoom + ch / 2);
+            const ax1 = Math.min(cw, (paneX + paneW - cxScr) / store.zoom + cw / 2);
+            const ay1 = Math.min(ch, (this.viewH - cyScr) / store.zoom + ch / 2);
+            if (ax1 - ax0 > 4 && ay1 - ay0 > 4) {
+              l2dViewRect = { x: ax0, y: ay0, w: ax1 - ax0, h: ay1 - ay0 };
+              l2dTargetW = Math.round((ax1 - ax0) * store.zoom * this.dpr);
+              l2dTargetH = Math.round((ay1 - ay0) * store.zoom * this.dpr);
+            }
           }
-          if (applyColFilter) ctx.filter = 'none';
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, cw, ch);
+          ctx.clip();
+          const liveParams = renderLive2DCharacterFrame(ctx, {
+            drawList: enriched,
+            projTree: proj.tree || [],
+            cw,
+            ch,
+            timeSec: charTimeSec,
+            animState: store.charAnim,
+            playing: charPlaying,
+            showRig: !!store.charAnim.showRig,
+            showDepthMap: !!store.charAnim.showDepthMap,
+            showWireframe: !!store.charAnim.showWireframe,
+            maxWebGLSide: 1920,
+            viewRect: l2dViewRect,
+            targetPxW: l2dTargetW,
+            targetPxH: l2dTargetH,
+            fxConfigs: store.fxAnim?.playing ? store.fxAnim.configs : null,
+            onDrawFxLayer: (it, fxCfg) => {
+              ctx.save();
+              ctx.globalAlpha = it.opacity;
+              ctx.globalCompositeOperation = BLEND_TO_GCO[it.blendMode] || 'source-over';
+              this._drawFxAnimatedLayer(ctx, it.layer.id, it.srcImg, it.off, cw, ch, it.opacity, fxCfg);
+              ctx.restore();
+            },
+          });
+          if (charPlaying && store.charAnim.particles && store.charAnim.particles !== 'none') {
+            drawAmbientParticles(ctx, cw, ch, charTimeSec, store.charAnim.particles, store.charAnim.particleIntensity ?? 1.0);
+          }
+          ctx.restore();
+          if (store.charAnim.showRig || store.charAnim.showDepthMap) {
+            drawCharRigOverlay(ctx, cw, ch, {
+              showRig: !!store.charAnim.showRig,
+              showDepthMap: !!store.charAnim.showDepthMap,
+              selectedId: store.selectedId,
+              hoveredPivotId: this._hoveredPivotId || null,
+              zoom: store.zoom,
+            });
+          }
+          if (charPlaying && liveParams) {
+            this.cb.onCharAnimTick?.(liveParams.perfSample, charTimeSec, liveParams);
+          }
+        } else {
+          for (const item of drawList) {
+            ctx.globalAlpha = item.op;
+            ctx.globalCompositeOperation = item.gco;
+            const applyColFilter = !item.isOrig && cp?.active && cp.layerId === item.l.id && (cp.hue || cp.saturation || cp.brightness || cp.contrast || cp.warmth);
+            if (applyColFilter) {
+              const bri = Math.max(0.1, 1 + (cp.brightness || 0) / 100);
+              const con = Math.max(0.1, 1 + (cp.contrast || 0) / 100);
+              const sat = Math.max(0, 1 + (cp.saturation || 0) / 100);
+              const hue = (cp.hue || 0) + (cp.warmth ? -cp.warmth * 0.14 : 0);
+              const sep = cp.warmth > 0 ? Math.min(0.6, cp.warmth / 160) : 0;
+              ctx.filter = `hue-rotate(${hue}deg) saturate(${sat}) brightness(${bri}) contrast(${con})${sep > 0 ? ` sepia(${sep})` : ''}`;
+            }
+            const fxCfg = (!item.isOrig && store.fxAnim?.playing) ? store.fxAnim.configs?.[item.l.id] : null;
+            if (fxCfg?.enabled) {
+              this._drawFxAnimatedLayer(ctx, item.l.id, item.srcImg, item.off, cw, ch, item.op, fxCfg);
+            } else {
+              ctx.drawImage(item.srcImg, item.off.dx, item.off.dy, cw, ch);
+            }
+            if (applyColFilter) ctx.filter = 'none';
+          }
         }
       }
 
@@ -2979,17 +3441,20 @@ export class CanvasEngine {
     nctx.fillStyle = '#242934';
     nctx.fillRect(ox, oy, dw, dh);
 
-    // 优先绘制已缓存的扁平合成图，单层或未缓存时回退原画/当前可见层
+    // 优先绘制 360px 轻量级导航器专用图（不再每帧把 5K 大图全量下采样！）
     const origEntry = this.bitmaps.get('L00');
+    const navSrc = (this._navThumbCanvas && this._navThumbCanvas.width > 0 && this._compKey)
+      ? this._navThumbCanvas
+      : ((this._compCanvas && this._compCanvas.width > 0 && this._compKey) ? this._compCanvas : null);
     let drew = false;
-    if (this._compCanvas && this._compCanvas.width > 0 && this._compCanvas.height > 0 && this._compKey) {
+    if (navSrc) {
       nctx.save();
       if (store.flipX) {
         nctx.translate(ox + dw, oy);
         nctx.scale(-1, 1);
-        nctx.drawImage(this._compCanvas, 0, 0, dw, dh);
+        nctx.drawImage(navSrc, 0, 0, dw, dh);
       } else {
-        nctx.drawImage(this._compCanvas, ox, oy, dw, dh);
+        nctx.drawImage(navSrc, ox, oy, dw, dh);
       }
       nctx.restore();
       drew = true;

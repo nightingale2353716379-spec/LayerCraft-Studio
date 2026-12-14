@@ -62,9 +62,9 @@ def _read_app_version_fast() -> str:
     """免重型依赖极速读取版本号，避免窗口创建前卡黑屏。"""
     try:
         import api_v1
-        return str(getattr(api_v1, "APP_VERSION", "0.2.2-beta"))
+        return str(getattr(api_v1, "APP_VERSION", "0.2.3-beta"))
     except Exception:
-        return "0.2.2-beta"
+        return "0.2.3-beta"
 
 
 def _load_logo_data_uri() -> str:

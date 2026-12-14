@@ -160,6 +160,8 @@ export const DEFAULT_SETTINGS = {
   wsLayouts: {},
   brushStabilizer: 0,
   showNavigator: true,
+  thumbSize: 'md',
+  thumbClip: 'layer',
   keymapPreset: 'sai2',
   keybindings: { ...KEYMAP_PRESETS.sai2.bindings },
   api: {

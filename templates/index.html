@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
   <link rel="icon" type="image/png" href="/static/img/logo.png?v=4.0" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=7.0" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=8.3" />
 </head>
 <body data-theme="dark" data-layout="ps" data-font-scale="md" data-ws="work">
   <!-- 首帧无缝启动加载界面（纯内联样式零闪烁，承接桌面启动器直至主页/画布完全渲染就绪后平滑淡出） -->
@@ -14,7 +14,7 @@
       <img src="/static/img/logo.png?v=4.0" alt="LayerCraft Studio" style="width:68px;height:68px;border-radius:16px;box-shadow:0 10px 30px rgba(62,163,125,0.28);border:1px solid rgba(255,255,255,0.12);" />
       <div style="display:flex;align-items:center;gap:8px;">
         <span style="font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#f8fafc;">LayerCraft Studio</span>
-        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(62,163,125,0.18);color:#6ee7b7;border:1px solid rgba(62,163,125,0.38);">v0.2.2-beta</span>
+        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(62,163,125,0.18);color:#6ee7b7;border:1px solid rgba(62,163,125,0.38);">v0.2.3-beta</span>
       </div>
       <div style="font-size:12.5px;color:#8c96a8;margin-top:-6px;">4K / 5K 二次元商业级拆图、精修与特效工坊</div>
       <div style="width:248px;height:4px;border-radius:999px;margin-top:8px;background:rgba(255,255,255,0.08);overflow:hidden;">
@@ -133,17 +133,20 @@
       </div>
     </div>
 
-    <!-- 中央：极简 3 主区胶囊（Alt+1 拆层 / Alt+2 修检合一主战场 / Alt+3 特效） -->
+    <!-- 中央：4 核心工作区胶囊（Alt+1 原画 / Alt+2 拆层 / Alt+3 修检 / Alt+4 动画） -->
     <div id="workspaceTabBar" class="ut-center ut-editor-only" role="tablist" aria-label="专业工作区模式">
       <div id="wsTabsTrack" class="ws-tabs-track ut-ws-pill">
-        <button type="button" class="ws-tab" data-ws-tab="split" role="tab" title="拆层工作区：AI 规划契约与批量排队拆层 (Alt+1)">
+        <button type="button" class="ws-tab" data-ws-tab="prep" role="tab" title="原画工作台：TapNow 风格无限节点画布，支持超分 / 扩图 / 涂抹重绘 / AI 生图 (Alt+1)">
+          <span>原画</span>
+        </button>
+        <button type="button" class="ws-tab" data-ws-tab="split" role="tab" title="拆层工作区：AI 规划契约与批量排队拆层 (Alt+2)">
           <span>拆层</span>
         </button>
-        <button type="button" class="ws-tab active" data-ws-tab="work" role="tab" title="修检主战场：PS/SAI 精修与质检验收合一，零切换断流 (Alt+2)">
+        <button type="button" class="ws-tab active" data-ws-tab="work" role="tab" title="修检主战场：PS/SAI 精修与质检验收合一，零切换断流 (Alt+3)">
           <span>修检</span>
         </button>
-        <button type="button" class="ws-tab" data-ws-tab="fx" role="tab" title="特效工坊：60fps 粒子预演与透明序列帧/WebM 导出 (Alt+3)">
-          <span>特效</span>
+        <button type="button" class="ws-tab" data-ws-tab="fx" role="tab" title="动画工作台：一键人物 Spine/Live2D 动效测试 + 氛围粒子 + 特效序列帧导出 (Alt+4)">
+          <span>动画</span>
         </button>
       </div>
     </div>
@@ -300,8 +303,11 @@
     </div>
   </section>
 
-  <!-- 主工作区（v0.2.0 极简正交骨架：左上下文栏 + 中画布视口 + 右统一三页签面板，PS/SAI 一键镜像） -->
+  <!-- 主工作区（前置节点画布 + 拆层 + 修检 + 动画四区独立正交骨架） -->
   <main class="workspace">
+    <!-- 前置工作区专属：全幅点阵无限节点画布（扩图 / 涂抹重绘 / 超分 / 分支对比，零占用其他工作区性能） -->
+    <section id="prepBoardOverlay" class="prep-board-overlay" aria-label="前置无限节点画布"></section>
+
     <!-- 拆层工作区专属：固定停靠、可拉宽、可收缩的 AI 拆层流水线（零悬浮挡图） -->
     <aside id="splitConsolePane" class="split-console-pane dock-console-pane" aria-label="AI 拆层流水线">
       <div class="console-resizer" data-console-resize="splitConsolePane" title="左右拖拽调整宽度 · 双击恢复默认"></div>
@@ -341,6 +347,27 @@
           </div>
         </div>
 
+        <div class="ic-card-block local-eng-card">
+          <div class="ic-block-title" style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <span>本地零成本拆层引擎</span>
+            <button id="scBtnPingLocalEngines" type="button" class="mini-ghost-btn" title="重新探测本机 See-Through 与 ComfyUI">刷新</button>
+          </div>
+          <div id="localEngineBadges" class="local-eng-badges">
+            <span id="badgeSeeThrough" class="eng-pill">See-Through 检测中...</span>
+            <span id="badgeComfyLocal" class="eng-pill">ComfyUI 检测中...</span>
+          </div>
+          <select id="seethroughModeSel" class="ctrl-select" style="height:30px;font-size:11.5px" aria-label="See-Through 本地推理精度">
+            <option value="nf4_1280" selected>NF4 省显存极速（1280→2048，适合 8~12G 显存）</option>
+            <option value="nf4_1536">NF4 精细模式（1536→2048）</option>
+            <option value="bf16_1280">BF16 原生精度（1280→2048，16G+ 显存）</option>
+          </select>
+          <button id="scBtnRunSeeThrough" type="button" class="sc-hero-btn accent">
+            <strong>⚡ See-Through 本地一键全自动拆层</strong>
+            <small>免 API 额度 · 自动跑完并无损导入全部透明图层</small>
+          </button>
+          <button id="scBtnComfySplit" type="button" class="ic-act-btn" style="width:100%">🔌 ComfyUI 本地工作流拆层 / 连接测试</button>
+        </div>
+
         <div class="ic-card-block">
           <div class="ic-block-title">3. 协作与切入修检</div>
           <button id="scBtnAiChat" type="button" class="ic-act-btn" style="width:100%">切换到右侧「AI 助手」对话</button>
@@ -349,123 +376,254 @@
       </div>
     </aside>
 
-    <!-- 特效工作区专属：固定停靠、可拉宽、可收缩的 60fps 特效工坊（直接使用原生控件 ID，彻底消灭重复 HUD！） -->
-    <aside id="fxConsolePane" class="fx-console-pane dock-console-pane" aria-label="60fps 特效动效工坊">
+    <!-- 动画工作区专属：60fps 人物动态测试 (Spine/Live2D 风格) + 特效层序列帧工坊 -->
+    <aside id="fxConsolePane" class="fx-console-pane dock-console-pane" aria-label="60fps 动画工作台">
       <div class="console-resizer" data-console-resize="fxConsolePane" title="左右拖拽调整宽度 · 双击恢复默认"></div>
-      <button type="button" class="console-collapsed-rail" data-console-expand="fxConsolePane" title="展开特效工坊">
-        <span>特效台</span>
+      <button type="button" class="console-collapsed-rail" data-console-expand="fxConsolePane" title="展开动画工作台">
+        <span>动画台</span>
       </button>
       <div class="console-inner">
         <div class="ic-head">
           <div class="ic-head-left">
-            <strong>60fps 特效动效工坊</strong>
+            <strong>60fps 动画工作台</strong>
           </div>
           <div class="ic-head-right">
             <button type="button" class="ic-win-btn" data-console-collapse="fxConsolePane" title="收缩为极简竖条">‹</button>
           </div>
         </div>
 
-        <div class="ic-card-block">
-          <div class="ic-block-title">实时动效预演</div>
-          <button id="btnFxPlayToggle" type="button" class="sc-hero-btn primary">
-            <strong>▶ 播放 60fps 特效预览</strong>
-            <small>在画布上实时查看蝴蝶 / 花瓣 / 圣光循环动效</small>
-          </button>
-          <button id="btnFxAutoPresetAll" type="button" class="ic-act-btn" style="width:100%">一键识别全特效开动</button>
+        <div class="anim-subtabs" role="tablist">
+          <button id="btnAnimTabChar" type="button" class="anim-subtab active" data-anim-tab="char">人物动态测试</button>
+          <button id="btnAnimTabFx" type="button" class="anim-subtab" data-anim-tab="fx">特效层序列帧</button>
         </div>
 
-        <div class="ic-card-block">
-          <div class="ic-block-title">当前选中层动效参数</div>
-          <label class="fc-chk-row">
-            <input id="fxLayerEnableChk" type="checkbox" />
-            <strong>为当前图层启用循环动效</strong>
-          </label>
-          <select id="fxPresetSel" class="ctrl-select" style="height:32px;font-size:12px" aria-label="特效动效预设">
-            <option value="butterfly_swarm">蝴蝶分群扇翅翩飞</option>
-            <option value="feather_fall">白羽 / 花瓣无缝飘落</option>
-            <option value="magic_pulse">掌心光团 / 魔法脉冲</option>
-            <option value="godray_breathe">丁达尔圣光 / 星云呼吸</option>
-            <option value="float_drift">通用悬浮轻飘</option>
-          </select>
-          <div class="ic-slider-row"><span>周期</span><input id="fxDurSlider" type="range" min="1.5" max="8" step="0.5" value="3.5" /><span id="fxDurVal" class="mono-val">3.5s</span></div>
-          <div class="ic-slider-row"><span>幅度</span><input id="fxAmpSlider" type="range" min="0.2" max="2.5" step="0.1" value="1.0" /><span id="fxAmpVal" class="mono-val">1.0×</span></div>
-          <div class="ic-slider-row"><span>脉动</span><input id="fxPulseSlider" type="range" min="0" max="100" step="5" value="60" /><span id="fxPulseVal" class="mono-val">60%</span></div>
-        </div>
-
-        <div class="ic-card-block">
-          <div class="ic-block-title">透明序列帧 / WebM 导出</div>
-          <div class="ic-dual-row">
-            <select id="fxExportResSel" class="ctrl-select" style="height:30px;font-size:12px" aria-label="导出序列帧分辨率">
-              <option value="1280">720p 极速</option>
-              <option value="1920" selected>1080p 标准</option>
-              <option value="2560">2K 高清</option>
-              <option value="3840">4K 商用</option>
+        <!-- 子页签 1：Zero-SDK WebGL2 Live2D 实时互动 + 4×4 贝塞尔连续网格 + 二阶弹簧物理 -->
+        <div id="animPaneChar" class="anim-subpane">
+          <div class="ic-card-block">
+            <div class="ic-block-title">Live2D 实时互动（WebGL2 连续网格）</div>
+            <button id="btnCharAnimToggle" type="button" class="sc-hero-btn primary">
+              <strong>▶ 启动 Live2D 实时互动</strong>
+              <small>移动鼠标跟头追眼 · 点击眨眼弹跳 · 拖拽甩发（按空格平移画布）</small>
+            </button>
+            <div class="l2d-mode-seg" role="group" aria-label="Live2D 驱动模式">
+              <button type="button" class="l2d-mode-btn active" data-l2d-mode="cursor">🎯 光标跟随</button>
+              <button type="button" class="l2d-mode-btn" data-l2d-mode="demo">▶ 自动表演</button>
+              <button type="button" class="l2d-mode-btn" data-l2d-mode="manual">🎛️ 手动调参</button>
+            </div>
+            <select id="charAnimPresetSel" class="ctrl-select" style="height:32px;font-size:12px" aria-label="人物动画风格预设">
+              <option value="live2d_mouse" selected>Live2D 光标跟随互动（推荐）</option>
+              <option value="spine_idle">唯美立绘待机（自动呼吸+轻风）</option>
+              <option value="head_turn_story">心动转头表演（关键帧+弹簧甩发）</option>
+              <option value="bounce_cheer">轻盈弹跳表演（惯性过冲回弹）</option>
+              <option value="breeze">微风拂面（持续风场丝滑吹拂）</option>
+              <option value="manual_rig">手动 Live2D 调参（手拉转头/眨眼）</option>
             </select>
-            <select id="fxExportFpsSel" class="ctrl-select" style="height:30px;font-size:12px" aria-label="导出帧率">
-              <option value="24" selected>24 fps</option>
-              <option value="30">30 fps</option>
-              <option value="60">60 fps</option>
+            <div class="l2d-quick-actions">
+              <button type="button" class="l2d-chip" data-l2d-act="blink">😉 眨眼</button>
+              <button type="button" class="l2d-chip" data-l2d-act="look_left">↙ 左回眸</button>
+              <button type="button" class="l2d-chip" data-l2d-act="look_right">↗ 右歪头</button>
+              <button type="button" class="l2d-chip" data-l2d-act="reset">↺ 归零</button>
+            </div>
+          </div>
+
+          <div class="ic-card-block">
+            <div class="ic-block-title">Live2D 核心参数（拖动自动切手动）</div>
+            <div class="ic-slider-row"><span>左右转X</span><input id="l2dAngleX" type="range" min="-30" max="30" step="1" value="0" /><span id="l2dAngleXVal" class="mono-val">0°</span></div>
+            <div class="ic-slider-row"><span>上下抬Y</span><input id="l2dAngleY" type="range" min="-25" max="25" step="1" value="0" /><span id="l2dAngleYVal" class="mono-val">0°</span></div>
+            <div class="ic-slider-row"><span>头部倾Z</span><input id="l2dAngleZ" type="range" min="-20" max="20" step="1" value="0" /><span id="l2dAngleZVal" class="mono-val">0°</span></div>
+            <div class="ic-slider-row"><span>眼部开合</span><input id="l2dEyeOpen" type="range" min="0" max="1" step="0.05" value="1" /><span id="l2dEyeOpenVal" class="mono-val">1.00</span></div>
+          </div>
+
+          <div class="ic-card-block">
+            <div class="ic-block-title">分通道独立幅度 · 二阶弹簧物理</div>
+            <div class="ic-slider-row" title="仅控制躯干呼吸起伏与身体微倾（拉到 0× 即锁定身体不动）"><span>身体呼吸</span><input id="charAnimBodyAmpSlider" type="range" min="0" max="2.4" step="0.1" value="1.0" /><span id="charAnimBodyAmpVal" class="mono-val">1.0×</span></div>
+            <div class="ic-slider-row" title="仅控制头部转头/眼神/手部动作幅度（与发丝飘动完全独立）"><span>头眼动作</span><input id="charAnimAmpSlider" type="range" min="0" max="2.4" step="0.1" value="1.0" /><span id="charAnimAmpVal" class="mono-val">1.0×</span></div>
+            <div class="ic-slider-row" title="仅控制前发/侧发/后发/飘带/裙摆飘动幅度（身体静止也可独立飘发）"><span>发丝飘带</span><input id="charAnimHairAmpSlider" type="range" min="0" max="2.8" step="0.1" value="1.2" /><span id="charAnimHairAmpVal" class="mono-val">1.2×</span></div>
+            <div class="ic-slider-row"><span>总速度</span><input id="charAnimSpeedSlider" type="range" min="0.4" max="2.2" step="0.1" value="1.0" /><span id="charAnimSpeedVal" class="mono-val">1.0×</span></div>
+            <div class="ic-slider-row" title="二阶弹簧刚度 k：越高回弹越快越利落"><span>刚度</span><input id="charAnimStiffSlider" type="range" min="8" max="60" step="2" value="26" /><span id="charAnimStiffVal" class="mono-val">26</span></div>
+            <div class="ic-slider-row" title="二阶弹簧阻尼 c：越低余震回弹越久，越高越稳"><span>阻尼</span><input id="charAnimDampSlider" type="range" min="1.5" max="12" step="0.2" value="4.6" /><span id="charAnimDampVal" class="mono-val">4.6</span></div>
+          </div>
+
+          <div class="ic-card-block">
+            <div class="ic-block-title">网格线框 · 红蓝骨架 · 支点拖拽</div>
+            <div class="ic-dual-row">
+              <button id="btnCharShowWireframe" type="button" class="ic-act-btn" title="显示 WebGL2 4×4 贝塞尔连续变形三角网格线框 (W)">🕸️ 网格线框</button>
+              <button id="btnCharShowRig" type="button" class="ic-act-btn" title="显示红色刚性骨骼 + 蓝色物理弹簧链，可直接鼠标拖拽白圈支点调整发根位置">🔴🔵 红蓝骨架</button>
+            </div>
+            <div class="ic-dual-row">
+              <button id="btnCharShowDepth" type="button" class="ic-act-btn" title="显示 2.5D 远近深浅权重热力图（蓝=远后脑 → 红=近前景）">🌡️ 深浅图</button>
+              <button id="btnCharToggleTimeline" type="button" class="ic-act-btn active" title="展开/收起底部多轨关键帧表演时间轴">📈 时间轴</button>
+            </div>
+            <button id="btnCharResetPivots" type="button" class="ic-act-btn" style="width:100%" title="恢复全部发根与关节支点为自动位置">复位全部发根支点</button>
+            <div id="charPhysTelemetry" class="char-phys-telemetry">
+              <span>躯干 <b id="physBodyVal">0.0</b>px</span>
+              <span>后发弹簧 <b id="physBackVal">0.0</b>px</span>
+              <span>前发弹簧 <b id="physFrontVal">0.0</b>px</span>
+            </div>
+          </div>
+
+          <div class="ic-card-block">
+            <div class="ic-block-title">简易氛围特效叠加（零负担）</div>
+            <select id="charAnimParticleSel" class="ctrl-select" style="height:32px;font-size:12px" aria-label="氛围特效粒子">
+              <option value="none" selected>无叠加粒子（纯看角色动态）</option>
+              <option value="ice_stardust">冰晶星尘微光</option>
+              <option value="snow">轻盈雪花飘落</option>
+              <option value="petals">唯美花瓣飞舞</option>
+              <option value="fireflies">暖金萤火微光</option>
             </select>
           </div>
-          <button id="btnFxExportZip" type="button" class="ic-act-btn primary-act" style="width:100%;height:36px">导出透明 PNG 序列帧 ZIP</button>
-          <button id="btnFxExportWebm" type="button" class="ic-act-btn" style="width:100%;height:34px">导出透明 Alpha WebM</button>
+
+          <div class="ic-card-block">
+            <div class="ic-block-title">当前选中层骨骼通道微调</div>
+            <div id="charAnimLayerTag" class="hint-text" style="font-size:11.5px;margin-bottom:4px">选中任意图层可单独改它的动态通道</div>
+            <select id="charAnimRoleSel" class="ctrl-select" style="height:30px;font-size:12px" aria-label="当前图层骨骼运动类型">
+              <option value="auto">自动识别（推荐）</option>
+              <option value="front_hair">前发/刘海/呆毛（发根焊死柔摆）</option>
+              <option value="side_hair">左右垂发/侧发（S型丝滑飘动）</option>
+              <option value="back_hair">后发/飘带/披风（贝塞尔长弹簧）</option>
+              <option value="head">头部/脸/头饰（红骨架转头）</option>
+              <option value="head_ear">耳朵/耳饰（2.5D 后景视差）</option>
+              <option value="head_brow">眉毛（2.5D 表情跟随）</option>
+              <option value="eye_lid_upper">上眼皮/上睫毛（Live2D 眨眼）</option>
+              <option value="eye_lid_lower">下眼皮/下睫毛（眨眼微抬）</option>
+              <option value="eye_iris">眼珠/瞳孔（Live2D 眼神跟踪）</option>
+              <option value="eye_sclera">眼白（跟随眨眼开合）</option>
+              <option value="eye_combo">眉眼合层（局部网格眨眼）</option>
+              <option value="body">躯干/服饰（主骨架呼吸）</option>
+              <option value="body_acc">胸饰/吊坠（跟随躯干微摆）</option>
+              <option value="hand">前景手/手指组（整体联动）</option>
+              <option value="fg_fx">前景冰锥/蝴蝶/光团（轻盈悬浮）</option>
+              <option value="bg_fx">背景光效/星云（柔缓不露边）</option>
+              <option value="bg">远景背景（100% 不透明无旋转）</option>
+              <option value="static">锁定静止</option>
+            </select>
+            <button id="btnCharAnimResetRoles" type="button" class="ic-act-btn" style="width:100%">恢复全部图层自动识别</button>
+          </div>
+
+          <div class="ic-card-block">
+            <div class="ic-block-title">录制动态展示成片</div>
+            <button id="btnCharAnimRecord" type="button" class="ic-act-btn primary-act" style="width:100%;height:36px">录制 6s 高清 Live2D 视频 (WebM)</button>
+          </div>
+        </div>
+
+        <!-- 子页签 2：单层特效动画化 & 透明 PNG 序列帧 / Alpha WebM 导出 -->
+        <div id="animPaneFx" class="anim-subpane" hidden>
+          <div class="ic-card-block">
+            <div class="ic-block-title">单层特效实时预演</div>
+            <button id="btnFxPlayToggle" type="button" class="sc-hero-btn primary">
+              <strong>▶ 播放 60fps 特效预览</strong>
+              <small>在画布上实时查看蝴蝶 / 花瓣 / 圣光循环动效</small>
+            </button>
+            <button id="btnFxAutoPresetAll" type="button" class="ic-act-btn" style="width:100%">一键识别全特效开动</button>
+          </div>
+
+          <div class="ic-card-block">
+            <div class="ic-block-title">当前选中层特效参数</div>
+            <label class="fc-chk-row">
+              <input id="fxLayerEnableChk" type="checkbox" />
+              <strong>为当前图层启用循环动效</strong>
+            </label>
+            <select id="fxPresetSel" class="ctrl-select" style="height:32px;font-size:12px" aria-label="特效动效预设">
+              <option value="butterfly_swarm">蝴蝶分群扇翅翩飞</option>
+              <option value="feather_fall">白羽 / 花瓣无缝飘落</option>
+              <option value="magic_pulse">掌心光团 / 魔法脉冲</option>
+              <option value="godray_breathe">丁达尔圣光 / 星云呼吸</option>
+              <option value="float_drift">通用悬浮轻飘</option>
+            </select>
+            <div class="ic-slider-row"><span>周期</span><input id="fxDurSlider" type="range" min="1.5" max="8" step="0.5" value="3.5" /><span id="fxDurVal" class="mono-val">3.5s</span></div>
+            <div class="ic-slider-row"><span>幅度</span><input id="fxAmpSlider" type="range" min="0.2" max="2.5" step="0.1" value="1.0" /><span id="fxAmpVal" class="mono-val">1.0×</span></div>
+            <div class="ic-slider-row"><span>脉动</span><input id="fxPulseSlider" type="range" min="0" max="100" step="5" value="60" /><span id="fxPulseVal" class="mono-val">60%</span></div>
+          </div>
+
+          <div class="ic-card-block">
+            <div class="ic-block-title">透明序列帧 / WebM 导出</div>
+            <div class="ic-dual-row">
+              <select id="fxExportResSel" class="ctrl-select" style="height:30px;font-size:12px" aria-label="导出序列帧分辨率">
+                <option value="1280">720p 极速</option>
+                <option value="1920" selected>1080p 标准</option>
+                <option value="2560">2K 高清</option>
+                <option value="3840">4K 商用</option>
+              </select>
+              <select id="fxExportFpsSel" class="ctrl-select" style="height:30px;font-size:12px" aria-label="导出帧率">
+                <option value="24" selected>24 fps</option>
+                <option value="30">30 fps</option>
+                <option value="60">60 fps</option>
+              </select>
+            </div>
+            <button id="btnFxExportZip" type="button" class="ic-act-btn primary-act" style="width:100%;height:36px">导出透明 PNG 序列帧 ZIP</button>
+            <button id="btnFxExportWebm" type="button" class="ic-act-btn" style="width:100%;height:34px">导出透明 Alpha WebM</button>
+          </div>
         </div>
       </div>
     </aside>
 
-    <!-- 极简 48px 专业单色线性工具箱 Dock（修检主战场常驻，绝不锁笔！） -->
+    <!-- 56px 专业线性工具箱 Dock（图标 + 清晰中文短标签，一眼秒认，修检主战场常驻绝不锁笔！） -->
     <aside class="tool-dock" aria-label="专业精修工具箱">
       <div class="dock-group">
         <button class="dock-btn active" data-tool="hand" title="抓手平移 (H / 按住空格)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 11V6a2 2 0 0 0-4 0v4M14 10V4a2 2 0 0 0-4 0v6M10 10V5a2 2 0 0 0-4 0v9c0 4 3 7 7 7h2a6 6 0 0 0 6-6v-3a2 2 0 0 0-4 0"/></svg>
+          <span class="dock-lbl">抓手</span>
         </button>
         <button class="dock-btn" data-tool="move" title="自由移动选中图层或组 (V)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>
+          <span class="dock-lbl">移动</span>
         </button>
       </div>
       <div class="dock-sep"></div>
       <div class="dock-group">
         <button class="dock-btn" data-tool="marquee" title="矩形选框工具 (M) · 拖拽拉选区 / 单击取消选区 / Shift加选 / Alt减选">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-dasharray="3 2.5"><rect x="3" y="4" width="18" height="16" rx="1"/></svg>
+          <span class="dock-lbl">选框</span>
         </button>
         <button class="dock-btn" data-tool="lasso" title="自由套索选区 (L) · 手绘圈选 / 单击取消选区 / Shift加选 / Alt减选">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 22a5 5 0 0 1-2-4"/><path d="M3.3 14A6.8 6.8 0 0 1 2 10c0-4.4 4.5-8 10-8s10 3.6 10 8-4.5 8-10 8a12 12 0 0 1-5-1"/><circle cx="5" cy="18" r="2"/></svg>
+          <span class="dock-lbl">套索</span>
         </button>
         <button class="dock-btn" data-tool="pen" title="PS 贝塞尔钢笔 (P) · 右键或 Ctrl+Enter 建立选区 · Alt 折断手柄">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
+          <span class="dock-lbl">钢笔</span>
         </button>
         <button class="dock-btn" data-tool="wand" title="魔棒容差选区 (W) · Shift加选 / Alt减选">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5"/></svg>
+          <span class="dock-lbl">魔棒</span>
         </button>
       </div>
       <div class="dock-sep"></div>
       <div class="dock-group">
-        <button class="dock-btn" data-tool="paint" title="画笔手绘补色 (B) · Alt吸色 / 锁透明防溢出">
+        <button class="dock-btn" data-tool="paint" title="画笔手绘补色 (B) · Alt吸色 / 锁透明防溢出 / Alt+右键调大小">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/></svg>
+          <span class="dock-lbl">画笔</span>
         </button>
-        <button class="dock-btn" data-tool="eraser" title="精准橡皮擦 (E) · 落笔自动保存">
+        <button class="dock-btn" data-tool="eraser" title="精准橡皮擦 (E) · 落笔自动保存 / Alt+右键调大小">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
+          <span class="dock-lbl">橡皮</span>
         </button>
         <button class="dock-btn" data-tool="restore" title="原画无损刷回笔 (R) · 刷回 5K 原画纹理">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><circle cx="12" cy="12" r="2.5"/></svg>
+          <span class="dock-lbl">刷回</span>
         </button>
         <button class="dock-btn" data-tool="clone" title="仿制图章补图笔 (S) · Alt设采样源点">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 22h14"/><path d="M19.27 13.73A2.5 2.5 0 0 0 17.5 13h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1.5c0-.66-.26-1.3-.73-1.77Z"/><path d="M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-3-3c-1.66 0-3 1-3 3s1 2 1 3.5V13"/></svg>
+          <span class="dock-lbl">补图</span>
         </button>
         <button class="dock-btn" data-tool="blur" title="局部柔化模糊笔 (U)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
+          <span class="dock-lbl">模糊</span>
         </button>
         <button class="dock-btn" data-tool="eyedropper" title="吸管取色 (I)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z"/></svg>
+          <span class="dock-lbl">吸管</span>
         </button>
       </div>
       <div class="dock-sep"></div>
       <div class="dock-group">
         <button class="dock-btn" data-tool="color" title="无损调色面板 (C)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 8h7"/><path d="M12 12h9"/><path d="M12 16h7"/></svg>
+          <span class="dock-lbl">调色</span>
         </button>
         <button class="dock-btn" data-tool="annotate" title="红笔圈选标注 (A)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+          <span class="dock-lbl">标注</span>
         </button>
       </div>
       <div class="dock-color-swatch" title="当前画笔前景色（点击选色，Alt+点击画布吸色）">
@@ -813,10 +971,22 @@
         </div>
 
         <div class="cvs-group cvs-right">
-          <button id="btnStartShowcase" type="button" class="cvs-btn" title="自动逐层展开 / 剥洋葱演示 (Shift+Space)">分层展示</button>
-          <button id="btnLiveShake" type="button" class="cvs-btn" title="微动穿帮巡检：1 秒暴露漏补洞与发根断头">微动</button>
-          <button id="btnOverlapHeatmap" type="button" class="cvs-btn" title="相邻层重复纹理透视镜">重叠镜</button>
-          <button id="btnView3d" type="button" class="cvs-btn" title="3D 景深爆炸展开视图">3D展开</button>
+          <button id="btnStartShowcase" type="button" class="cvs-qc-pill showcase" title="自动逐层展开 / 剥洋葱演示 (Shift+Space)">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" stroke="none"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span>分层展示</span>
+          </button>
+          <button id="btnLiveShake" type="button" class="cvs-btn cvs-feature" title="微动穿帮巡检：1 秒暴露漏补洞与发根断头">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h3l2-6 4 12 3-8 2 2h6"/></svg>
+            <span>微动</span>
+          </button>
+          <button id="btnOverlapHeatmap" type="button" class="cvs-btn cvs-feature" title="相邻层重复纹理透视镜">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="12" height="12" rx="2"/><rect x="9" y="9" width="12" height="12" rx="2"/></svg>
+            <span>重叠镜</span>
+          </button>
+          <button id="btnView3d" type="button" class="cvs-btn cvs-feature view3d" title="3D 景深爆炸展开视图">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span>3D展开</span>
+          </button>
           <span class="vs-sep"></span>
           <button id="btnViewAutoScan" type="button" class="cvs-qc-pill scan" title="像素级自动找茬扫描：标出合成错位、浮渣、溢出并支持一键修复">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -894,7 +1064,6 @@
           <button id="btnShowcaseReject" class="btn bad-btn">标返工</button>
           <button id="btnShowcaseRecord" class="btn">录屏导出</button>
           <button id="btnShowcaseRestore" class="btn btn-exit-mode">✕ 退出展示 Esc</button>
-          <button id="btnShowcaseKeepClose" class="btn">保留全显</button>
         </div>
 
         <div id="shakeHud" class="float-pill inspect-hud" hidden>
@@ -925,17 +1094,35 @@
           <button id="btnOverlapClose" class="btn btn-exit-mode">✕ 退出透视镜 Esc</button>
         </div>
 
-        <div id="view3dHud" class="float-pill inspect-hud" hidden>
+        <div id="view3dHud" class="float-pill inspect-hud view3d-hud-rich" hidden>
           <span class="brush-mode-tag">3D 景深展开</span>
           <div class="brush-ctrl">
             <span>层间距</span>
             <input id="view3dGapSlider" type="range" min="0" max="90" step="2" value="34" aria-label="3D 层间距" />
             <span id="view3dGapVal" class="mono-val">34px</span>
           </div>
-          <button id="btnView3dReset" class="btn">复位视角</button>
-          <button id="btnView3dPeel" class="btn primary-soft">3D 剥洋葱演示</button>
-          <span class="hint-text">拖拽旋转 · 滚轮缩放 · 双击定位</span>
-          <button id="btnView3dClose" class="btn btn-exit-mode">✕ 退出 3D Esc</button>
+          <div class="brush-ctrl" title="仅调整每张 3D 卡片的深色玻璃底板透明度（0% 完全通透看清所有后方图层，图层原画本身始终 100% 清晰）">
+            <span>底板黑度</span>
+            <input id="view3dOpacitySlider" type="range" min="0" max="30" step="1" value="0" aria-label="3D 卡片底板不透明度" />
+            <span id="view3dOpacityVal" class="mono-val">0%</span>
+          </div>
+          <div class="brush-ctrl" title="Z 轴 CT 断层切片：0 为全显，拖动可逐层切开聚焦当前深度附近 ±2 层">
+            <span>CT切片</span>
+            <input id="view3dSliceSlider" type="range" min="0" max="20" step="1" value="0" aria-label="3D CT 切片深度" />
+            <span id="view3dSliceVal" class="mono-val">全部</span>
+          </div>
+          <div class="seg-group" title="在 3D 空间里直接把当前选中图层前移或后移 (也可按 Ctrl+[ / Ctrl+])">
+            <button id="btnView3dMoveUp" type="button" class="btn" title="在 3D 空间前移一层（更靠前景）">Z↑ 前移</button>
+            <button id="btnView3dMoveDown" type="button" class="btn" title="在 3D 空间后移一层（更靠背景）">Z↓ 后移</button>
+          </div>
+          <button id="btnView3dParallax" type="button" class="btn" title="2.5D 鼠标跟随视差（移动鼠标即可感受 2.5D 立体空间感，核显 60fps）">2.5D视差</button>
+          <button id="btnView3dDof" type="button" class="btn" title="按需景深虚化：聚焦选中层、远处层柔和虚化">景深虚化</button>
+          <button id="btnView3dMotion" type="button" class="btn" title="3D 立体错相呼吸微动：直观预演立体空间动态与穿帮距离">立体呼吸</button>
+          <button id="btnView3dPeel" type="button" class="btn primary-soft">3D 剥洋葱</button>
+          <button id="btnView3dPoster" type="button" class="btn" title="一键导出 2560×1440 高清立体爆炸分解图 PNG 海报（用完即释放显存）">导爆炸图</button>
+          <button id="btnView3dVideo" type="button" class="btn primary-soft" title="一键录制 6 秒电影级 3D 展开/合拢炫技展示视频 (WebM)">录6s视频</button>
+          <button id="btnView3dReset" type="button" class="btn">复位</button>
+          <button id="btnView3dClose" type="button" class="btn btn-exit-mode">✕ 退出 3D Esc</button>
         </div>
 
         <div id="moveHud" class="float-pill" hidden>
@@ -1077,6 +1264,38 @@
         <div id="qcIssuesList" class="qc-issues-list"></div>
       </div>
 
+      <!-- 动画工作区专属：可折叠轻量多轨关键帧表演时间轴 + 实时蓝色弹簧物理响应波形 -->
+      <div id="charTimelineBar" class="char-timeline-bar" hidden>
+        <div class="char-tl-head">
+          <div class="char-tl-left">
+            <strong class="char-tl-title">📈 表演关键帧 & 二阶弹簧响应</strong>
+            <div class="char-tl-presets" role="group" aria-label="表演脚本">
+              <button type="button" class="char-tl-pill active" data-perf-key="idle">安静呼吸</button>
+              <button type="button" class="char-tl-pill" data-perf-key="head_turn">心动转头</button>
+              <button type="button" class="char-tl-pill" data-perf-key="bounce">轻盈弹跳</button>
+            </div>
+            <span id="charTlTime" class="mono-val char-tl-time">0.00s / 6.00s</span>
+          </div>
+          <div id="charTlBeats" class="char-tl-beats"></div>
+          <div class="char-tl-actions">
+            <span class="char-tl-tip">点击曲线可微调关键帧</span>
+            <button id="btnCharTlReset" type="button" class="mini-ghost-btn">重置关键帧</button>
+            <button id="btnCharTlClose" type="button" class="mini-ghost-btn" title="收起时间轴">收起 ▾</button>
+          </div>
+        </div>
+        <div class="char-tl-body">
+          <div class="char-tl-legend">
+            <span><i style="background:#34d399"></i>呼吸</span>
+            <span><i style="background:#f43f5e"></i>转头X</span>
+            <span><i style="background:#fb923c"></i>抬头Y</span>
+            <span><i style="background:#a855f7"></i>眨眼</span>
+            <span><i style="background:#38bdf8"></i>前景</span>
+            <span class="spring-tag"><i style="background:#60a5fa"></i>弹簧实测</span>
+          </div>
+          <canvas id="charTimelineCanvas" class="char-tl-canvas" width="960" height="96"></canvas>
+        </div>
+      </div>
+
       <!-- 极简 28px 底部状态栏（仅坐标 · 缩放 · 系统遥测，绝不重复堆视口开关） -->
       <div class="float-bottom">
         <div class="sb-left">
@@ -1089,6 +1308,16 @@
           <button id="btnZoom100" type="button" class="sb-btn">100%</button>
           <button id="btnZoom250" type="button" class="sb-btn">250%</button>
           <button id="btnZoom500" type="button" class="sb-btn">500%</button>
+          <span class="stat-sep">|</span>
+          <div class="sb-quality-seg" title="一键切换画布展示精度（左侧为省显存档位，可点击选 1080P/2K/3K/4K；右侧 1:1 一键拉满原始像素）">
+            <select id="quickQualitySelect" class="sb-q-select" aria-label="快速切换画布预览精度">
+              <option value="1440">1080P</option>
+              <option value="2k">2K</option>
+              <option value="3072">3K</option>
+              <option value="3840">4K</option>
+            </select>
+            <button id="btnQuickQFull" type="button" class="sb-q-btn" data-quick-q="full" title="一键切换 1:1 原始全分辨率无损显示">1:1</button>
+          </div>
         </div>
         <button id="sysMetricsPill" type="button" class="sys-metrics-pill" title="点击打开「设置 → 数据与存储」切换暂存盘或清理缓存">
           <span class="sm-item">
@@ -1460,7 +1689,7 @@
               <div>
                 <div style="font-size:16px;font-weight:800;color:var(--text-1)">
                   LayerCraft Studio
-                  <span id="aboutVerPill" class="about-ver-pill">v0.2.2-beta</span>
+                  <span id="aboutVerPill" class="about-ver-pill">v0.2.3-beta</span>
                 </div>
                 <div id="aboutRuntimeMeta" style="font-size:12px;color:var(--text-3);margin-top:4px">
                   作者：夜莺Night · 交流群：1126290785 · 面向 Live2D / Spine / 4K-5K 动态壁纸
@@ -1510,6 +1739,35 @@
       <div class="settings-pro-foot">
         <button id="btnResetSettings" class="btn" type="button">恢复全部默认设置</button>
         <button id="btnCloseSettingsFoot" class="btn primary" type="button">✓ 关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新建原图工程后置引导弹窗：询问是否需要先超分/扩图/改图，或直接进入拆层 -->
+  <div id="newProjRouteModal" class="modal-backdrop" hidden>
+    <div class="modal-dialog narrow" role="dialog" aria-labelledby="newProjRouteHeading" style="max-width:480px">
+      <div class="modal-head">
+        <h3 id="newProjRouteHeading">原画已导入 · 下一步准备做什么？</h3>
+        <button id="btnCloseNewProjRoute" type="button" class="btn">稍后决定</button>
+      </div>
+      <div style="padding:16px 20px 20px;display:flex;flex-direction:column;gap:12px">
+        <div id="newProjRouteInfo" class="hint-text" style="padding:9px 12px;border-radius:9px;background:var(--bg-subtle);border:1px solid var(--border);font-size:12.5px;line-height:1.55;color:var(--text-1)">
+          已成功创建工程，请选择下一步工作流：
+        </div>
+        <button id="btnRouteGoPrep" type="button" class="exp-big-btn primary" style="padding:13px 14px">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+          <div>
+            <strong>需要先超分 / 扩图 / 改图</strong>
+            <small>进入「原画」无限节点画布，支持 4K 超分、锁定 16:9 扩图、涂抹修手与多分支比选</small>
+          </div>
+        </button>
+        <button id="btnRouteGoSplit" type="button" class="exp-big-btn" style="padding:13px 14px">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          <div>
+            <strong>原画已定稿，直接进入「拆层」工作区</strong>
+            <small>跳过原画预处理，立刻开始 AI 规划契约与逐层拆分</small>
+          </div>
+        </button>
       </div>
     </div>
   </div>
@@ -2036,6 +2294,33 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/app.js?v=7.0"></script>
+  <!-- ComfyUI 本地工作流拆层/连接弹窗 -->
+  <div id="comfySplitModal" class="modal-backdrop" hidden>
+    <div class="modal-card" style="width:min(620px,94vw);max-width:94vw">
+      <div class="modal-head">
+        <h3>🔌 ComfyUI 本地引擎连接与工作流拆层</h3>
+        <button id="btnCloseComfySplitModal" class="btn icon-only" type="button" title="关闭">✕</button>
+      </div>
+      <div class="modal-body" style="padding:14px 18px;display:flex;flex-direction:column;gap:10px">
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="comfySplitUrlInp" type="text" class="ctrl-input" value="http://127.0.0.1:8188" placeholder="http://127.0.0.1:8188" style="flex:1;height:32px" />
+          <button id="btnComfySplitPing" type="button" class="btn primary" style="height:32px;padding:0 12px">检测连接</button>
+        </div>
+        <div id="comfySplitStatusBox" class="hint-text" style="padding:8px 10px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border);font-size:12px;line-height:1.5">
+          点击「检测连接」自动读取本机 ComfyUI 显存、PyTorch 版本与可用节点状态。
+        </div>
+        <div>
+          <label for="comfySplitWorkflowTa" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px">ComfyUI API Workflow JSON（导出的 API 格式，原图路径可用 <code>{{IMAGE_PATH}}</code> 占位）</label>
+          <textarea id="comfySplitWorkflowTa" class="prep-comfy-ta" style="height:150px" placeholder='在 ComfyUI 中开启 Dev Mode → Export (API) 粘贴到此处；运行后自动把生成的 PNG 作为新透明层导入当前工程！'></textarea>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+          <button id="btnComfySplitSave" type="button" class="btn">仅保存配置</button>
+          <button id="btnComfySplitRun" type="button" class="btn primary">运行工作流并导入图层</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/js/app.js?v=8.7"></script>
 </body>
 </html>

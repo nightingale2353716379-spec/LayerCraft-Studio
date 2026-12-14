@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 from flask import Blueprint, Response, jsonify, request, stream_with_context
 from PIL import Image
@@ -466,6 +467,28 @@ def v1_import_psd():
         BlendMode.OVERLAY: "overlay",
     }
 
+    from psd_tools.constants import Tag as PsdTag, SheetColorType as PsdSheetColor
+    psd_color_to_tag = {
+        int(PsdSheetColor.RED): "red",
+        int(PsdSheetColor.ORANGE): "orange",
+        int(PsdSheetColor.YELLOW): "yellow",
+        int(PsdSheetColor.GREEN): "green",
+        int(PsdSheetColor.BLUE): "blue",
+        int(PsdSheetColor.VIOLET): "purple",
+        int(PsdSheetColor.GRAY): "gray",
+    }
+
+    def _read_psd_color_tag(psd_item) -> str:
+        try:
+            tb = getattr(psd_item, "tagged_blocks", None)
+            if tb is not None:
+                val = tb.get_data(PsdTag.SHEET_COLOR_SETTING)
+                if val is not None:
+                    return psd_color_to_tag.get(int(val), "")
+        except Exception:
+            pass
+        return ""
+
     counter = {"layer": 0, "folder": 0}
     now_t = time.strftime("%H:%M:%S")
 
@@ -477,12 +500,13 @@ def v1_import_psd():
             op_pct = int(round(max(0, min(255, int(getattr(item, "opacity", 255)))) * 100 / 255))
             bm = psd_to_bm.get(getattr(item, "blend_mode", BlendMode.NORMAL), "normal")
             vis = bool(getattr(item, "visible", True))
+            ctag = _read_psd_color_tag(item)
 
             if item.is_group():
                 counter["folder"] += 1
                 fid = f"F_PSD_{counter['folder']:02d}"
                 children = walk_psd(item)
-                nodes.append({
+                f_node = {
                     "id": fid,
                     "kind": "folder",
                     "name": lname,
@@ -490,7 +514,10 @@ def v1_import_psd():
                     "opacity": op_pct,
                     "blend_mode": bm,
                     "children": children,
-                })
+                }
+                if ctag:
+                    f_node["color_tag"] = ctag
+                nodes.append(f_node)
             else:
                 counter["layer"] += 1
                 lid = f"L{counter['layer']:02d}"
@@ -519,7 +546,7 @@ def v1_import_psd():
                 except Exception:
                     pass
                 full_im.save(layers_dir / fname)
-                nodes.append({
+                l_node = {
                     "id": lid,
                     "kind": "layer",
                     "name": lname,
@@ -534,7 +561,10 @@ def v1_import_psd():
                     "blacklist": "严禁引入外部杂边或误删主体",
                     "progress": {"state": "done", "percent": 100, "stage": "已从 PSD 导入", "updated_at": now_t},
                     "review": {"note": "", "shift": None, "updated_at": ""},
-                })
+                }
+                if ctag:
+                    l_node["color_tag"] = ctag
+                nodes.append(l_node)
         return nodes
 
     imported_tree = walk_psd(psd)
@@ -2973,7 +3003,7 @@ def v1_download_fx_export(project_id: str, filename: str):
 # ============================================================================
 # 自动更新系统（GitHub Releases 检测 + 保留用户工程/配置的静默热更新）
 # ============================================================================
-APP_VERSION = "0.2.2-beta"
+APP_VERSION = "0.2.3-beta"
 GITHUB_REPO = "nightingale2353716379-spec/LayerCraft-Studio"
 _UPDATE_LOCK = threading.RLock()
 _UPDATE_STATE: dict[str, Any] = {
@@ -3495,3 +3525,1821 @@ def v1_system_metrics():
     })
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+# ============================================================================
+# 「前置」工作台 API：高清超分 / 智能扩图 / 局部改图 / 外部成图替换 / 原画历史撤回
+# ============================================================================
+def _find_local_realesrgan_exe() -> str | None:
+    """自动探测本机是否安装了 realesrgan-ncnn-vulkan 可执行文件（零强依赖）。"""
+    import shutil as _sh
+    found = _sh.which("realesrgan-ncnn-vulkan") or _sh.which("realesrgan-ncnn-vulkan.exe")
+    if found:
+        return found
+    candidates = [
+        Path(__file__).resolve().parent / "tools" / "realesrgan-ncnn-vulkan.exe",
+        Path(__file__).resolve().parent.parent / "tools" / "realesrgan-ncnn-vulkan.exe",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return None
+
+
+def _anime_local_upscale(im: Image.Image, target_w: int, target_h: int, sharpness: float = 0.75) -> tuple[Image.Image, str]:
+    """核显/CPU 友好的二次元高清超分：优先 Real-ESRGAN，否则使用多级 Lanczos + 双边保边去噪 + 定向线稿锐化。"""
+    import subprocess
+    import tempfile
+
+    rgb = im.convert("RGB")
+    esrgan = _find_local_realesrgan_exe()
+    if esrgan:
+        try:
+            with tempfile.TemporaryDirectory(prefix="lc_esrgan_") as td:
+                in_p = Path(td) / "in.png"
+                out_p = Path(td) / "out.png"
+                rgb.save(in_p, format="PNG")
+                scale_flag = "4" if (target_w / max(1, rgb.width)) > 2.2 else "2"
+                cmd = [esrgan, "-i", str(in_p), "-o", str(out_p), "-s", scale_flag, "-n", "realesrgan-x4plus-anime"]
+                subprocess.run(cmd, timeout=180, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if out_p.is_file():
+                    res = Image.open(out_p).convert("RGB")
+                    if res.size != (target_w, target_h):
+                        res = res.resize((target_w, target_h), Image.LANCZOS)
+                    return res, "realesrgan-anime"
+        except Exception:
+            pass
+
+    # 本地 OpenCV + PIL 二次元精锐多级超分（零油画涂抹，保持清爽描边）
+    arr = np.array(rgb, dtype=np.uint8)
+    bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+    # 轻微保边去噪（消除 JPEG/压缩块感，保留线稿锐边）
+    clean = cv2.bilateralFilter(bgr, d=5, sigmaColor=24, sigmaSpace=24)
+    # 分两步阶梯放大，避免一次跨 4x 产生明显振铃锯齿
+    cur = clean
+    cur_w, cur_h = rgb.width, rgb.height
+    while cur_w * 2 < target_w and cur_h * 2 < target_h:
+        cur_w *= 2
+        cur_h *= 2
+        cur = cv2.resize(cur, (cur_w, cur_h), interpolation=cv2.INTER_LANCZOS4)
+    up = cv2.resize(cur, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4)
+
+    # 定向线稿与纹理锐化（USM）
+    s = max(0.0, min(1.5, float(sharpness)))
+    if s > 0.02:
+        blur = cv2.GaussianBlur(up, (0, 0), sigmaX=1.15)
+        up = cv2.addWeighted(up, 1.0 + 0.55 * s, blur, -0.55 * s, 0)
+
+    out_rgb = cv2.cvtColor(up, cv2.COLOR_BGR2RGB)
+    return Image.fromarray(out_rgb, mode="RGB"), "local-anime-sharp"
+
+
+def _call_ai_image_transform(pil_img: Image.Image, prompt: str, api_cfg: dict) -> Image.Image:
+    """通用图生图/改图/扩图 AI 接口：完全复用用户已配置的 Gemini / OpenAI Compatible（含中转站）方案。"""
+    import base64
+    import io
+    import urllib.request
+
+    provider = (api_cfg.get("provider") or "gemini").strip().lower()
+    api_key = (api_cfg.get("apiKey") or "").strip()
+    model = (api_cfg.get("model") or "").strip()
+    endpoint = (api_cfg.get("endpoint") or "").strip().rstrip("/")
+    if not api_key:
+        raise ValueError("尚未配置 API Key，请先在右上角设置中填写 API 或使用本地/外置客户端模式")
+
+    work = pil_img.convert("RGB")
+    max_side = 1536
+    if max(work.width, work.height) > max_side:
+        sc = max_side / max(work.width, work.height)
+        work = work.resize((max(64, int(round(work.width * sc))), max(64, int(round(work.height * sc)))), Image.LANCZOS)
+
+    buf = io.BytesIO()
+    work.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+
+    if provider == "gemini":
+        m_name = model or "gemini-2.5-flash-image-preview"
+        base = _normalize_gemini_base(endpoint)
+        url = f"{base}/models/{m_name}:generateContent?key={api_key}"
+        body = {
+            "contents": [{
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": "image/png", "data": b64}},
+                ]
+            }],
+            "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        raw = _urlopen_json(req, timeout=150)
+        for cand in raw.get("candidates") or []:
+            for part in (cand.get("content") or {}).get("parts") or []:
+                inl = part.get("inlineData") or part.get("inline_data")
+                if inl and inl.get("data"):
+                    return Image.open(io.BytesIO(base64.b64decode(inl["data"]))).convert("RGB")
+        raise RuntimeError(f"Gemini 模型 {m_name} 未返回图像结果")
+
+    m_name = model or "gpt-image-1"
+    base = _normalize_openai_base(endpoint)
+    is_chat_image_model = any(k in m_name.lower() for k in ("gemini", "banana", "flash-image", "pro-image"))
+    def _try_openai_chat_image() -> Image.Image:
+        chat_url = f"{base}/chat/completions"
+        chat_body = {
+            "model": m_name,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                ],
+            }],
+            "modalities": ["image", "text"],
+        }
+        c_req = urllib.request.Request(
+            chat_url,
+            data=json.dumps(chat_body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+            method="POST",
+        )
+        c_raw = _urlopen_json(c_req, timeout=150)
+        c_img = _extract_image_from_chat_completion(c_raw)
+        if c_img is not None:
+            return c_img
+        raise RuntimeError(f"中转接口模型 {m_name} 未返回图像（请检查该中转站是否已开通 {m_name} 出图，或切回「当前已配 API / Banana3」）")
+
+    if is_chat_image_model:
+        return _try_openai_chat_image()
+
+    url = f"{base}/images/edits"
+    boundary = f"----LayerCraftPrep{int(time.time() * 1000)}"
+    fields = [("model", m_name), ("prompt", prompt), ("size", "1024x1024")]
+    if "gpt-image" not in m_name.lower():
+        fields.append(("response_format", "b64_json"))
+    parts_b = []
+    for k, v in fields:
+        parts_b.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8"))
+    parts_b.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"orig.png\"\r\nContent-Type: image/png\r\n\r\n".encode("utf-8")
+        + png_bytes + b"\r\n"
+    )
+    parts_b.append(f"--{boundary}--\r\n".encode("utf-8"))
+    req = urllib.request.Request(
+        url,
+        data=b"".join(parts_b),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Authorization": f"Bearer {api_key}"},
+        method="POST",
+    )
+    try:
+        raw = _urlopen_json(req, timeout=150)
+    except Exception as exc:
+        err_s = str(exc).lower()
+        # 国内大多数中转站不支持 /v1/images/edits（返回 404 Images API is not supported），自动降级走 /v1/chat/completions！
+        if "404" in err_s or "not supported" in err_s or "images api" in err_s:
+            return _try_openai_chat_image()
+        raise
+    item = (raw.get("data") or [{}])[0]
+    if item.get("b64_json"):
+        return Image.open(io.BytesIO(base64.b64decode(item["b64_json"]))).convert("RGB")
+    if item.get("url"):
+        with urllib.request.urlopen(item["url"], timeout=60) as ir:
+            return Image.open(io.BytesIO(ir.read())).convert("RGB")
+    raise RuntimeError("OpenAI 兼容接口未返回图像数据")
+
+
+def _prep_backups_dir(proj_dir: Path) -> Path:
+    d = proj_dir / "_prep_backups"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _prep_read_backups(proj_dir: Path) -> list[dict]:
+    idx_p = _prep_backups_dir(proj_dir) / "index.json"
+    if not idx_p.is_file():
+        return []
+    try:
+        arr = json.loads(idx_p.read_text(encoding="utf-8"))
+        return [x for x in arr if (_prep_backups_dir(proj_dir) / str(x.get("file", ""))).is_file()]
+    except Exception:
+        return []
+
+
+def _prep_save_backup(proj_dir: Path, orig_path: Path, note: str) -> dict:
+    bdir = _prep_backups_dir(proj_dir)
+    with Image.open(orig_path) as im:
+        w, h = im.size
+    ts = int(time.time() * 1000)
+    fname = f"orig_{ts}.png"
+    dst = bdir / fname
+    shutil.copy2(orig_path, dst)
+    arr = _prep_read_backups(proj_dir)
+    rec = {"file": fname, "width": w, "height": h, "note": note, "ts": ts}
+    arr.append(rec)
+    # 最多保留最近 12 份原画备份，防占满暂存盘
+    while len(arr) > 12:
+        old = arr.pop(0)
+        try:
+            (bdir / str(old.get("file", ""))).unlink(missing_ok=True)
+        except OSError:
+            pass
+    (bdir / "index.json").write_text(json.dumps(arr, ensure_ascii=False, indent=2), encoding="utf-8")
+    return rec
+
+
+def _prep_commit_original(srv, pid: str, data: dict, cfg_path: Path, orig_path: Path, new_im: Image.Image) -> tuple[int, int]:
+    """原子覆盖 L00 原画并更新画布尺寸、清缓存与通知前端刷新。"""
+    tmp_p = orig_path.with_suffix(".prep_tmp.png")
+    new_im.convert("RGB").save(tmp_p, format="PNG")
+    os.replace(str(tmp_p), str(orig_path))
+    nw, nh = new_im.size
+    data["canvas_width"] = nw
+    data["canvas_height"] = nh
+    data["updated_at"] = int(time.time())
+    if "tree" in data:
+        data["tree"] = srv.strip_runtime_fields(srv.ensure_tree(data))
+    cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 清理 WebP 预览缓存，保证前端立即可见新分辨率原画
+    try:
+        for cf in srv.CACHE_DIR.glob("*.webp"):
+            if cf.is_file():
+                try:
+                    cf.unlink()
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    try:
+        publish_event("project_updated", {"project_id": pid, "reason": "prep_original", "width": nw, "height": nh})
+    except Exception:
+        pass
+    return nw, nh
+
+
+def _compute_outpaint_geometry(ow: int, oh: int, ratio: str, pad_top: int, pad_bottom: int, pad_left: int, pad_right: int, max_side: int = 5440) -> tuple[int, int, int, int, int, int]:
+    """根据目标比例或四边留白像素，返回 (new_w, new_h, paste_x, paste_y, scaled_ow, scaled_oh)。"""
+    r = (ratio or "16:9").strip().lower()
+    if r == "custom":
+        pt = max(0, min(ow * 2, int(pad_top)))
+        pb = max(0, min(ow * 2, int(pad_bottom)))
+        pl = max(0, min(oh * 2, int(pad_left)))
+        pr = max(0, min(oh * 2, int(pad_right)))
+        nw, nh = ow + pl + pr, oh + pt + pb
+        px, py = pl, pt
+    else:
+        ratio_map = {"16:9": 16 / 9, "9:16": 9 / 16, "4:3": 4 / 3, "3:4": 3 / 4, "1:1": 1.0, "21:9": 21 / 9}
+        target_ar = ratio_map.get(r, 16 / 9)
+        cur_ar = ow / max(1, oh)
+        if abs(cur_ar - target_ar) < 0.02:
+            # 比例已非常接近：默认四周等比向外扩展 15%（拉远景深视野）
+            pad_x = int(round(ow * 0.15))
+            pad_y = int(round(oh * 0.15))
+            nw, nh = ow + pad_x * 2, oh + pad_y * 2
+            px, py = pad_x, pad_y
+        elif cur_ar < target_ar:
+            # 原图偏窄：左右扩图
+            nw = int(round(oh * target_ar))
+            nh = oh
+            px = (nw - ow) // 2
+            py = 0
+        else:
+            # 原图偏宽：上下扩图
+            nw = ow
+            nh = int(round(ow / target_ar))
+            px = 0
+            py = (nh - oh) // 2
+
+    # 安全上限保护，防爆内存
+    s_ow, s_oh = ow, oh
+    if max(nw, nh) > max_side:
+        sc = max_side / max(nw, nh)
+        nw = max(64, int(round(nw * sc)))
+        nh = max(64, int(round(nh * sc)))
+        s_ow = max(32, int(round(ow * sc)))
+        s_oh = max(32, int(round(oh * sc)))
+        px = max(0, min(nw - s_ow, int(round(px * sc))))
+        py = max(0, min(nh - s_oh, int(round(py * sc))))
+    return nw, nh, px, py, s_ow, s_oh
+
+
+def _local_outpaint_fill(orig_rgb: Image.Image, nw: int, nh: int, px: int, py: int, s_ow: int, s_oh: int) -> Image.Image:
+    """零 API 离线本地智能扩边：镜像延展 + OpenCV Inpaint 柔和补底 + 原画中心 100% 锁死回贴。"""
+    src = orig_rgb if orig_rgb.size == (s_ow, s_oh) else orig_rgb.resize((s_ow, s_oh), Image.LANCZOS)
+    src_bgr = cv2.cvtColor(np.array(src, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+
+    # 先用 REFLECT_101 镜像铺底，再对扩展区域叠加温和柔化与无缝过渡
+    pad_l = px
+    pad_r = max(0, nw - px - s_ow)
+    pad_t = py
+    pad_b = max(0, nh - py - s_oh)
+    reflected = cv2.copyMakeBorder(src_bgr, pad_t, pad_b, pad_l, pad_r, cv2.BORDER_REFLECT_101)
+    if reflected.shape[1] != nw or reflected.shape[0] != nh:
+        reflected = cv2.resize(reflected, (nw, nh), interpolation=cv2.INTER_CUBIC)
+
+    # 扩展区轻微柔焦 + 边缘过渡 mask（中心原画 100% 一像素不动！）
+    soft = cv2.GaussianBlur(reflected, (0, 0), sigmaX=max(3.0, min(14.0, max(nw, nh) * 0.004)))
+    mask_center = np.zeros((nh, nw), dtype=np.float32)
+    mask_center[py:py + s_oh, px:px + s_ow] = 1.0
+    feather_r = max(5, min(32, int(min(s_ow, s_oh) * 0.025)))
+    if feather_r % 2 == 0:
+        feather_r += 1
+    alpha = cv2.GaussianBlur(mask_center, (feather_r, feather_r), 0)
+    # 保证核心内部（缩进 12px）严格等于 1.0，零柔化损失
+    inner_m = max(0, feather_r // 2)
+    if s_oh > inner_m * 2 and s_ow > inner_m * 2:
+        alpha[py + inner_m:py + s_oh - inner_m, px + inner_m:px + s_ow - inner_m] = 1.0
+
+    # 中心贴回精准原像素
+    canvas = soft.astype(np.float32)
+    full_orig = reflected.astype(np.float32)
+    full_orig[py:py + s_oh, px:px + s_ow] = src_bgr.astype(np.float32)
+    a3 = alpha[:, :, None]
+    out_bgr = np.clip(full_orig * a3 + canvas * (1.0 - a3), 0, 255).astype(np.uint8)
+    return Image.fromarray(cv2.cvtColor(out_bgr, cv2.COLOR_BGR2RGB), mode="RGB")
+
+
+@v1_bp.route("/projects/<project_id>/prep/status", methods=["GET"])
+def v1_prep_status(project_id: str):
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    proj_dir = orig_path.parent if orig_path.is_file() else cfg_path.parent
+    ow, oh = int(data.get("canvas_width") or 1920), int(data.get("canvas_height") or 1080)
+    if orig_path.is_file():
+        try:
+            with Image.open(orig_path) as im:
+                ow, oh = im.size
+        except Exception:
+            pass
+    backups = _prep_read_backups(proj_dir)
+    api_cfg = (load_user_settings().get("api") or {})
+    flat = srv.flatten_layers(srv.ensure_tree(data))
+    split_count = sum(1 for l in flat if not l.get("is_original") and not l.get("default_hidden") and (proj_dir / str(l.get("file", ""))).is_file())
+    return jsonify({
+        "ok": True,
+        "width": ow,
+        "height": oh,
+        "backups": backups,
+        "backups_count": len(backups),
+        "has_realesrgan": bool(_find_local_realesrgan_exe()),
+        "has_api": bool((api_cfg.get("apiKey") or "").strip()),
+        "split_count": split_count,
+    })
+
+
+@v1_bp.route("/projects/<project_id>/prep/upscale", methods=["POST"])
+def v1_prep_upscale(project_id: str):
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    if not orig_path.is_file():
+        return jsonify({"ok": False, "error": "找不到 L00 原画文件"}), 404
+
+    payload = request.get_json(force=True) or {}
+    scale = max(1.25, min(4.0, float(payload.get("scale", 2.0))))
+    max_side = max(1024, min(8192, int(payload.get("max_side", 5440))))
+    engine_mode = str(payload.get("engine", "local")).strip().lower()
+    sharpness = float(payload.get("sharpness", 0.75))
+
+    try:
+        with Image.open(orig_path) as im:
+            orig_rgb = im.convert("RGB")
+        ow, oh = orig_rgb.size
+        tw = int(round(ow * scale))
+        th = int(round(oh * scale))
+        if max(tw, th) > max_side:
+            sc = max_side / max(tw, th)
+            tw = max(64, int(round(tw * sc)))
+            th = max(64, int(round(th * sc)))
+
+        _prep_save_backup(orig_path.parent, orig_path, f"超分前 {ow}×{oh}")
+
+        if engine_mode == "ai":
+            api_cfg = (load_user_settings().get("api") or {})
+            ai_prompt = (
+                "Ultra-crisp anime illustration high-resolution restoration and detail enhancement. "
+                "Keep the exact same composition, character face, eyes, hands, pose, colors, and brushwork 100% faithful. "
+                "Sharpen clean anime lineart, hair strands, fabric weave, and specular highlights without altering any structure."
+            )
+            gen = _call_ai_image_transform(orig_rgb, ai_prompt, api_cfg)
+            out_im, used = _anime_local_upscale(gen, tw, th, sharpness=sharpness * 0.65)
+            used = f"ai+{used}"
+        else:
+            out_im, used = _anime_local_upscale(orig_rgb, tw, th, sharpness=sharpness)
+
+        nw, nh = _prep_commit_original(srv, project_id, data, cfg_path, orig_path, out_im)
+        backups = _prep_read_backups(orig_path.parent)
+        return jsonify({"ok": True, "width": nw, "height": nh, "engine_used": used, "backups_count": len(backups)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@v1_bp.route("/projects/<project_id>/prep/outpaint", methods=["POST"])
+def v1_prep_outpaint(project_id: str):
+    import base64
+    import io
+
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    if not orig_path.is_file():
+        return jsonify({"ok": False, "error": "找不到 L00 原画文件"}), 404
+
+    payload = request.get_json(force=True) or {}
+    ratio = str(payload.get("ratio", "16:9"))
+    mode = str(payload.get("mode", "ai")).strip().lower()
+    user_prompt = str(payload.get("prompt", "")).strip()
+    pad_top = int(payload.get("pad_top", 0) or 0)
+    pad_bottom = int(payload.get("pad_bottom", 0) or 0)
+    pad_left = int(payload.get("pad_left", 0) or 0)
+    pad_right = int(payload.get("pad_right", 0) or 0)
+
+    try:
+        with Image.open(orig_path) as im:
+            orig_rgb = im.convert("RGB")
+        ow, oh = orig_rgb.size
+        nw, nh, px, py, s_ow, s_oh = _compute_outpaint_geometry(ow, oh, ratio, pad_top, pad_bottom, pad_left, pad_right)
+
+        # 导出待扩图白底模板（供无 API 用户直接发给即梦/绘梦/ChatGPT/Gemini 客户端扩图再传回）
+        if mode == "template":
+            tpl = Image.new("RGB", (nw, nh), (255, 255, 255))
+            src_scaled = orig_rgb if orig_rgb.size == (s_ow, s_oh) else orig_rgb.resize((s_ow, s_oh), Image.LANCZOS)
+            tpl.paste(src_scaled, (px, py))
+            buf = io.BytesIO()
+            tpl.save(buf, format="PNG")
+            ext_prompt = (
+                f"请将这张二次元插画外围的纯白空白区域自然无缝扩图补全至完整 {nw}×{nh} 画面。"
+                f"严格保持中间原画的人物、五官、手势、构图、色彩与画风 100% 不变，仅延续原有光影、背景氛围与衣摆发丝自然填满四周空白。"
+                + (f" 补充要求：{user_prompt}" if user_prompt else "")
+            )
+            return jsonify({
+                "ok": True,
+                "mode": "template",
+                "width": nw,
+                "height": nh,
+                "prompt": ext_prompt,
+                "template_b64": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii"),
+            })
+
+        _prep_save_backup(orig_path.parent, orig_path, f"扩图前 {ow}×{oh}")
+
+        if mode == "local":
+            out_im = _local_outpaint_fill(orig_rgb, nw, nh, px, py, s_ow, s_oh)
+            used = "local-reflect-feather"
+        else:
+            api_cfg = (load_user_settings().get("api") or {})
+            tpl = Image.new("RGB", (nw, nh), (255, 255, 255))
+            src_scaled = orig_rgb if orig_rgb.size == (s_ow, s_oh) else orig_rgb.resize((s_ow, s_oh), Image.LANCZOS)
+            tpl.paste(src_scaled, (px, py))
+            ai_prompt = (
+                "Seamless anime illustration outpainting task. Fill ONLY the solid pure-white outer border margins "
+                "around the artwork by naturally extending the existing scene, lighting, sky/environment, flowing hair/cape, and brushwork. "
+                "Keep the entire original inner illustration 100% unchanged in position, proportions, face, and colors. "
+                "Output a full-bleed edge-to-edge illustration with ZERO white bars remaining."
+                + (f"\nUser guidance: {user_prompt}" if user_prompt else "")
+            )
+            gen = _call_ai_image_transform(tpl, ai_prompt, api_cfg)
+            gen_full = gen.resize((nw, nh), Image.LANCZOS)
+            # 核心原像素锁死回贴（中心原画一像素不飘，仅在外缘做 18px 平滑羽化无缝衔接！）
+            gen_bgr = cv2.cvtColor(np.array(gen_full, dtype=np.uint8), cv2.COLOR_RGB2BGR).astype(np.float32)
+            src_bgr = cv2.cvtColor(np.array(src_scaled, dtype=np.uint8), cv2.COLOR_RGB2BGR).astype(np.float32)
+            mask = np.zeros((nh, nw), dtype=np.float32)
+            mask[py:py + s_oh, px:px + s_ow] = 1.0
+            k = 21
+            alpha = cv2.GaussianBlur(mask, (k, k), 0)
+            pad_in = 12
+            if s_oh > pad_in * 2 and s_ow > pad_in * 2:
+                alpha[py + pad_in:py + s_oh - pad_in, px + pad_in:px + s_ow - pad_in] = 1.0
+            full_src = gen_bgr.copy()
+            full_src[py:py + s_oh, px:px + s_ow] = src_bgr
+            a3 = alpha[:, :, None]
+            merged = np.clip(full_src * a3 + gen_bgr * (1.0 - a3), 0, 255).astype(np.uint8)
+            out_im = Image.fromarray(cv2.cvtColor(merged, cv2.COLOR_BGR2RGB), mode="RGB")
+            used = "ai-outpaint-locked"
+
+        fw, fh = _prep_commit_original(srv, project_id, data, cfg_path, orig_path, out_im)
+        backups = _prep_read_backups(orig_path.parent)
+        return jsonify({"ok": True, "width": fw, "height": fh, "engine_used": used, "backups_count": len(backups)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@v1_bp.route("/projects/<project_id>/prep/edit", methods=["POST"])
+def v1_prep_edit(project_id: str):
+    import base64
+    import io
+
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    if not orig_path.is_file():
+        return jsonify({"ok": False, "error": "找不到 L00 原画文件"}), 404
+
+    payload = request.get_json(force=True) or {}
+    user_prompt = str(payload.get("prompt", "")).strip()
+    mask_b64 = str(payload.get("mask_b64", "")).strip()
+    if not user_prompt:
+        return jsonify({"ok": False, "error": "请填写改图 / 修手要求"}), 400
+
+    try:
+        with Image.open(orig_path) as im:
+            orig_rgb = im.convert("RGB")
+        ow, oh = orig_rgb.size
+        api_cfg = (load_user_settings().get("api") or {})
+
+        mask_arr = None
+        input_for_ai = orig_rgb
+        if mask_b64:
+            raw_b64 = mask_b64.split(",", 1)[-1]
+            m_im = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("L")
+            if m_im.size != (ow, oh):
+                m_im = m_im.resize((ow, oh), Image.BILINEAR)
+            mask_arr = np.array(m_im, dtype=np.uint8)
+            contours, _ = cv2.findContours((mask_arr > 127).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            vis_bgr = cv2.cvtColor(np.array(orig_rgb, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+            cv2.drawContours(vis_bgr, contours, -1, (40, 40, 255), max(2, int(round(max(ow, oh) * 0.003))))
+            input_for_ai = Image.fromarray(cv2.cvtColor(vis_bgr, cv2.COLOR_BGR2RGB), mode="RGB")
+
+        ai_prompt = (
+            "Precision anime illustration surgical edit task.\n"
+            f"- EDIT INSTRUCTION: {user_prompt}\n"
+            + ("- Edit ONLY inside the red-outlined region (and remove the red outline cleanly); keep everything outside 100% identical.\n" if mask_arr is not None else "")
+            + "- Preserve exact anime art style, lineart weight, lighting, color palette, and framing with zero drift."
+        )
+
+        _prep_save_backup(orig_path.parent, orig_path, f"改图前: {user_prompt[:18]}")
+        gen = _call_ai_image_transform(input_for_ai, ai_prompt, api_cfg)
+        gen_full = gen.resize((ow, oh), Image.LANCZOS)
+
+        if mask_arr is not None and int((mask_arr > 127).sum()) > 16:
+            a = cv2.GaussianBlur(mask_arr.astype(np.float32) / 255.0, (15, 15), 0)[:, :, None]
+            o_np = np.array(orig_rgb, dtype=np.float32)
+            g_np = np.array(gen_full, dtype=np.float32)
+            merged = np.clip(g_np * a + o_np * (1.0 - a), 0, 255).astype(np.uint8)
+            out_im = Image.fromarray(merged, mode="RGB")
+        else:
+            out_im = gen_full
+
+        fw, fh = _prep_commit_original(srv, project_id, data, cfg_path, orig_path, out_im)
+        backups = _prep_read_backups(orig_path.parent)
+        return jsonify({"ok": True, "width": fw, "height": fh, "masked": mask_arr is not None, "backups_count": len(backups)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@v1_bp.route("/projects/<project_id>/prep/replace", methods=["POST"])
+def v1_prep_replace_original(project_id: str):
+    """支持无 API 用户上传即梦/绘梦/PS/ComfyUI 外部超分/扩图/改好的终稿，一键无损替换 L00 原画（自动备份旧版）。"""
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    if not orig_path.is_file():
+        return jsonify({"ok": False, "error": "找不到 L00 原画文件"}), 404
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"ok": False, "error": "未收到上传图片"}), 400
+    try:
+        new_im = Image.open(f.stream).convert("RGB")
+        _prep_save_backup(orig_path.parent, orig_path, f"外部替换前 ({f.filename or 'upload'})")
+        nw, nh = _prep_commit_original(srv, project_id, data, cfg_path, orig_path, new_im)
+        backups = _prep_read_backups(orig_path.parent)
+        return jsonify({"ok": True, "width": nw, "height": nh, "backups_count": len(backups)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@v1_bp.route("/projects/<project_id>/prep/undo", methods=["POST"])
+def v1_prep_undo(project_id: str):
+    """一键撤回至上一次前置处理前的 L00 原画快照（含画布尺寸还原）。"""
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    if not orig_path.is_file():
+        return jsonify({"ok": False, "error": "找不到 L00 原画文件"}), 404
+    proj_dir = orig_path.parent
+    arr = _prep_read_backups(proj_dir)
+    if not arr:
+        return jsonify({"ok": False, "error": "暂无可撤回的原画历史快照"}), 400
+
+    last = arr.pop()
+    bdir = _prep_backups_dir(proj_dir)
+    snap_path = bdir / str(last.get("file", ""))
+    if not snap_path.is_file():
+        return jsonify({"ok": False, "error": "历史快照文件已丢失"}), 404
+
+    try:
+        with Image.open(snap_path) as im:
+            restored = im.convert("RGB")
+        nw, nh = _prep_commit_original(srv, project_id, data, cfg_path, orig_path, restored)
+        try:
+            snap_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        (bdir / "index.json").write_text(json.dumps(arr, ensure_ascii=False, indent=2), encoding="utf-8")
+        return jsonify({"ok": True, "width": nw, "height": nh, "restored_note": last.get("note", ""), "backups_count": len(arr)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# ============================================================================
+# 「前置」无限节点画布持久化 + 本地 ComfyUI 桥接 + 分支节点超分/扩图/重绘/设为 L00
+# ============================================================================
+def _prep_board_dir(proj_dir: Path) -> Path:
+    d = proj_dir / "_prep_board"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _prep_load_board(proj_dir: Path, orig_path: Path) -> dict:
+    bdir = _prep_board_dir(proj_dir)
+    bf = bdir / "board.json"
+    ow, oh = 1920, 1080
+    if orig_path.is_file():
+        try:
+            with Image.open(orig_path) as im:
+                ow, oh = im.size
+        except Exception:
+            pass
+
+    if bf.is_file():
+        try:
+            board = json.loads(bf.read_text(encoding="utf-8"))
+            nodes = board.get("nodes") or []
+            # 过滤掉磁盘文件已丢失的非根节点，并同步 root 尺寸
+            valid_nodes = []
+            has_root = False
+            for n in nodes:
+                if n.get("id") == "root":
+                    has_root = True
+                    n["width"] = ow
+                    n["height"] = oh
+                    valid_nodes.append(n)
+                elif (bdir / str(n.get("file", ""))).is_file():
+                    valid_nodes.append(n)
+            if has_root:
+                board["nodes"] = valid_nodes
+                return board
+        except Exception:
+            pass
+
+    board = {
+        "nodes": [{
+            "id": "root",
+            "parent_id": None,
+            "kind": "original",
+            "title": orig_path.name if orig_path.is_file() else "L00 原画",
+            "file": "",
+            "width": ow,
+            "height": oh,
+            "x": 90,
+            "y": 140,
+            "engine": "original",
+            "prompt": "",
+            "ts": int(time.time() * 1000),
+        }]
+    }
+    bf.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
+    return board
+
+
+def _prep_save_board(proj_dir: Path, board: dict):
+    bdir = _prep_board_dir(proj_dir)
+    (bdir / "board.json").write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _prep_resolve_node_path(proj_dir: Path, orig_path: Path, board: dict, node_id: str) -> tuple[dict, Path]:
+    for n in board.get("nodes") or []:
+        if n.get("id") == node_id:
+            if node_id == "root" or not n.get("file"):
+                return n, orig_path
+            p = _prep_board_dir(proj_dir) / str(n["file"])
+            return n, p
+    raise FileNotFoundError(f"前置节点不存在：{node_id}")
+
+
+def _resolve_prep_api_cfg(engine_choice: str) -> dict:
+    """根据前置画布选择的引擎（banana3 / gpt / current）匹配最合适的已配置 API 方案。"""
+    settings_data = load_user_settings() or {}
+    base_api = dict(settings_data.get("api") or {})
+    choice = (engine_choice or "current").strip().lower()
+    profiles = settings_data.get("apiProfiles") or []
+
+    def _pick_profile(match_fn):
+        for p in profiles:
+            if not (p.get("apiKey") or "").strip():
+                continue
+            if match_fn(p):
+                return dict(p)
+        return None
+
+    if choice == "banana3":
+        hit = _pick_profile(lambda p: (p.get("provider") == "gemini") or ("gemini" in str(p.get("model", "")).lower()) or ("banana" in str(p.get("model", "")).lower()))
+        if hit:
+            return hit
+        if base_api.get("apiKey"):
+            if not base_api.get("model"):
+                base_api["model"] = "gemini-2.5-flash-image-preview"
+            return base_api
+    elif choice == "gpt":
+        hit = _pick_profile(lambda p: ("gpt" in str(p.get("model", "")).lower()) or (p.get("provider") == "openai"))
+        if hit:
+            return hit
+        if base_api.get("apiKey"):
+            cfg = dict(base_api)
+            cfg["provider"] = "openai"
+            if "gemini" in str(cfg.get("model", "")).lower() or not cfg.get("model"):
+                cfg["model"] = "gpt-image-1"
+            return cfg
+    return base_api
+
+
+def _call_comfyui_bridge(pil_img: Image.Image, mask_pil: Image.Image | None, op_kind: str, prompt: str, comfy_url: str, custom_workflow: dict | None = None) -> Image.Image:
+    """本地 ComfyUI (默认 http://127.0.0.1:8188) 标准 HTTP API 桥接：上传图片 -> 提交工作流 -> 轮询取回成图。"""
+    import io
+    import urllib.parse
+    import urllib.request
+
+    base = (comfy_url or "http://127.0.0.1:8188").strip().rstrip("/")
+    # 1. 检测本地 ComfyUI 服务存活
+    try:
+        with urllib.request.urlopen(f"{base}/system_stats", timeout=4) as r:
+            if r.status != 200:
+                raise RuntimeError(f"HTTP {r.status}")
+    except Exception as exc:
+        raise RuntimeError(f"未检测到本地 ComfyUI 服务（{base}）。请先启动 ComfyUI，或改用 Banana3 / GPT / 本地引擎。（{exc}）")
+
+    def _upload_png(img_obj: Image.Image, filename: str) -> str:
+        buf = io.BytesIO()
+        img_obj.save(buf, format="PNG")
+        raw_bytes = buf.getvalue()
+        boundary = f"----LCComfy{int(time.time() * 1000)}"
+        body = (
+            f"--{boundary}\r\n"
+            f"Content-Disposition: form-data; name=\"image\"; filename=\"{filename}\"\r\n"
+            f"Content-Type: image/png\r\n\r\n"
+        ).encode("utf-8") + raw_bytes + (
+            f"\r\n--{boundary}\r\n"
+            f"Content-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n"
+            f"--{boundary}--\r\n"
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base}/upload/image",
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+        res = _urlopen_json(req, timeout=30)
+        return str(res.get("name") or filename)
+
+    ts = int(time.time() * 1000)
+    up_name = _upload_png(pil_img.convert("RGBA"), f"lc_prep_in_{ts}.png")
+    mask_name = _upload_png(mask_pil.convert("RGBA"), f"lc_prep_mask_{ts}.png") if mask_pil is not None else ""
+
+    if custom_workflow and isinstance(custom_workflow, dict):
+        wf = json.loads(json.dumps(custom_workflow))
+        # 自动把用户工作流 JSON 中的占位符替换为实际上传文件名与提示词
+        wf_str = json.dumps(wf, ensure_ascii=False)
+        wf_str = wf_str.replace("{{INPUT_IMAGE}}", up_name).replace("{{MASK_IMAGE}}", mask_name).replace("{{PROMPT}}", prompt.replace('"', '\\"'))
+        wf = json.loads(wf_str)
+    else:
+        # 自动探测 ComfyUI 已安装超分模型（超分模式可直接零配置执行！）
+        if op_kind == "upscale":
+            info = _urlopen_json(urllib.request.Request(f"{base}/object_info/UpscaleModelLoader", method="GET"), timeout=8)
+            models = ((((info.get("UpscaleModelLoader") or {}).get("input") or {}).get("required") or {}).get("model_name") or [[]])[0]
+            if not models:
+                raise RuntimeError("本地 ComfyUI 未找到任何超分模型（models/upscale_models 为空），请放入 RealESRGAN 模型或改用「本地精锐超分」")
+            chosen = next((m for m in models if "anime" in m.lower() or "4x" in m.lower()), models[0])
+            wf = {
+                "1": {"class_type": "LoadImage", "inputs": {"image": up_name}},
+                "2": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": chosen}},
+                "3": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["2", 0], "image": ["1", 0]}},
+                "4": {"class_type": "SaveImage", "inputs": {"filename_prefix": f"lc_prep_{ts}", "images": ["3", 0]}},
+            }
+        else:
+            raise RuntimeError("本地 ComfyUI 扩图/重绘需要在「前置 → ComfyUI 设置」中粘贴您的 ComfyUI API 工作流 JSON（含 {{INPUT_IMAGE}} 与 {{PROMPT}} 占位符），或直接选用 Banana3 / GPT 生图 API！")
+
+    req = urllib.request.Request(
+        f"{base}/prompt",
+        data=json.dumps({"prompt": wf}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    queued = _urlopen_json(req, timeout=20)
+    prompt_id = queued.get("prompt_id")
+    if not prompt_id:
+        raise RuntimeError(f"ComfyUI 提交任务失败：{queued}")
+
+    # 轮询等待完成（最长 180 秒）
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        time.sleep(1.0)
+        hist = _urlopen_json(urllib.request.Request(f"{base}/history/{prompt_id}", method="GET"), timeout=10)
+        entry = hist.get(prompt_id)
+        if not entry:
+            continue
+        outputs = entry.get("outputs") or {}
+        for _, node_out in outputs.items():
+            imgs = node_out.get("images") or []
+            if imgs:
+                im_meta = imgs[0]
+                qs = urllib.parse.urlencode({
+                    "filename": im_meta.get("filename", ""),
+                    "subfolder": im_meta.get("subfolder", ""),
+                    "type": im_meta.get("type", "output"),
+                })
+                with urllib.request.urlopen(f"{base}/view?{qs}", timeout=30) as ir:
+                    return Image.open(io.BytesIO(ir.read())).convert("RGB")
+        status = entry.get("status") or {}
+        if status.get("status_str") == "error":
+            raise RuntimeError(f"ComfyUI 执行出错：{status}")
+    raise RuntimeError("本地 ComfyUI 处理超时（180s）")
+
+
+@v1_bp.route("/projects/<project_id>/prep/board", methods=["GET"])
+def v1_prep_board_get(project_id: str):
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    proj_dir = orig_path.parent if orig_path.is_file() else cfg_path.parent
+    board = _prep_load_board(proj_dir, orig_path)
+    backups = _prep_read_backups(proj_dir)
+    api_cfg = (load_user_settings().get("api") or {})
+    return jsonify({
+        "ok": True,
+        "board": board,
+        "backups_count": len(backups),
+        "has_api": bool((api_cfg.get("apiKey") or "").strip()),
+        "has_realesrgan": bool(_find_local_realesrgan_exe()),
+    })
+
+
+@v1_bp.route("/projects/<project_id>/prep/board/layout", methods=["POST"])
+def v1_prep_board_layout(project_id: str):
+    """保存节点在无限画布上的拖拽坐标 (x, y) 或删除指定分支节点。"""
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    proj_dir = orig_path.parent if orig_path.is_file() else cfg_path.parent
+    board = _prep_load_board(proj_dir, orig_path)
+    payload = request.get_json(force=True) or {}
+
+    del_id = payload.get("delete_id")
+    if del_id and del_id != "root":
+        bdir = _prep_board_dir(proj_dir)
+        kept = []
+        for n in board.get("nodes") or []:
+            if n.get("id") == del_id:
+                if n.get("file"):
+                    try:
+                        (bdir / str(n["file"])).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                continue
+            kept.append(n)
+        board["nodes"] = kept
+        _prep_save_board(proj_dir, board)
+        return jsonify({"ok": True, "board": board})
+
+    pos_map = payload.get("positions") or {}
+    for n in board.get("nodes") or []:
+        nid = n.get("id")
+        if nid in pos_map:
+            n["x"] = round(float(pos_map[nid].get("x", n.get("x", 0))), 1)
+            n["y"] = round(float(pos_map[nid].get("y", n.get("y", 0))), 1)
+    _prep_save_board(proj_dir, board)
+    return jsonify({"ok": True})
+
+
+@v1_bp.route("/projects/<project_id>/prep/node/<node_id>/image", methods=["GET"])
+def v1_prep_node_image(project_id: str, node_id: str):
+    from flask import send_file
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    proj_dir = orig_path.parent if orig_path.is_file() else cfg_path.parent
+    board = _prep_load_board(proj_dir, orig_path)
+    try:
+        _, target_p = _prep_resolve_node_path(proj_dir, orig_path, board, node_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "节点图片不存在"}), 404
+    if not target_p.is_file():
+        return jsonify({"ok": False, "error": "节点图片文件丢失"}), 404
+    q = (request.args.get("q") or "").strip().lower()
+    if q and q != "full":
+        max_w = {"thumb": 480, "preview": 1280, "1080": 1440, "2048": 2048}.get(q, 1280)
+        cached = srv.get_cached_image_path(target_p, max_w)
+        resp = send_file(cached, mimetype="image/webp")
+    else:
+        resp = send_file(target_p, mimetype="image/png")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@v1_bp.route("/projects/<project_id>/prep/node/upload", methods=["POST"])
+def v1_prep_node_upload(project_id: str):
+    """在无限节点画布中上传外部处理好的成图作为新分支节点（支持拖拽或点击上传）。"""
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    proj_dir = orig_path.parent if orig_path.is_file() else cfg_path.parent
+    board = _prep_load_board(proj_dir, orig_path)
+
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"ok": False, "error": "未收到上传图片"}), 400
+    parent_id = (request.form.get("parent_id") or "root").strip() or "root"
+    title = (request.form.get("title") or f.filename or "外部导入图").strip()[:40]
+
+    try:
+        im = Image.open(f.stream).convert("RGB")
+        ts = int(time.time() * 1000)
+        nid = f"node_{ts}"
+        fname = f"{nid}.png"
+        bdir = _prep_board_dir(proj_dir)
+        im.save(bdir / fname, format="PNG")
+
+        parent = next((n for n in board["nodes"] if n.get("id") == parent_id), board["nodes"][0])
+        siblings = [n for n in board["nodes"] if n.get("parent_id") == parent.get("id")]
+        req_x = request.form.get("x")
+        req_y = request.form.get("y")
+        nx = round(float(req_x), 1) if req_x not in (None, "") else round(float(parent.get("x", 90)) + 410, 1)
+        ny = round(float(req_y), 1) if req_y not in (None, "") else round(float(parent.get("y", 140)) + (len(siblings) - 0.3) * 280, 1)
+        node = {
+            "id": nid,
+            "parent_id": None if request.form.get("standalone") == "1" else parent.get("id"),
+            "kind": "upload",
+            "title": title,
+            "file": fname,
+            "width": im.width,
+            "height": im.height,
+            "x": nx,
+            "y": ny,
+            "engine": "external",
+            "prompt": "",
+            "ts": ts,
+        }
+        board["nodes"].append(node)
+        _prep_save_board(proj_dir, board)
+        return jsonify({"ok": True, "node": node, "board": board})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@v1_bp.route("/projects/<project_id>/prep/node/run", methods=["POST"])
+def v1_prep_node_run(project_id: str):
+    """
+    统一节点生成引擎：从任意父节点分支生成新结果节点（绝不破坏父节点与 L00 原画！）。
+    支持操作：
+      - op = 'outpaint'（可视化拖拽框精确扩图，支持 pad_left/right/top/bottom 像素级相对位置）
+      - op = 'edit'（画笔涂抹棋盘格蒙版局部重绘，蒙版外 100% 锁死原像素）
+      - op = 'upscale'（2× / 4× 超分）
+    支持引擎：
+      - engine = 'banana3' | 'gpt' | 'comfyui' | 'local'
+    """
+    import base64
+    import io
+
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    proj_dir = orig_path.parent if orig_path.is_file() else cfg_path.parent
+    board = _prep_load_board(proj_dir, orig_path)
+
+    payload = request.get_json(force=True) or {}
+    parent_id = str(payload.get("parent_id") or "root")
+    op = str(payload.get("op") or "outpaint").strip().lower()
+    engine_choice = str(payload.get("engine") or "banana3").strip().lower()
+    user_prompt = str(payload.get("prompt") or "").strip()
+    comfy_url = str(payload.get("comfy_url") or "http://127.0.0.1:8188").strip()
+    comfy_workflow = payload.get("comfy_workflow")
+
+    try:
+        parent_node, src_path = _prep_resolve_node_path(proj_dir, orig_path, board, parent_id)
+        if not src_path.is_file():
+            return jsonify({"ok": False, "error": "父节点原图文件不存在"}), 404
+        with Image.open(src_path) as im:
+            src_rgb = im.convert("RGB")
+        ow, oh = src_rgb.size
+
+        title = "生成节点"
+        out_im = None
+        used_engine = engine_choice
+
+        if op == "upscale":
+            scale = max(1.25, min(4.0, float(payload.get("scale", 2.0))))
+            max_side = max(1024, min(8192, int(payload.get("max_side", 5440))))
+            sharpness = float(payload.get("sharpness", 0.75))
+            tw = int(round(ow * scale))
+            th = int(round(oh * scale))
+            if max(tw, th) > max_side:
+                sc = max_side / max(tw, th)
+                tw = max(64, int(round(tw * sc)))
+                th = max(64, int(round(th * sc)))
+            title = f"超分 {tw}×{th}"
+            if engine_choice == "comfyui":
+                gen = _call_comfyui_bridge(src_rgb, None, "upscale", user_prompt, comfy_url, comfy_workflow)
+                out_im = gen.resize((tw, th), Image.LANCZOS) if gen.size != (tw, th) else gen
+                used_engine = "comfyui-upscale"
+            elif engine_choice in ("current", "banana3", "gpt"):
+                api_cfg = _resolve_prep_api_cfg(engine_choice)
+                ai_prompt = (
+                    "Ultra-crisp anime illustration high-resolution restoration and detail enhancement. "
+                    "Keep exact composition, character face, eyes, hands, pose, colors, and brushwork 100% faithful. "
+                    + (f"Extra focus: {user_prompt}" if user_prompt else "")
+                )
+                gen = _call_ai_image_transform(src_rgb, ai_prompt, api_cfg)
+                out_im, _ = _anime_local_upscale(gen, tw, th, sharpness=sharpness * 0.6)
+                used_engine = f"{engine_choice}-upscale"
+            else:
+                out_im, used_engine = _anime_local_upscale(src_rgb, tw, th, sharpness=sharpness)
+
+        elif op == "outpaint":
+            ratio = str(payload.get("ratio") or "custom")
+            # 支持画布直接拖出来的四边相对扩边比例 (pad_left_ratio 等) 或像素值
+            if "pad_left_ratio" in payload:
+                pl = int(round(max(0.0, min(2.0, float(payload.get("pad_left_ratio", 0)))) * ow))
+                pr = int(round(max(0.0, min(2.0, float(payload.get("pad_right_ratio", 0)))) * ow))
+                pt = int(round(max(0.0, min(2.0, float(payload.get("pad_top_ratio", 0)))) * oh))
+                pb = int(round(max(0.0, min(2.0, float(payload.get("pad_bottom_ratio", 0)))) * oh))
+                ratio = "custom"
+            else:
+                pl = int(payload.get("pad_left", 0) or 0)
+                pr = int(payload.get("pad_right", 0) or 0)
+                pt = int(payload.get("pad_top", 0) or 0)
+                pb = int(payload.get("pad_bottom", 0) or 0)
+
+            nw, nh, px, py, s_ow, s_oh = _compute_outpaint_geometry(ow, oh, ratio, pt, pb, pl, pr)
+            label_ratio = payload.get("ratio_label") or ratio
+            title = f"扩图 {label_ratio} ({nw}×{nh})"
+
+            if engine_choice == "local":
+                out_im = _local_outpaint_fill(src_rgb, nw, nh, px, py, s_ow, s_oh)
+                used_engine = "local-outpaint"
+            else:
+                tpl = Image.new("RGB", (nw, nh), (255, 255, 255))
+                src_scaled = src_rgb if src_rgb.size == (s_ow, s_oh) else src_rgb.resize((s_ow, s_oh), Image.LANCZOS)
+                tpl.paste(src_scaled, (px, py))
+                mask_im = Image.new("L", (nw, nh), 255)
+                mask_im.paste(Image.new("L", (s_ow, s_oh), 0), (px, py))
+                ai_prompt = (
+                    "Seamless anime illustration outpainting task. Fill ONLY the solid pure-white outer margins "
+                    "around the illustration by naturally extending the scene, lighting, environment, flowing hair/cape, and brushwork. "
+                    "Keep the entire inner original illustration 100% unchanged in position, face, hands, and colors. "
+                    "Output a complete edge-to-edge image with ZERO white bars remaining."
+                    + (f"\nUser guidance: {user_prompt}" if user_prompt else "")
+                )
+                if engine_choice == "comfyui":
+                    gen = _call_comfyui_bridge(tpl, mask_im, "outpaint", ai_prompt, comfy_url, comfy_workflow)
+                else:
+                    api_cfg = _resolve_prep_api_cfg(engine_choice)
+                    gen = _call_ai_image_transform(tpl, ai_prompt, api_cfg)
+
+                gen_full = gen.resize((nw, nh), Image.LANCZOS)
+                # 100% 中心原像素锁死回贴 + 外缘 18px 平滑羽化
+                gen_bgr = cv2.cvtColor(np.array(gen_full, dtype=np.uint8), cv2.COLOR_RGB2BGR).astype(np.float32)
+                src_bgr = cv2.cvtColor(np.array(src_scaled, dtype=np.uint8), cv2.COLOR_RGB2BGR).astype(np.float32)
+                m_arr = np.zeros((nh, nw), dtype=np.float32)
+                m_arr[py:py + s_oh, px:px + s_ow] = 1.0
+                alpha = cv2.GaussianBlur(m_arr, (21, 21), 0)
+                pad_in = 12
+                if s_oh > pad_in * 2 and s_ow > pad_in * 2:
+                    alpha[py + pad_in:py + s_oh - pad_in, px + pad_in:px + s_ow - pad_in] = 1.0
+                full_src = gen_bgr.copy()
+                full_src[py:py + s_oh, px:px + s_ow] = src_bgr
+                a3 = alpha[:, :, None]
+                merged = np.clip(full_src * a3 + gen_bgr * (1.0 - a3), 0, 255).astype(np.uint8)
+                out_im = Image.fromarray(cv2.cvtColor(merged, cv2.COLOR_BGR2RGB), mode="RGB")
+
+        elif op == "edit":
+            mask_b64 = str(payload.get("mask_b64") or "").strip()
+            if not user_prompt:
+                return jsonify({"ok": False, "error": "请描述你想修改或重绘的内容"}), 400
+            title = f"重绘 · {user_prompt[:14]}"
+            mask_arr = None
+            mask_pil = None
+            input_for_ai = src_rgb
+            if mask_b64:
+                raw_b64 = mask_b64.split(",", 1)[-1]
+                mask_pil = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("L")
+                if mask_pil.size != (ow, oh):
+                    mask_pil = mask_pil.resize((ow, oh), Image.BILINEAR)
+                mask_arr = np.array(mask_pil, dtype=np.uint8)
+                contours, _ = cv2.findContours((mask_arr > 127).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                vis_bgr = cv2.cvtColor(np.array(src_rgb, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+                cv2.drawContours(vis_bgr, contours, -1, (40, 40, 255), max(2, int(round(max(ow, oh) * 0.003))))
+                input_for_ai = Image.fromarray(cv2.cvtColor(vis_bgr, cv2.COLOR_BGR2RGB), mode="RGB")
+
+            ai_prompt = (
+                "Precision anime illustration surgical inpainting / edit task.\n"
+                f"- INSTRUCTION: {user_prompt}\n"
+                + ("- Edit ONLY inside the red-outlined masked area (remove the red outline cleanly); keep everything outside 100% identical.\n" if mask_arr is not None else "")
+                + "- Preserve exact anime art style, lineart weight, lighting, color palette, and framing."
+            )
+            if engine_choice == "comfyui":
+                gen = _call_comfyui_bridge(src_rgb, mask_pil, "edit", ai_prompt, comfy_url, comfy_workflow)
+            elif engine_choice == "local":
+                if mask_arr is not None and int((mask_arr > 127).sum()) > 16:
+                    bgr = cv2.cvtColor(np.array(src_rgb, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+                    inpainted = cv2.inpaint(bgr, (mask_arr > 127).astype(np.uint8) * 255, 7, cv2.INPAINT_TELEA)
+                    gen = Image.fromarray(cv2.cvtColor(inpainted, cv2.COLOR_BGR2RGB), mode="RGB")
+                    used_engine = "local-inpaint-remove"
+                else:
+                    raise RuntimeError("本地离线改图请先用画笔涂抹需要消除/修补的区域，或选择 Banana3 / GPT / ComfyUI 引擎进行 AI 语义重绘")
+            else:
+                api_cfg = _resolve_prep_api_cfg(engine_choice)
+                gen = _call_ai_image_transform(input_for_ai, ai_prompt, api_cfg)
+
+            gen_full = gen.resize((ow, oh), Image.LANCZOS)
+            if mask_arr is not None and int((mask_arr > 127).sum()) > 16:
+                a = cv2.GaussianBlur(mask_arr.astype(np.float32) / 255.0, (15, 15), 0)[:, :, None]
+                o_np = np.array(src_rgb, dtype=np.float32)
+                g_np = np.array(gen_full, dtype=np.float32)
+                out_im = Image.fromarray(np.clip(g_np * a + o_np * (1.0 - a), 0, 255).astype(np.uint8), mode="RGB")
+            else:
+                out_im = gen_full
+        elif op == "text2img":
+            if not user_prompt:
+                return jsonify({"ok": False, "error": "请输入生图提示词"}), 400
+            title = f"AI生图 · {user_prompt[:14]}"
+            # 以纯白 16:9 画布作为引导底图复用已配置的 Banana3 / GPT 图像 API
+            ratio_k = str(payload.get("ratio") or "16:9")
+            r_map = {"16:9": (1344, 768), "9:16": (768, 1344), "1:1": (1024, 1024), "4:3": (1152, 896), "3:4": (896, 1152)}
+            tw, th = r_map.get(ratio_k, (1344, 768))
+            blank = Image.new("RGB", (tw, th), (255, 255, 255))
+            api_cfg = _resolve_prep_api_cfg(engine_choice)
+            gen = _call_ai_image_transform(blank, f"Generate a high-quality anime illustration from scratch (ignore the blank white canvas): {user_prompt}", api_cfg)
+            out_im = gen.convert("RGB")
+        else:
+            return jsonify({"ok": False, "error": f"不支持的前置操作：{op}"}), 400
+
+        ts = int(time.time() * 1000)
+        nid = f"node_{ts}"
+        fname = f"{nid}.png"
+        bdir = _prep_board_dir(proj_dir)
+        out_im.convert("RGB").save(bdir / fname, format="PNG")
+
+        siblings = [n for n in board["nodes"] if n.get("parent_id") == parent_node.get("id")]
+        req_x = payload.get("x")
+        req_y = payload.get("y")
+        nx = round(float(req_x), 1) if req_x is not None else round(float(parent_node.get("x", 90)) + 410, 1)
+        ny = round(float(req_y), 1) if req_y is not None else round(float(parent_node.get("y", 140)) + (len(siblings) - 0.35) * 285, 1)
+        new_node = {
+            "id": nid,
+            "parent_id": None if op == "text2img" else parent_node.get("id"),
+            "kind": op,
+            "title": title,
+            "file": fname,
+            "width": out_im.width,
+            "height": out_im.height,
+            "x": nx,
+            "y": ny,
+            "engine": used_engine,
+            "prompt": user_prompt,
+            "ts": ts,
+        }
+        board["nodes"].append(new_node)
+        _prep_save_board(proj_dir, board)
+        return jsonify({"ok": True, "node": new_node, "board": board})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@v1_bp.route("/projects/<project_id>/prep/node/<node_id>/promote", methods=["POST"])
+def v1_prep_node_promote(project_id: str, node_id: str):
+    """将选中的任意分支节点设为 L00 原画终稿（自动备份旧 L00，一键即可进入拆层！）。"""
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    orig_path = Path(data.get("original_image") or "")
+    proj_dir = orig_path.parent if orig_path.is_file() else cfg_path.parent
+    board = _prep_load_board(proj_dir, orig_path)
+
+    if node_id == "root":
+        return jsonify({"ok": True, "width": int(data.get("canvas_width") or 1920), "height": int(data.get("canvas_height") or 1080), "already_root": True})
+    try:
+        node, src_p = _prep_resolve_node_path(proj_dir, orig_path, board, node_id)
+        if not src_p.is_file():
+            return jsonify({"ok": False, "error": "节点文件不存在"}), 404
+        with Image.open(src_p) as im:
+            new_im = im.convert("RGB")
+        _prep_save_backup(proj_dir, orig_path, f"设为终稿前 ({node.get('title', node_id)})")
+        nw, nh = _prep_commit_original(srv, project_id, data, cfg_path, orig_path, new_im)
+        # 同步 root 尺寸记录
+        for n in board["nodes"]:
+            if n.get("id") == "root":
+                n["width"] = nw
+                n["height"] = nh
+        _prep_save_board(proj_dir, board)
+        backups = _prep_read_backups(proj_dir)
+        return jsonify({"ok": True, "width": nw, "height": nh, "backups_count": len(backups), "board": board})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# ==============================================================================
+# 本地零成本引擎接入（See-Through Fast 自动拆层 + 本地 ComfyUI 桥接）
+# ==============================================================================
+def _detect_seethrough_local() -> dict[str, Any]:
+    import urllib.request
+    us = load_user_settings()
+    custom_dir = ((us.get("localEngines") or {}).get("seethroughDir") or "").strip()
+    candidates = []
+    if custom_dir:
+        candidates.append(Path(custom_dir))
+    candidates.extend([
+        Path(__file__).resolve().parent.parent / "see-through-fast",
+        Path(r"E:\AI工作\ai拆图\see-through-fast"),
+    ])
+
+    found_dir = None
+    py_exe = None
+    has_models = False
+    for cand in candidates:
+        try:
+            if (cand / "run_infer.py").is_file():
+                found_dir = cand
+                for py_cand in [cand / ".venv" / "Scripts" / "python.exe", cand / "venv" / "Scripts" / "python.exe"]:
+                    if py_cand.is_file():
+                        py_exe = py_cand
+                        break
+                has_models = (cand / "models" / "SeeThrough").is_dir() or (cand / "models").is_dir()
+                break
+        except OSError:
+            continue
+
+    webui_live = False
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8765/api/state", timeout=0.6) as r:
+            webui_live = (r.status == 200)
+    except Exception:
+        webui_live = False
+
+    return {
+        "installed": bool(found_dir),
+        "ready": bool(found_dir and py_exe and has_models),
+        "dir": str(found_dir) if found_dir else "",
+        "python": str(py_exe) if py_exe else "",
+        "has_models": has_models,
+        "webui_live": webui_live,
+    }
+
+
+def _detect_comfyui_local(comfy_url: str | None = None) -> dict[str, Any]:
+    import urllib.request
+    us = load_user_settings()
+    saved_url = ((us.get("localEngines") or {}).get("comfyUrl") or "").strip()
+    base = (comfy_url or saved_url or "http://127.0.0.1:8188").strip().rstrip("/")
+
+    installed_dir = ""
+    for cand in [
+        Path(r"E:\Comfyui Anima\ComfyUI"),
+        Path(r"E:\ComfyUI"),
+        Path(r"D:\ComfyUI"),
+        Path(__file__).resolve().parent.parent / "ComfyUI",
+    ]:
+        try:
+            if (cand / "main.py").is_file():
+                installed_dir = str(cand)
+                break
+        except OSError:
+            continue
+
+    running = False
+    gpu_name = ""
+    vram_total_gb = 0.0
+    vram_free_gb = 0.0
+    pytorch_ver = ""
+    error_msg = ""
+    try:
+        req = urllib.request.Request(f"{base}/system_stats", method="GET")
+        stats = _urlopen_json(req, timeout=1.2)
+        running = True
+        sys_info = stats.get("system") or {}
+        pytorch_ver = str(sys_info.get("pytorch_version") or "")
+        devs = stats.get("devices") or []
+        if devs:
+            d0 = devs[0]
+            gpu_name = str(d0.get("name") or "")
+            vram_total_gb = round(float(d0.get("vram_total") or 0) / (1024 ** 3), 1)
+            vram_free_gb = round(float(d0.get("vram_free") or 0) / (1024 ** 3), 1)
+    except Exception as exc:
+        error_msg = str(exc)
+
+    return {
+        "url": base,
+        "running": running,
+        "installed": bool(installed_dir),
+        "installed_dir": installed_dir,
+        "gpu": gpu_name,
+        "vram_total_gb": vram_total_gb,
+        "vram_free_gb": vram_free_gb,
+        "pytorch": pytorch_ver,
+        "error": "" if running else error_msg,
+    }
+
+
+@v1_bp.route("/local-engines", methods=["GET"])
+def v1_local_engines():
+    comfy_url = (request.args.get("comfy_url") or "").strip() or None
+    return jsonify({
+        "ok": True,
+        "seethrough": _detect_seethrough_local(),
+        "comfyui": _detect_comfyui_local(comfy_url),
+    })
+
+
+@v1_bp.route("/local-engines/comfyui/ping", methods=["POST"])
+def v1_local_comfyui_ping():
+    payload = request.get_json(silent=True) or {}
+    url = (payload.get("url") or "").strip() or None
+    info = _detect_comfyui_local(url)
+    return jsonify({"ok": True, "comfyui": info})
+
+
+def _import_psd_layers_into_existing_project(srv, project_id: str, psd_path: Path, group_name: str = "See-Through 本地拆分层") -> int:
+    """将 See-Through 生成的 PSD 全部透明图层导入当前工程（严禁覆盖 L00 原画，尺寸自动对齐原画）。"""
+    from psd_tools import PSDImage
+    from psd_tools.constants import BlendMode
+
+    data, cfg_path = srv.load_project(project_id)
+    orig_path = Path(data.get("original_image") or "")
+    proj_dir = orig_path.parent if orig_path.is_file() else cfg_path.parent
+    layers_dir = Path(data.get("layers_dir") or (proj_dir / "layers"))
+    layers_dir.mkdir(parents=True, exist_ok=True)
+    cw = int(data.get("canvas_width") or 1920)
+    ch = int(data.get("canvas_height") or 1080)
+
+    psd = PSDImage.open(psd_path)
+    psd_w = max(1, int(psd.width or cw))
+    psd_h = max(1, int(psd.height or ch))
+    psd_to_bm = {
+        BlendMode.NORMAL: "normal",
+        BlendMode.SCREEN: "screen",
+        BlendMode.LINEAR_DODGE: "lighter",
+        BlendMode.MULTIPLY: "multiply",
+        BlendMode.OVERLAY: "overlay",
+    }
+
+    ts_tag = time.strftime("%H%M%S")
+    now_t = time.strftime("%H:%M:%S")
+    seq = {"n": 0}
+
+    def _walk(container) -> list[dict]:
+        out = []
+        for item in reversed(list(container)):
+            lname = (getattr(item, "name", "") or "拆分层").strip()
+            op_pct = int(round(max(0, min(255, int(getattr(item, "opacity", 255)))) * 100 / 255))
+            bm = psd_to_bm.get(getattr(item, "blend_mode", BlendMode.NORMAL), "normal")
+            vis = bool(getattr(item, "visible", True))
+            if item.is_group():
+                children = _walk(item)
+                if children:
+                    seq["n"] += 1
+                    out.append({
+                        "id": f"F_ST_{ts_tag}_{seq['n']:02d}",
+                        "kind": "folder",
+                        "name": lname,
+                        "collapsed": False,
+                        "opacity": op_pct,
+                        "blend_mode": bm,
+                        "children": children,
+                    })
+            else:
+                seq["n"] += 1
+                lid = f"L_ST_{ts_tag}_{seq['n']:02d}"
+                safe_n = re.sub(r'[\\/:*?"<>|\s]+', "_", lname)[:32] or lid
+                fname = f"{lid}_{safe_n}.png"
+                full_psd = Image.new("RGBA", (psd_w, psd_h), (0, 0, 0, 0))
+                try:
+                    sub = item.composite()
+                    if sub is None and hasattr(item, "topil"):
+                        sub = item.topil()
+                    if sub is not None:
+                        sub_rgba = sub.convert("RGBA")
+                        left = int(getattr(item, "left", 0))
+                        top = int(getattr(item, "top", 0))
+                        sw, sh = sub_rgba.size
+                        sx0 = max(0, -left)
+                        sy0 = max(0, -top)
+                        dx0 = max(0, left)
+                        dy0 = max(0, top)
+                        vw = min(sw - sx0, psd_w - dx0)
+                        vh = min(sh - sy0, psd_h - dy0)
+                        if vw > 0 and vh > 0:
+                            full_psd.alpha_composite(sub_rgba.crop((sx0, sy0, sx0 + vw, sy0 + vh)), (dx0, dy0))
+                except Exception:
+                    pass
+                if (psd_w, psd_h) != (cw, ch):
+                    full_im = full_psd.resize((cw, ch), Image.Resampling.LANCZOS)
+                else:
+                    full_im = full_psd
+                full_im.save(layers_dir / fname)
+                out.append({
+                    "id": lid,
+                    "kind": "layer",
+                    "name": lname,
+                    "filename": fname,
+                    "type": "See-Through本地层",
+                    "blend_mode": bm,
+                    "opacity": op_pct,
+                    "default_hidden": not vis,
+                    "status": "pending_review",
+                    "motion": "本地 See-Through Fast 自动真剥洋葱拆出，可直接在工作台修检或做弹簧动态",
+                    "whitelist": f"See-Through 层「{lname}」",
+                    "blacklist": "避免残边溢色",
+                    "progress": {"state": "done", "percent": 100, "stage": "See-Through 本地拆出", "updated_at": now_t},
+                    "review": {"note": "", "shift": None, "updated_at": ""},
+                })
+        return out
+
+    imported_nodes = _walk(psd)
+    if not imported_nodes:
+        raise RuntimeError("See-Through 输出的 PSD 中未解析出任何图层")
+
+    st_folder = {
+        "id": f"F_ST_ROOT_{ts_tag}",
+        "kind": "folder",
+        "name": f"{group_name} ({len(imported_nodes)}项)",
+        "collapsed": False,
+        "opacity": 100,
+        "blend_mode": "normal",
+        "color_tag": "blue",
+        "children": imported_nodes,
+    }
+    tree = list(data.get("tree") or [])
+    # 插在 L00 之后，绝不破坏已有图层与 L00 原画！
+    l00_idx = next((i for i, n in enumerate(tree) if n.get("is_original")), -1)
+    if l00_idx >= 0:
+        tree.insert(l00_idx + 1, st_folder)
+    else:
+        tree.insert(0, st_folder)
+
+    data["tree"] = srv.strip_runtime_fields(tree)
+    cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    publish_event("tree_changed", {"project_id": project_id, "reason": "seethrough_imported", "count": seq["n"]})
+    return seq["n"]
+
+
+def _run_seethrough_worker(project_id: str, st_info: dict[str, Any], orig_path: Path, out_dir: Path, mode: str):
+    import subprocess
+    srv = _srv()
+
+    def _log(msg: str, pct: int | None = None, stage: str | None = None):
+        with _SPLIT_JOBS_LOCK:
+            job = _SPLIT_JOBS.get(project_id)
+            if not job:
+                return
+            job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            if len(job["logs"]) > 120:
+                job["logs"] = job["logs"][-120:]
+            if pct is not None:
+                job["current_layer_percent"] = max(0, min(100, int(pct)))
+            if stage is not None:
+                job["current_layer_stage"] = stage
+
+    nf4 = mode != "bf16_1280"
+    resolution = 1536 if mode == "nf4_1536" else 1280
+    cmd = [
+        st_info["python"],
+        str(Path(st_info["dir"]) / "run_infer.py"),
+        "--srcp", str(orig_path),
+        "--output", str(out_dir),
+        "--save_to_psd",
+        "--json",
+        "--resolution", str(resolution),
+        "--export_size", "2048",
+    ]
+    if nf4:
+        cmd.extend(["--nf4", "--low_vram"])
+
+    proc = None
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _log(f"启动本地 See-Through Fast（{mode}，resolution={resolution}）...", 8, "加载本地模型中...")
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=st_info["dir"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=creationflags,
+        )
+        pct = 12
+        for raw_line in iter(proc.stdout.readline, ""):
+            with _SPLIT_JOBS_LOCK:
+                if _SPLIT_JOBS.get(project_id, {}).get("cancel_requested"):
+                    proc.terminate()
+                    _log("用户已中止 See-Through 本地拆层", pct, "已停止")
+                    _SPLIT_JOBS[project_id]["running"] = False
+                    _SPLIT_JOBS[project_id]["finished"] = True
+                    return
+            line = (raw_line or "").strip()
+            if not line:
+                continue
+            low = line.lower()
+            if "loading" in low or "checkpoint" in low:
+                pct = max(pct, 24)
+                _log(line[:180], pct, "正在加载 See-Through 权重...")
+            elif "depth" in low or "segment" in low or "infer" in low:
+                pct = max(pct, 52)
+                _log(line[:180], pct, "正在进行透明层推理与底层补全...")
+            elif "psd" in low or "saving" in low or "export" in low:
+                pct = max(pct, 82)
+                _log(line[:180], pct, "正在封装分层 PSD...")
+            elif "%" in line or "step" in low or "error" in low or "traceback" in low:
+                pct = min(88, pct + 3)
+                _log(line[:180], pct)
+
+        rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"See-Through 推理退出码 {rc}（请打开日志查看显存或环境报错）")
+
+        psd_path = None
+        res_json = out_dir / "results.json"
+        if res_json.is_file():
+            try:
+                rj = json.loads(res_json.read_text(encoding="utf-8"))
+                imgs = rj.get("images") or []
+                if imgs and imgs[0].get("psd"):
+                    cand = Path(imgs[0]["psd"])
+                    if cand.is_file():
+                        psd_path = cand
+            except Exception:
+                pass
+        if psd_path is None:
+            psds = sorted(out_dir.rglob("*.psd"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if psds:
+                psd_path = psds[0]
+        if not psd_path or not psd_path.is_file():
+            raise RuntimeError("See-Through 执行完成但未找到生成的 .psd 文件")
+
+        _log(f"正在解析并无损导入 PSD：{psd_path.name}...", 92, "导入透明图层到工作台...")
+        imported_cnt = _import_psd_layers_into_existing_project(srv, project_id, psd_path)
+        _log(f"See-Through 本地拆层完成！已自动导入 {imported_cnt} 个图层/组。", 100, f"已完成（导入 {imported_cnt} 层）")
+        with _SPLIT_JOBS_LOCK:
+            job = _SPLIT_JOBS.get(project_id)
+            if job:
+                job["done_count"] = 1
+                job["running"] = False
+                job["finished"] = True
+    except Exception as exc:
+        _log(f"本地 See-Through 拆层失败：{exc}", 0, "执行失败")
+        with _SPLIT_JOBS_LOCK:
+            job = _SPLIT_JOBS.get(project_id)
+            if job:
+                job["error"] = str(exc)
+                job["running"] = False
+                job["finished"] = True
+    finally:
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+
+@v1_bp.route("/projects/<project_id>/run-seethrough", methods=["POST"])
+def v1_run_seethrough(project_id: str):
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+
+    st_info = _detect_seethrough_local()
+    if not st_info.get("ready"):
+        return jsonify({
+            "ok": False,
+            "error": "未检测到就绪的本地 See-Through Fast（需要目录含 run_infer.py、.venv\\Scripts\\python.exe 与 models\\SeeThrough）",
+            "seethrough": st_info,
+        }), 400
+
+    orig_path = Path(data.get("original_image") or "")
+    if not orig_path.is_file():
+        return jsonify({"ok": False, "error": "工程 L00 原图文件不存在"}), 400
+
+    payload = request.get_json(silent=True) or {}
+    mode = (payload.get("mode") or "nf4_1280").strip()
+    out_dir = orig_path.parent / "_seethrough_out" / f"run_{int(time.time())}"
+
+    with _SPLIT_JOBS_LOCK:
+        cur = _SPLIT_JOBS.get(project_id)
+        if cur and cur.get("running"):
+            return jsonify({"ok": False, "error": "当前工程已有拆层任务运行中，请先等待完成或点击停止。"}), 409
+        _SPLIT_JOBS[project_id] = {
+            "project_id": project_id,
+            "running": True,
+            "finished": False,
+            "cancel_requested": False,
+            "done_count": 0,
+            "total_count": 1,
+            "current_layer_id": "SEETHROUGH",
+            "current_layer_name": "See-Through 本地全自动拆层",
+            "current_layer_percent": 5,
+            "current_layer_stage": "正在启动本地 See-Through 推理进程...",
+            "logs": [f"[{time.strftime('%H:%M:%S')}] 已提交本地 See-Through Fast 全自动拆层（免 API，模式={mode}）"],
+            "error": None,
+        }
+
+    th = threading.Thread(target=_run_seethrough_worker, args=(project_id, st_info, orig_path, out_dir, mode), daemon=True)
+    th.start()
+    return jsonify({"ok": True, "mode": mode, "engine": "seethrough_local"})
+
+
+@v1_bp.route("/projects/<project_id>/run-comfyui-split", methods=["POST"])
+def v1_run_comfyui_split(project_id: str):
+    """通过本地 ComfyUI 运行自定义拆层/抠图工作流，并将全部输出图作为透明层直接导入当前工程。"""
+    import io
+    import urllib.parse
+    import urllib.request
+
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+
+    orig_path = Path(data.get("original_image") or "")
+    if not orig_path.is_file():
+        return jsonify({"ok": False, "error": "工程 L00 原图不存在"}), 400
+
+    payload = request.get_json(force=True) or {}
+    base = (payload.get("url") or "http://127.0.0.1:8188").strip().rstrip("/")
+    wf_raw = payload.get("workflow")
+    if isinstance(wf_raw, str):
+        wf_raw = wf_raw.strip()
+        if not wf_raw:
+            return jsonify({"ok": False, "error": "请先粘贴 ComfyUI API Workflow JSON（在 ComfyUI 中点 Export (API) 导出）"}), 400
+        try:
+            wf_obj = json.loads(wf_raw)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"Workflow JSON 格式无效：{exc}"}), 400
+    elif isinstance(wf_raw, dict):
+        wf_obj = wf_raw
+    else:
+        return jsonify({"ok": False, "error": "缺少 ComfyUI Workflow JSON"}), 400
+
+    try:
+        # 1. 检测服务存活并上传原画
+        with urllib.request.urlopen(f"{base}/system_stats", timeout=4) as r:
+            if r.status != 200:
+                raise RuntimeError(f"HTTP {r.status}")
+        with Image.open(orig_path) as im:
+            pil_in = im.convert("RGBA")
+        ts = int(time.time() * 1000)
+        buf = io.BytesIO()
+        pil_in.save(buf, format="PNG")
+        raw_bytes = buf.getvalue()
+        fname_up = f"lc_split_in_{ts}.png"
+        boundary = f"----LCComfySplit{ts}"
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="image"; filename="{fname_up}"\r\n'
+            f"Content-Type: image/png\r\n\r\n"
+        ).encode("utf-8") + raw_bytes + (
+            f"\r\n--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue\r\n'
+            f"--{boundary}--\r\n"
+        ).encode("utf-8")
+        up_req = urllib.request.Request(
+            f"{base}/upload/image",
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+        up_res = _urlopen_json(up_req, timeout=30)
+        uploaded_name = str(up_res.get("name") or fname_up)
+
+        wf_str = json.dumps(wf_obj, ensure_ascii=False)
+        wf_str = wf_str.replace("{{IMAGE_PATH}}", uploaded_name).replace("{{INPUT_IMAGE}}", uploaded_name)
+        wf_final = json.loads(wf_str)
+
+        q_req = urllib.request.Request(
+            f"{base}/prompt",
+            data=json.dumps({"prompt": wf_final}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        queued = _urlopen_json(q_req, timeout=20)
+        prompt_id = queued.get("prompt_id")
+        if not prompt_id:
+            raise RuntimeError(f"ComfyUI 拒绝提交：{queued}")
+
+        out_images: list[tuple[str, Image.Image]] = []
+        deadline = time.time() + 240
+        while time.time() < deadline:
+            time.sleep(1.0)
+            hist = _urlopen_json(urllib.request.Request(f"{base}/history/{prompt_id}", method="GET"), timeout=10)
+            entry = hist.get(prompt_id)
+            if not entry:
+                continue
+            status = entry.get("status") or {}
+            if status.get("status_str") == "error":
+                raise RuntimeError(f"ComfyUI 工作流执行出错：{status}")
+            outputs = entry.get("outputs") or {}
+            for node_id, node_out in outputs.items():
+                for idx, im_meta in enumerate(node_out.get("images") or []):
+                    qs = urllib.parse.urlencode({
+                        "filename": im_meta.get("filename", ""),
+                        "subfolder": im_meta.get("subfolder", ""),
+                        "type": im_meta.get("type", "output"),
+                    })
+                    with urllib.request.urlopen(f"{base}/view?{qs}", timeout=30) as ir:
+                        im_rgba = Image.open(io.BytesIO(ir.read())).convert("RGBA")
+                        out_images.append((im_meta.get("filename") or f"Comfy_{node_id}_{idx+1}", im_rgba))
+            if out_images:
+                break
+
+        if not out_images:
+            raise RuntimeError("ComfyUI 工作流超时（240s）或未产出任何图像节点输出")
+
+        cw = int(data.get("canvas_width") or pil_in.width)
+        ch = int(data.get("canvas_height") or pil_in.height)
+        proj_dir = orig_path.parent
+        layers_dir = Path(data.get("layers_dir") or (proj_dir / "layers"))
+        layers_dir.mkdir(parents=True, exist_ok=True)
+
+        ts_tag = time.strftime("%H%M%S")
+        now_t = time.strftime("%H:%M:%S")
+        new_nodes = []
+        for idx, (raw_name, im_rgba) in enumerate(out_images, 1):
+            if im_rgba.size != (cw, ch):
+                im_rgba = im_rgba.resize((cw, ch), Image.Resampling.LANCZOS)
+            lid = f"L_CF_{ts_tag}_{idx:02d}"
+            stem = Path(raw_name).stem[:28] or f"Comfy层{idx}"
+            safe_stem = re.sub(r'[\\/:*?"<>|\s]+', "_", stem)
+            out_fname = f"{lid}_{safe_stem}.png"
+            im_rgba.save(layers_dir / out_fname)
+            new_nodes.append({
+                "id": lid,
+                "kind": "layer",
+                "name": f"Comfy_{stem}",
+                "filename": out_fname,
+                "type": "ComfyUI本地层",
+                "blend_mode": "normal",
+                "opacity": 100,
+                "default_hidden": False,
+                "status": "pending_review",
+                "motion": "本地 ComfyUI 工作流生成导入",
+                "whitelist": stem,
+                "blacklist": "",
+                "progress": {"state": "done", "percent": 100, "stage": "ComfyUI 已导入", "updated_at": now_t},
+                "review": {"note": "", "shift": None, "updated_at": ""},
+            })
+
+        tree = list(data.get("tree") or [])
+        l00_idx = next((i for i, n in enumerate(tree) if n.get("is_original")), -1)
+        insert_pos = l00_idx + 1 if l00_idx >= 0 else 0
+        for node in reversed(new_nodes):
+            tree.insert(insert_pos, node)
+        data["tree"] = srv.strip_runtime_fields(tree)
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        publish_event("tree_changed", {"project_id": project_id, "reason": "comfyui_imported", "count": len(new_nodes)})
+        return jsonify({"ok": True, "imported_count": len(new_nodes), "layer_ids": [n["id"] for n in new_nodes]})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+

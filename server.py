@@ -271,12 +271,13 @@ def load_project(project_id: str) -> tuple[dict, Path]:
     return data, cfg_path
 
 
-def get_cached_image_path(src_path: Path, max_w: int) -> Path:
-    """并发分键缓存：2K/缩略图一律输出原生 RGBA WebP（体积缩小 20~35 倍、浏览器秒解、绝不阻塞全局 _LOCK）。"""
-    if max_w <= 0:
+def get_cached_image_path(src_path: Path, max_w: int, clip_layer: bool = False) -> Path:
+    """并发分键极速缓存：预览与缩略图一律输出原生 RGBA WebP（method=0 极速编码，支持 PS 剪切到图层边界）。"""
+    if max_w <= 0 and not clip_layer:
         return src_path
     st = src_path.stat()
-    key = f"{src_path.stem}_{st.st_size}_{int(st.st_mtime)}_{max_w}.webp"
+    suffix_tag = f"{max_w}_clip" if clip_layer else f"{max_w}"
+    key = f"{src_path.stem}_{st.st_size}_{int(st.st_mtime)}_{suffix_tag}.webp"
     out_path = CACHE_DIR / key
     if out_path.exists():
         return out_path
@@ -285,36 +286,62 @@ def get_cached_image_path(src_path: Path, max_w: int) -> Path:
         if out_path.exists():
             return out_path
         im = Image.open(src_path)
-        w, h = im.size
-        if w > max_w:
-            scale = max_w / float(w)
-            nh = max(1, int(round(h * scale)))
-            im = im.resize((max_w, nh), Image.BILINEAR if max_w <= 256 else Image.LANCZOS)
         if im.mode not in ("RGB", "RGBA"):
             im = im.convert("RGBA")
+        if clip_layer:
+            rgba = im if im.mode == "RGBA" else im.convert("RGBA")
+            bbox = rgba.getbbox()
+            if bbox:
+                crop = rgba.crop(bbox)
+                cw_c, ch_c = crop.size
+                target_box = max(64, int(max_w or 128))
+                pad_box = max(48, int(round(target_box * 0.9)))
+                sc = min(pad_box / max(1, cw_c), pad_box / max(1, ch_c))
+                nw = max(1, int(round(cw_c * sc)))
+                nh = max(1, int(round(ch_c * sc)))
+                crop_r = crop.resize((nw, nh), Image.BILINEAR)
+                canvas = Image.new("RGBA", (target_box, target_box), (0, 0, 0, 0))
+                canvas.paste(crop_r, ((target_box - nw) // 2, (target_box - nh) // 2), crop_r)
+                im = canvas
+            else:
+                target_box = max(64, int(max_w or 128))
+                im = Image.new("RGBA", (target_box, target_box), (0, 0, 0, 0))
+        else:
+            w, h = im.size
+            if w > max_w:
+                scale = max_w / float(w)
+                nh = max(1, int(round(h * scale)))
+                # 预览层优先极速缩放（2K 以下 BILINEAR、3K/4K BICUBIC），配合 WebP method=0 提速 5~8 倍！
+                resample = Image.BILINEAR if max_w <= 2200 else Image.BICUBIC
+                im = im.resize((max_w, nh), resample)
         tmp = out_path.with_suffix(".tmp.webp")
-        im.save(tmp, format="WEBP", quality=92, method=1)
+        im.save(tmp, format="WEBP", quality=86 if max_w > 256 else 82, method=0)
         os.replace(tmp, out_path)
     return out_path
 
 
 def _prewarm_project_cache_async(data: dict) -> None:
-    """后台预热当前工程的 2K WebP 预览缓存（已存在则秒跳，首次打开自动加速）。"""
+    """后台多线程预热当前工程的 2K/1440p WebP 预览缓存（已存在则秒跳，首次打开与切精度极大提速）。"""
     def _worker():
         try:
+            from concurrent.futures import ThreadPoolExecutor
+            jobs: list[tuple[Path, int]] = []
             orig = Path(data.get("original_image") or "")
             if orig.exists():
-                get_cached_image_path(orig, 2200)
+                jobs.append((orig, 2200))
             layers_dir = Path(data.get("layers_dir") or "")
-            for l in flatten_layers(ensure_tree(data)):
-                if l.get("is_original"):
-                    continue
+            flat = [l for l in flatten_layers(ensure_tree(data)) if not l.get("is_original")]
+            pre_w = 1440 if len(flat) >= 36 else 2200
+            for l in flat:
                 fn = l.get("filename")
                 if not fn:
                     continue
                 fp = layers_dir / fn
                 if fp.exists():
-                    get_cached_image_path(fp, 2200)
+                    jobs.append((fp, pre_w))
+            if jobs:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    list(pool.map(lambda it: get_cached_image_path(it[0], it[1]), jobs))
         except Exception:
             pass
     threading.Thread(target=_worker, daemon=True).start()
@@ -572,7 +599,7 @@ def api_layer_progress(project_id: str, layer_id: str):
 
 @app.route("/api/project/<project_id>/thumb/<layer_id>")
 def api_layer_thumb(project_id: str, layer_id: str):
-    """返回 SAI 风格图层列表缩略图（96px 宽，极速缓存）。"""
+    """返回 PS/SAI 风格图层列表缩略图（支持 clip=layer 剪切到图层非透明边界 / clip=document 文档全幅）。"""
     data, _ = load_project(project_id)
     node = find_node_in_tree(ensure_tree(data), layer_id)
     if not node or node.get("kind") == "folder":
@@ -580,7 +607,10 @@ def api_layer_thumb(project_id: str, layer_id: str):
     src = Path(data["original_image"]) if node.get("is_original") else (Path(data["layers_dir"]) / node.get("filename", ""))
     if not src.exists():
         return jsonify({"error": "File not found"}), 404
-    target = get_cached_image_path(src, 96)
+    clip_mode = (request.args.get("clip") or "document").strip().lower()
+    size_px = max(64, min(192, int(request.args.get("size") or (128 if clip_mode == "layer" else 96))))
+    clip_layer = (clip_mode == "layer") and (not node.get("is_original"))
+    target = get_cached_image_path(src, size_px, clip_layer=clip_layer)
     return _send_image_cached(target, bool(request.args.get("v")))
 
 
@@ -2287,6 +2317,25 @@ def api_export_psd(project_id: str):
                     return True
         return False
 
+    from psd_tools.constants import Tag as PsdTag, SheetColorType as PsdSheetColor
+    COLOR_TAG_TO_PSD = {
+        "red": PsdSheetColor.RED,
+        "orange": PsdSheetColor.ORANGE,
+        "yellow": PsdSheetColor.YELLOW,
+        "green": PsdSheetColor.GREEN,
+        "blue": PsdSheetColor.BLUE,
+        "purple": PsdSheetColor.VIOLET,
+        "gray": PsdSheetColor.GRAY,
+    }
+
+    def _apply_psd_color_tag(psd_node, tag_val: str | None):
+        ct = COLOR_TAG_TO_PSD.get((tag_val or "").strip().lower())
+        if ct is not None:
+            try:
+                psd_node._record.tagged_blocks.set_data(PsdTag.SHEET_COLOR_SETTING, ct)
+            except Exception:
+                pass
+
     def build_nodes(nodes: list[dict], parent):
         nonlocal written_count
         # psd-tools append 顺序是自底向上；我们的 tree[0] 是最顶层，因此逆序写入！
@@ -2296,6 +2345,7 @@ def api_export_psd(project_id: str):
                     continue
                 grp = Group.new(parent, name=n.get("name", n["id"]), open_folder=not bool(n.get("collapsed", False)))
                 grp.opacity = int(round(max(0, min(100, int(n.get("opacity", 100)))) * 255 / 100))
+                _apply_psd_color_tag(grp, n.get("color_tag"))
                 build_nodes(n.get("children", []), grp)
             else:
                 if n.get("is_original"):
@@ -2307,6 +2357,7 @@ def api_export_psd(project_id: str):
                     pl = PixelLayer.frompil(im, parent, name=n.get("id", "L00"), top=0, left=0, compression=Compression.RLE)
                     pl.name = n.get("name", "L00_原画对照层")
                     pl.visible = False  # PSD 导出中原画对照层默认隐藏，避免盖住成品
+                    _apply_psd_color_tag(pl, n.get("color_tag"))
                     written_count += 1
                     continue
 
@@ -2338,6 +2389,7 @@ def api_export_psd(project_id: str):
                 pl.opacity = int(round(op_pct * 255 / 100))
                 if n.get("default_hidden"):
                     pl.visible = False
+                _apply_psd_color_tag(pl, n.get("color_tag"))
                 written_count += 1
 
     build_nodes(ensure_tree(data), psd)

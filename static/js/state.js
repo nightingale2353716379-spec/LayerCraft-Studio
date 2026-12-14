@@ -151,8 +151,9 @@ export const store = {
   spacePeeking: false,
   spacePanning: false,
 
-  // 图层显隐、独显、分层演示高亮与临时偏移
+  // 图层显隐、独显、分层演示（非破坏性只读覆盖层，绝不污染工作显隐）与临时偏移
   hiddenNodes: new Set(),
+  showcaseHiddenNodes: null, // 非 null 时仅用于分层展示画面渲染，退出即清空，永不覆盖 hiddenNodes
   soloBackup: null,
   soloTargetId: null,
   showcaseCurrentId: null,
@@ -179,6 +180,44 @@ export const store = {
   view3dRotY: -34,                    // 3D 水平旋转角
   view3dRotX: 16,                     // 3D 俯仰角
   view3dScale: 0.78,                  // 3D 整体缩放
+
+  // 人物 Zero-SDK WebGL2 Live2D 连续网格 + 层级骨架 + 二阶弹簧物理状态（暂停即 0% CPU）
+  charAnim: {
+    playing: false,
+    trackMode: 'cursor',              // 'cursor' (Live2D 光标跟随) | 'demo' (自动关键帧表演) | 'manual' (手动调参)
+    preset: 'live2d_mouse',           // 'live2d_mouse' | 'spine_idle' | 'head_turn_story' | 'bounce_cheer' | 'breeze' | 'manual_rig'
+    perfKey: 'idle',                  // 'idle' | 'head_turn' | 'bounce'
+    speed: 1.0,
+    bodyAmp: 1.0,                     // 身体呼吸与躯干随动幅度 (0.0..2.4，独立可控！)
+    amp: 1.0,                         // 头眼/手部动作幅度 (0.0..2.4，独立可控！)
+    hairAmp: 1.2,                     // 发丝/飘带/裙摆飘动幅度 (0.0..2.8，完全与身体呼吸解耦！)
+    softness: 1.0,
+    stiffness: 26,                    // 二阶弹簧刚度 k (8..60)
+    damping: 4.6,                     // 二阶弹簧阻尼 c (1.5..12)
+    autoBlink: true,
+    autoBreath: true,
+    paramAngleX: 0,                   // -30..+30 deg
+    paramAngleY: 0,                   // -25..+25 deg
+    paramAngleZ: 0,                   // -20..+20 deg
+    paramEyeX: 0,                     // -1..+1
+    paramEyeY: 0,                     // -1..+1
+    paramEyeOpen: 1.0,                // 0..1
+    showWireframe: false,             // WebGL2 4×4 贝塞尔连续网格线框透视 (W)
+    showRig: false,                   // 红蓝骨架 + 支点可视化叠加层
+    showDepthMap: false,              // 2.5D 深浅热力图（蓝远 → 红近）
+    timelineOpen: true,               // 底部表演时间轴抽屉展开状态
+    particles: 'none',                // 'none' | 'ice_stardust' | 'snow' | 'petals' | 'fireflies'
+    particleIntensity: 1.0,
+    t0: 0,
+    pausedTimeSec: 0,
+    roleOverrides: {},                // { [layerId]: 'back_hair' | 'body' | 'head' | ... }
+    customPivots: {},                 // { [layerId]: { x: 0..1, y: 0..1 } } 鼠标拖拽自定义发根/关节支点
+    customTracks: {},                 // { [perfKey]: { duration, beats, tracks } }
+    mouseTargetX: 0,
+    mouseTargetY: 0,
+    mouseCurX: 0,
+    mouseCurY: 0,
+  },
 
   // 状态快照（用于增量对比更新提醒）
   prevSnap: {},
@@ -256,13 +295,14 @@ export function computeEffectiveLayerStyle(nodeId) {
   const tree = store.project?.tree || [];
   const node = findNode(tree, nodeId);
   if (!node) return { hidden: true, opacity: 1, blendMode: 'normal' };
+  const hiddenSet = store.showcaseHiddenNodes || store.hiddenNodes;
   const ancestors = findAncestors(tree, nodeId) || [];
-  let hidden = store.hiddenNodes.has(nodeId);
+  let hidden = hiddenSet.has(nodeId);
   let op = (node.opacity ?? 100) / 100;
   let blendMode = node.blend_mode || 'normal';
 
   for (const anc of ancestors) {
-    if (store.hiddenNodes.has(anc.id)) hidden = true;
+    if (hiddenSet.has(anc.id)) hidden = true;
     op *= (anc.opacity ?? 100) / 100;
     if (blendMode === 'normal' && anc.blend_mode && anc.blend_mode !== 'normal') {
       blendMode = anc.blend_mode;

@@ -81,7 +81,7 @@
 ## 快速启动（两种方式，推荐免环境独立版）
 
 ### 方式一：Windows 免 Python 绿色独立版（最推荐，原生单窗口直接打开）
-1. 前往右侧 **[Releases](https://github.com/nightingale2353716379-spec/LayerCraft-Studio/releases)** 下载最新版 **`LayerCraft_Studio_v0.2.2-beta_Win64_Portable.zip`** 并解压；
+1. 前往右侧 **[Releases](https://github.com/nightingale2353716379-spec/LayerCraft-Studio/releases)** 下载最新版 **`LayerCraft_Studio_v0.2.3-beta_Win64_Portable.zip`** 并解压；
 2. **无需安装 Python、无需联网配环境**，直接双击 **`LayerCraftStudio.exe`**，2 秒弹出原生单窗口工作台即用；
 3. 后续有新版本时软件顶部会自动滑出非打扰更新横幅，支持国内加速线路一键应用内热更新，自动保留你的全部工程、暂存盘路径和加密 API 配置。
 

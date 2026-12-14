@@ -3,9 +3,26 @@
  * 串联：60fps Canvas 零闪烁渲染内核 + 偏好与自定义快捷键 + SSE 增量同步 + 撤销重做 + 新建工程弹窗
  */
 import { API } from './api.js';
+import {
+  CHAR_PRESETS,
+  CHAR_ROLE_LABELS,
+  DEFAULT_PERF_KEYFRAMES,
+  PERF_TRACK_META,
+  charSpringBank,
+  classifyLayerRigRole,
+  evaluatePerformanceFrame,
+  getActivePerformance,
+  getTightBBoxNorm,
+  recordCharAnimVideo,
+  sampleKeyframeTrack,
+} from './char_anim.js';
 import { CanvasEngine } from './engine.js';
+import { PrepBoardController } from './prep_board.js';
+import { initCustomSelects } from './ui_select.js';
+import { export3dExplodedPoster, record3dCinemaVideo } from './view3d_fx.js';
 import {
   hideAllLayers,
+  patchLayerTreeStates,
   renderLayerTree,
   setBranchVisibility,
   showAllLayers,
@@ -184,6 +201,8 @@ function formatQualityBadgeLabel(cfg = settings.data) {
 
 function applySettingsToDom(cfg) {
   document.body.dataset.theme = cfg.theme || 'dark';
+  document.body.dataset.thumbSize = cfg.thumbSize || 'md';
+  document.body.dataset.thumbClip = cfg.thumbClip || 'layer';
   const fs = cfg.uiFontScale || 'md';
   document.body.dataset.fontScale = fs;
   if (cfg.uiLayout && cfg.uiLayout !== store.uiLayout) {
@@ -192,6 +211,30 @@ function applySettingsToDom(cfg) {
   setTimeout(() => { engine?.resize?.(); engine?.requestRender?.(); }, 60);
   document.body.classList.toggle('reduced-motion', !!cfg.reducedMotion);
   $('btnPixelated')?.classList.toggle('active', !!cfg.pixelated);
+  const rawQ = String(cfg.quality || '2k');
+  const isFullQ = rawQ === 'full';
+  const qSel = $('quickQualitySelect');
+  const qWrap = qSel?.closest('.sb-quality-seg');
+  if (qSel) {
+    // 若用户选了自定义像素（如 1800），动态同步一个选项让底栏如实显示当前真实精度！
+    let customOpt = qSel.querySelector('option[data-custom-q="1"]');
+    if (rawQ === 'custom' || !['1440', '2k', '3072', '3840', 'full'].includes(rawQ)) {
+      const pxVal = rawQ === 'custom' ? (Number(cfg.customPreviewPx) || 2200) : (Number(rawQ) || 2200);
+      if (!customOpt) {
+        customOpt = document.createElement('option');
+        customOpt.dataset.customQ = '1';
+        qSel.appendChild(customOpt);
+      }
+      customOpt.value = rawQ;
+      customOpt.textContent = `${pxVal}px`;
+      qSel.value = rawQ;
+    } else if (!isFullQ) {
+      qSel.value = rawQ;
+    }
+    qSel._lcSyncTrigger?.();
+  }
+  if (qWrap) qWrap.classList.toggle('is-preview-active', !isFullQ);
+  $('btnQuickQFull')?.classList.toggle('active', isFullQ);
   if ($('newProjMaxPxSel') && cfg.maxImportPixels !== undefined) {
     const sel = $('newProjMaxPxSel');
     const vStr = String(cfg.maxImportPixels);
@@ -736,14 +779,14 @@ function applyQcGateView() {
   store.selectedId = cur.id;
 
   if (qcGate.step === 'showcase') {
-    setViewMode('onion');
+    store.viewMode = 'onion';
     if (!showcase.active) startShowcase();
-    renderLayerTree($('layerTree'), treeCallbacks);
+    refreshLayerTreeFast();
     syncInspector(true);
     return;
   }
 
-  if (showcase.active) stopShowcase({ keepAllVisible: true });
+  if (showcase.active) stopShowcase({ restore: false, silent: true });
 
   const tree = store.project?.tree || [];
   const flat = flattenTree(tree);
@@ -751,37 +794,37 @@ function applyQcGateView() {
 
   if (qcGate.step === 'solo') {
     store.sideCompare = false;
-    setViewMode(qcGate.bgModes[qcGate.bgIdx % 3]);
+    store.viewMode = qcGate.bgModes[qcGate.bgIdx % 3];
     const nextH = new Set();
     for (const l of flat) {
       if (l.id !== cur.id) nextH.add(l.id);
     }
-    store.hiddenNodes = nextH;
+    // 同样使用非破坏性展示叠加层，绝不污染工作区 store.hiddenNodes 或 localStorage！
+    store.showcaseHiddenNodes = nextH;
     store.soloTargetId = cur.id;
-    store.soloBackup = new Set(qcGate.backupHidden || []);
     engine?.requestRender();
   } else if (qcGate.step === 'hide') {
     // 隐藏当前部件、其余全部显示 → 专查底层残影/黑洞/重绘穿帮！
     store.sideCompare = true;
-    setViewMode('onion');
+    store.viewMode = 'onion';
     const nextH = new Set();
     if (orig) nextH.add(orig.id);
     for (const l of flat) {
       if (!l.is_original && (l.default_hidden || l.id === cur.id)) nextH.add(l.id);
     }
-    store.hiddenNodes = nextH;
+    store.showcaseHiddenNodes = nextH;
     store.soloTargetId = null;
     engine?.fitToViewport(40);
   } else if (qcGate.step === 'wiggle') {
     // 部件 60fps 往复微移震动 → 1 秒看穿遮挡补全够不够完整、会不会露黑缝！
     store.sideCompare = false;
-    setViewMode('onion');
+    store.viewMode = 'onion';
     const nextH = new Set();
     if (orig) nextH.add(orig.id);
     for (const l of flat) {
       if (!l.is_original && l.default_hidden) nextH.add(l.id);
     }
-    store.hiddenNodes = nextH;
+    store.showcaseHiddenNodes = nextH;
     store.soloTargetId = null;
     qcGate.wiggleLayerId = cur.id;
     const t0 = performance.now();
@@ -823,20 +866,21 @@ function startQcGate(initialStep = 'showcase') {
 function stopQcGate() {
   if (!qcGate.active) return;
   stopQcWiggle();
-  if (showcase.active) stopShowcase({ restore: false });
+  if (showcase.active) stopShowcase({ restore: false, silent: true });
   qcGate.active = false;
   $('qcGateHud').hidden = true;
   $('qcIssuesDrawer').hidden = true;
   store.qcIssues = [];
   store.activeQcIssueId = null;
-  if (qcGate.backupHidden) store.hiddenNodes = new Set(qcGate.backupHidden);
+  store.showcaseHiddenNodes = null;
   store.soloTargetId = null;
-  store.soloBackup = null;
-  if (qcGate.backupViewMode) setViewMode(qcGate.backupViewMode);
+  if (qcGate.backupViewMode) store.viewMode = qcGate.backupViewMode;
   store.sideCompare = !!qcGate.backupSideCompare;
   engine?.fitToViewport(48);
-  renderLayerTree($('layerTree'), treeCallbacks);
+  refreshLayerTreeFast();
   syncToolbarStates();
+  window.__lcSyncActiveModeExitBar?.();
+  engine?.requestRender();
 }
 
 function renderQcScanResult(res) {
@@ -1791,6 +1835,246 @@ function syncFxAnimHud() {
   }
   if ($('btnFxExportZip')) $('btnFxExportZip').disabled = false;
   if ($('btnFxExportWebm')) $('btnFxExportWebm').disabled = false;
+  syncCharAnimHud();
+}
+
+function syncCharAnimHud() {
+  const ca = store.charAnim;
+  const btn = $('btnCharAnimToggle');
+  if (btn) {
+    const strongEl = btn.querySelector('strong');
+    const txt = ca.playing ? '⏸ 暂停 Live2D 实时互动' : '▶ 启动 Live2D 实时互动';
+    if (strongEl) strongEl.textContent = txt;
+    else btn.textContent = txt;
+    btn.classList.toggle('primary', !ca.playing);
+  }
+  const activeTrackMode = ca.trackMode || 'cursor';
+  document.querySelectorAll('.l2d-mode-btn').forEach((el) => {
+    el.classList.toggle('active', el.dataset.l2dMode === activeTrackMode);
+  });
+  if ($('charAnimPresetSel')) $('charAnimPresetSel').value = ca.preset || 'live2d_mouse';
+  if ($('l2dAngleX')) $('l2dAngleX').value = String(Math.round(Number(ca.paramAngleX || 0)));
+  if ($('l2dAngleXVal')) $('l2dAngleXVal').textContent = `${Math.round(Number(ca.paramAngleX || 0))}°`;
+  if ($('l2dAngleY')) $('l2dAngleY').value = String(Math.round(Number(ca.paramAngleY || 0)));
+  if ($('l2dAngleYVal')) $('l2dAngleYVal').textContent = `${Math.round(Number(ca.paramAngleY || 0))}°`;
+  if ($('l2dAngleZ')) $('l2dAngleZ').value = String(Math.round(Number(ca.paramAngleZ || 0)));
+  if ($('l2dAngleZVal')) $('l2dAngleZVal').textContent = `${Math.round(Number(ca.paramAngleZ || 0))}°`;
+  if ($('l2dEyeOpen')) $('l2dEyeOpen').value = String(Number(ca.paramEyeOpen ?? 1).toFixed(2));
+  if ($('l2dEyeOpenVal')) $('l2dEyeOpenVal').textContent = `${Number(ca.paramEyeOpen ?? 1).toFixed(2)}`;
+
+  if ($('charAnimBodyAmpSlider')) $('charAnimBodyAmpSlider').value = String(ca.bodyAmp ?? 1.0);
+  if ($('charAnimBodyAmpVal')) $('charAnimBodyAmpVal').textContent = `${Number(ca.bodyAmp ?? 1.0).toFixed(1)}×`;
+  if ($('charAnimSpeedSlider')) $('charAnimSpeedSlider').value = String(ca.speed ?? 1.0);
+  if ($('charAnimSpeedVal')) $('charAnimSpeedVal').textContent = `${Number(ca.speed ?? 1.0).toFixed(1)}×`;
+  if ($('charAnimAmpSlider')) $('charAnimAmpSlider').value = String(ca.amp ?? 1.0);
+  if ($('charAnimAmpVal')) $('charAnimAmpVal').textContent = `${Number(ca.amp ?? 1.0).toFixed(1)}×`;
+  if ($('charAnimHairAmpSlider')) $('charAnimHairAmpSlider').value = String(ca.hairAmp ?? 1.2);
+  if ($('charAnimHairAmpVal')) $('charAnimHairAmpVal').textContent = `${Number(ca.hairAmp ?? 1.2).toFixed(1)}×`;
+  if ($('charAnimStiffSlider')) $('charAnimStiffSlider').value = String(ca.stiffness ?? 26);
+  if ($('charAnimStiffVal')) $('charAnimStiffVal').textContent = `${Math.round(Number(ca.stiffness ?? 26))}`;
+  if ($('charAnimDampSlider')) $('charAnimDampSlider').value = String(ca.damping ?? 4.6);
+  if ($('charAnimDampVal')) $('charAnimDampVal').textContent = `${Number(ca.damping ?? 4.6).toFixed(1)}`;
+  if ($('charAnimParticleSel')) $('charAnimParticleSel').value = ca.particles || 'none';
+  $('btnCharShowWireframe')?.classList.toggle('active', !!ca.showWireframe);
+  $('btnCharShowRig')?.classList.toggle('active', !!ca.showRig);
+  $('btnCharShowDepth')?.classList.toggle('active', !!ca.showDepthMap);
+  $('btnCharToggleTimeline')?.classList.toggle('active', !!ca.timelineOpen);
+  const tlBar = $('charTimelineBar');
+  if (tlBar) {
+    const showTl = store.workspaceMode === 'fx' && !!ca.timelineOpen;
+    if (tlBar.hidden !== !showTl) {
+      tlBar.hidden = !showTl;
+      requestAnimationFrame(() => engine?.resize?.());
+    }
+  }
+  const activePerfKey = ca.perfKey || CHAR_PRESETS[ca.preset || 'live2d_mouse']?.perfKey || 'idle';
+  document.querySelectorAll('.char-tl-pill').forEach((el) => {
+    el.classList.toggle('active', el.dataset.perfKey === activePerfKey);
+  });
+  renderCharTimelineCanvas(evaluatePerformanceFrame(ca, ca.playing ? (performance.now() - (ca.t0 || 0)) * 0.001 : (ca.pausedTimeSec || 0)));
+
+  const node = findNode(store.project?.tree || [], store.selectedId);
+  const valid = !!(node && node.kind !== 'folder' && !node.is_original && node.exists);
+  const roleSel = $('charAnimRoleSel');
+  const tag = $('charAnimLayerTag');
+  if (!valid) {
+    if (roleSel) { roleSel.value = 'auto'; roleSel.disabled = true; }
+    if (tag) tag.textContent = '选中任意拆分图层可单独微调其骨骼通道';
+  } else {
+    const ancs = findAncestors(store.project?.tree || [], node.id) || [];
+    const folderPath = ancs.map((a) => a.name || '').join(' ');
+    const bmp = engine?.bitmaps?.get(node.id)?.bitmap || null;
+    const bbox = bmp ? getTightBBoxNorm(bmp) : null;
+    const autoRole = classifyLayerRigRole(node, folderPath, 0.5, null, bbox);
+    const ov = ca.roleOverrides?.[node.id] || 'auto';
+    if (roleSel) {
+      roleSel.disabled = false;
+      roleSel.value = ov;
+    }
+    if (tag) {
+      tag.textContent = `当前层「${node.name}」→ ${ov === 'auto' ? `自动：${CHAR_ROLE_LABELS[autoRole] || autoRole}` : `手动：${CHAR_ROLE_LABELS[ov] || ov}`}`;
+    }
+  }
+  window.__lcSyncActiveModeExitBar?.();
+}
+
+function setCharAnimPlaying(nextVal, { silent = false } = {}) {
+  const next = !!nextVal;
+  if (next && showcase.active) stopShowcase({ restore: true, silent: true });
+  if (next && store.view3d) toggleView3d(false);
+  if (!next && store.charAnim.playing) {
+    store.charAnim.pausedTimeSec = (performance.now() - (store.charAnim.t0 || 0)) * 0.001;
+  }
+  store.charAnim.playing = next;
+  if (next) {
+    store.charAnim.t0 = performance.now() - Number(store.charAnim.pausedTimeSec || 0) * 1000;
+    store.charAnim.mouseCurX = 0;
+    store.charAnim.mouseCurY = 0;
+    charSpringBank.reset();
+  }
+  syncCharAnimHud();
+  engine?.requestRender();
+  if (!silent) {
+    const pMeta = CHAR_PRESETS[store.charAnim.preset] || CHAR_PRESETS.spine_idle;
+    showToast(next ? `已启动 60fps 二阶弹簧动态：${pMeta.label}` : '已暂停人物动态测试（0% CPU 占用）');
+  }
+}
+
+let _lastCharTlDrawMs = 0;
+function renderCharTimelineCanvas(perfSample = null) {
+  const ca = store.charAnim;
+  const tel = charSpringBank.telemetry;
+  if ($('physBodyVal')) $('physBodyVal').textContent = `${Number(tel.bodyPx || 0).toFixed(1)}`;
+  if ($('physBackVal')) $('physBackVal').textContent = `${Number(tel.backHairPx || 0).toFixed(1)}`;
+  if ($('physFrontVal')) $('physFrontVal').textContent = `${Number(tel.frontHairPx || 0).toFixed(1)}`;
+
+  const cv = $('charTimelineCanvas');
+  const tlBar = $('charTimelineBar');
+  if (!cv || !tlBar || tlBar.hidden || store.workspaceMode !== 'fx') return;
+
+  const rect = cv.getBoundingClientRect();
+  const cssW = Math.max(240, Math.round(rect.width || 720));
+  const cssH = Math.max(82, Math.round(rect.height || 92));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
+    cv.width = Math.round(cssW * dpr);
+    cv.height = Math.round(cssH * dpr);
+  }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const perf = getActivePerformance(ca);
+  const pf = perfSample || evaluatePerformanceFrame(ca, ca.pausedTimeSec || 0);
+  const dur = pf.duration || 6.0;
+  const curSec = pf.tNorm * dur;
+  if ($('charTlTime')) $('charTlTime').textContent = `${curSec.toFixed(2)}s / ${dur.toFixed(2)}s`;
+
+  const beatsEl = $('charTlBeats');
+  const beats = perf.beats || [];
+  if (beatsEl && beats.length) {
+    const curBeatIdx = Math.min(beats.length - 1, Math.floor(pf.tNorm * beats.length));
+    if (beatsEl.dataset.key !== `${beats.join('|')}:${curBeatIdx}`) {
+      beatsEl.dataset.key = `${beats.join('|')}:${curBeatIdx}`;
+      beatsEl.innerHTML = beats.map((b, i) => `<span class="char-tl-beat${i === curBeatIdx ? ' active' : ''}">${b}</span>`).join('');
+    }
+  }
+
+  // 网格背景与节拍刻度线
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+  ctx.lineWidth = 1;
+  const beatCount = Math.max(4, beats.length || 4);
+  for (let i = 1; i < beatCount; i++) {
+    const gx = (i / beatCount) * cssW;
+    ctx.beginPath();
+    ctx.moveTo(gx, 0);
+    ctx.lineTo(gx, cssH);
+    ctx.stroke();
+  }
+  const rows = PERF_TRACK_META.length + 1;
+  const rowH = cssH / rows;
+  for (let r = 1; r < rows; r++) {
+    const gy = r * rowH;
+    ctx.beginPath();
+    ctx.moveTo(0, gy);
+    ctx.lineTo(cssW, gy);
+    ctx.stroke();
+  }
+
+  // 1..5 绘制 5 条可编辑表演关键帧曲线与关键帧圆点
+  PERF_TRACK_META.forEach((trMeta, idx) => {
+    const pts = perf.tracks?.[trMeta.key] || [];
+    const yTop = idx * rowH + 2;
+    const yMid = yTop + (rowH - 4) * 0.5;
+    const ySpan = (rowH - 6) * 0.45;
+    ctx.save();
+    ctx.strokeStyle = trMeta.color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    const samples = 72;
+    for (let s = 0; s <= samples; s++) {
+      const tn = s / samples;
+      const val = sampleKeyframeTrack(pts, tn);
+      const x = tn * cssW;
+      const y = trMeta.key === 'blink'
+        ? (yTop + rowH - 5 - Math.max(0, val) * (rowH - 8))
+        : (yMid - val * ySpan);
+      if (s === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = trMeta.color;
+    for (const [tn, val] of pts) {
+      if (tn <= 0.001 || tn >= 0.999) continue;
+      const x = tn * cssW;
+      const y = trMeta.key === 'blink'
+        ? (yTop + rowH - 5 - Math.max(0, val) * (rowH - 8))
+        : (yMid - val * ySpan);
+      ctx.beginPath();
+      ctx.arc(x, y, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  });
+
+  // 第 6 轨：实时二阶弹簧-阻尼物理响应蓝线波形（实测后发弹簧惯性甩动与过冲回弹！）
+  const sRowY = PERF_TRACK_META.length * rowH;
+  const sMid = sRowY + rowH * 0.5;
+  const hist = tel.history || [];
+  ctx.save();
+  ctx.strokeStyle = '#60a5fa';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  if (hist.length > 1) {
+    for (let i = 0; i < hist.length; i++) {
+      const x = (i / Math.max(1, hist.length - 1)) * cssW;
+      const norm = Math.max(-1, Math.min(1, hist[i] / 28));
+      const y = sMid - norm * (rowH * 0.44);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+  } else {
+    ctx.moveTo(0, sMid);
+    ctx.lineTo(cssW, sMid);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  // 当前时间播放头红线
+  const px = pf.tNorm * cssW;
+  ctx.save();
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(px, 0);
+  ctx.lineTo(px, cssH);
+  ctx.stroke();
+  ctx.fillStyle = '#34d399';
+  ctx.beginPath();
+  ctx.arc(px, 4, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 function autoEnableAllFxLayers() {
@@ -1880,16 +2164,23 @@ async function exportCurrentFxLayer(format) {
   }
 }
 
+function refreshLayerTreeFast() {
+  if (!patchLayerTreeStates($('layerTree'))) {
+    renderLayerTree($('layerTree'), treeCallbacks);
+  }
+}
+
 const treeCallbacks = {
   showToast,
   syncUndoButtons,
   onManualEyeAction() {
-    if (showcase.playing) {
-      pauseShowcase();
+    // 展示只是展示：用户手动操作图层眼睛时，立刻无损退出展示并恢复原本工作显隐，绝不污染工作区！
+    if (showcase.active) {
+      stopShowcase({ silent: true });
     }
   },
-  onEyeContextMenu(ev, node) {
-    openEyeContextMenu(ev, node);
+  onEyeContextMenu(ev, node, opts = {}) {
+    openEyeContextMenu(ev, node, opts);
   },
   onLoadLayerSelection(node, ev) {
     if (!node || node.kind === 'folder' || !node.exists) return;
@@ -1912,21 +2203,21 @@ const treeCallbacks = {
     engine?.requestRender();
   },
   onTreeVisualChange() {
-    renderLayerTree($('layerTree'), treeCallbacks);
+    refreshLayerTreeFast();
     syncLayerStyleControls();
     syncToolbarStates();
     if (store.overlapHeatmap) scheduleOverlapRecompute();
-    if (store.view3d) syncView3dCards();
-    engine?.requestRender();
+    if (store.view3d) syncView3dCards(false);
+    else engine?.requestRender();
   },
   onSelectChange() {
-    renderLayerTree($('layerTree'), treeCallbacks);
+    refreshLayerTreeFast();
     syncLayerStyleControls();
     syncInspector(true);
     syncToolbarStates();
     if (store.overlapHeatmap) scheduleOverlapRecompute();
-    if (store.view3d) syncView3dCards();
-    engine?.requestRender();
+    if (store.view3d) syncView3dCards(false);
+    else engine?.requestRender();
   },
 };
 
@@ -1938,14 +2229,14 @@ function closeEyeContextMenu() {
   if (menu) menu.hidden = true;
 }
 
-function openEyeContextMenu(ev, node) {
+function openEyeContextMenu(ev, node, opts = {}) {
   const menu = $('eyeContextMenu');
   if (!menu || !store.project) return;
   menu.innerHTML = '';
 
   const head = document.createElement('div');
   head.className = 'ctx-head';
-  head.textContent = `图层操作 · ${node.name}`;
+  head.textContent = opts?.fromThumb ? `缩览图与图层 · ${node.name}` : `图层操作 · ${node.name}`;
   menu.appendChild(head);
 
   const addItem = (label, onClick, { kbd = '', primary = false } = {}) => {
@@ -2071,6 +2362,82 @@ function openEyeContextMenu(ev, node) {
     }, { kbd: 'Del' });
   }
 
+  // PS 同款缩览图大小与裁切边界（右键缩览图或图层行均可秒切，全局记忆！）
+  addSep();
+  const curSize = settings.data?.thumbSize || 'md';
+  const curClip = settings.data?.thumbClip || 'layer';
+  const applyThumbPref = async (patch, tip) => {
+    await settings.update(patch);
+    document.body.dataset.thumbSize = settings.data.thumbSize || 'md';
+    document.body.dataset.thumbClip = settings.data.thumbClip || 'layer';
+    renderLayerTree($('layerTree'), treeCallbacks);
+    showToast(tip);
+  };
+  const sizeDefs = [
+    ['none', '无缩览图'],
+    ['sm', '小缩览图'],
+    ['md', '中缩览图'],
+    ['lg', '大缩览图'],
+  ];
+  for (const [k, lbl] of sizeDefs) {
+    addItem(`${curSize === k ? '✓ ' : '　 '}${lbl}`, () => applyThumbPref({ thumbSize: k }, `图层面板已切换为：${lbl}`));
+  }
+  addSep();
+  addItem(`${curClip === 'layer' ? '✓ ' : '　 '}将缩览图剪切到图层边界`, () => applyThumbPref({ thumbClip: 'layer' }, '缩览图已设为：剪切到图层非透明边界（小零件放大清晰）'));
+  addItem(`${curClip === 'document' ? '✓ ' : '　 '}将缩览图剪切到文档边界`, () => applyThumbPref({ thumbClip: 'document' }, '缩览图已设为：文档全幅边界（直观观察部件位置）'));
+
+  // PS 同款 8 色图层颜色标注（直接写入工程 tree 并随工程保存！）
+  addSep();
+  const colorBar = document.createElement('div');
+  colorBar.className = 'ctx-color-bar';
+  const colors = [
+    ['', '无颜色', ''],
+    ['red', '红色（高危/重点返工）', '#ef4444'],
+    ['orange', '橙色（发丝/飘带动态）', '#f97316'],
+    ['yellow', '黄色（五官/表情部件）', '#eab308'],
+    ['green', '绿色（已验收/定稿）', '#22c55e'],
+    ['blue', '蓝色（躯干/服装主体）', '#3b82f6'],
+    ['purple', '紫色（特效/粒子/发光）', '#a855f7'],
+    ['gray', '灰色（参考/背景底层）', '#94a3b8'],
+  ];
+  const curColor = node.color_tag || '';
+  for (const [cid, title, hex] of colors) {
+    const dot = document.createElement('button');
+    dot.type = 'button';
+    dot.className = `ctx-color-dot ${cid === '' ? 'none' : ''} ${curColor === cid ? 'active' : ''}`;
+    dot.title = `标记颜色：${title}`;
+    if (hex) dot.style.background = hex;
+    else dot.textContent = '×';
+    dot.onclick = async (e) => {
+      e.stopPropagation();
+      closeEyeContextMenu();
+      const targetIds = store.selectedIds?.has(node.id) && store.selectedIds.size > 1
+        ? [...store.selectedIds]
+        : [node.id];
+      const before = structuredClone(store.project.tree);
+      for (const tid of targetIds) {
+        const tn = findNode(store.project.tree, tid);
+        if (tn) {
+          if (cid) tn.color_tag = cid;
+          else delete tn.color_tag;
+        }
+      }
+      const after = structuredClone(store.project.tree);
+      window.__lcSuppressRefresh?.(2400);
+      await API.saveTree(store.projectId, after);
+      renderLayerTree($('layerTree'), treeCallbacks);
+      store.undoStack.push({
+        label: `标注图层颜色 (${title.split('（')[0]})`,
+        undo: async () => { await API.saveTree(store.projectId, before); await loadProject({ isRefresh: false }); },
+        redo: async () => { await API.saveTree(store.projectId, after); await loadProject({ isRefresh: false }); },
+      });
+      syncUndoButtons();
+      showToast(cid ? `已将 ${targetIds.length} 个图层标注为：${title}` : `已清除图层颜色标注`);
+    };
+    colorBar.appendChild(dot);
+  }
+  menu.appendChild(colorBar);
+
   menu.hidden = false;
   const rect = menu.getBoundingClientRect();
   const left = Math.max(8, Math.min(ev.clientX + 4, window.innerWidth - rect.width - 10));
@@ -2183,6 +2550,7 @@ function syncShowcaseHud() {
   const hud = $('showcaseHud');
   const startBtn = $('btnStartShowcase');
   if (startBtn) startBtn.classList.toggle('active', showcase.active);
+  window.__lcSyncActiveModeExitBar?.();
   if (!hud) return;
 
   hud.hidden = !showcase.active;
@@ -2264,58 +2632,68 @@ function applyShowcaseStep(targetStep, { scrollTree = true } = {}) {
   const curLayer = getShowcaseCurrentLayer(step);
   let layersToShow = [];
 
+  const setPreviewBg = (mode) => {
+    if (store.viewMode !== mode) {
+      store.viewMode = mode;
+    }
+  };
+
   if (showcase.mode === 'stack') {
     if (step > 0) layersToShow = showcase.queue.slice(0, step);
-    if (store.viewMode !== 'onion' && !showcase.bgFlash) setViewMode('onion');
+    if (store.viewMode !== 'onion' && !showcase.bgFlash) setPreviewBg('onion');
   } else if (showcase.mode === 'peel') {
     // 反向剥洋葱：step=0 显示全部拆分层；step=k 隐藏最顶前 k 层，只留剩下的底层！
     layersToShow = showcase.queue.slice(step);
-    if (store.viewMode !== 'onion' && !showcase.bgFlash) setViewMode('onion');
+    if (store.viewMode !== 'onion' && !showcase.bgFlash) setPreviewBg('onion');
   } else if (showcase.mode === 'solo') {
     if (curLayer) layersToShow = [curLayer];
     if (curLayer && store.viewMode === 'onion') {
-      setViewMode(TEST_BG_MODES[showcase.bgIdx % TEST_BG_MODES.length]);
+      setPreviewBg(TEST_BG_MODES[showcase.bgIdx % TEST_BG_MODES.length]);
     }
   } else if (showcase.mode === 'patrol') {
     if (step === 0) {
       layersToShow = [...showcase.queue];
-      setViewMode('onion');
+      setPreviewBg('onion');
     } else if (step % 2 === 1) {
       // 拍 1/2：独显当前层（纯黑/白/绿/棋盘格查边缘脏边）
       if (curLayer) layersToShow = [curLayer];
       const bgMode = TEST_BG_MODES[showcase.bgIdx % TEST_BG_MODES.length];
-      setViewMode(bgMode);
+      setPreviewBg(bgMode);
     } else {
       // 拍 2/2：关掉当前层、其余全开（查底层补全与描边残影！）
       layersToShow = showcase.queue.filter((l) => !curLayer || l.id !== curLayer.id);
-      setViewMode('onion');
+      setPreviewBg('onion');
     }
   }
 
   revealLayerIdsWithAncestors(tree, layersToShow, nextHidden, curLayer?.id || null);
 
-  store.hiddenNodes = nextHidden;
+  // 核心铁律：「展示只是展示，不影响工作」——绝不改动真实工作区 store.hiddenNodes，仅写非破坏性展示叠加层！
+  store.showcaseHiddenNodes = nextHidden;
   store.soloTargetId = (showcase.mode === 'solo' || (showcase.mode === 'patrol' && step % 2 === 1)) && curLayer ? curLayer.id : null;
-  store.soloBackup = null;
   store.displayMode = 'stack';
   store.showcaseCurrentId = curLayer ? curLayer.id : null;
   if (curLayer) {
     store.selectedId = curLayer.id;
   }
 
-  renderLayerTree($('layerTree'), treeCallbacks);
-  syncLayerStyleControls();
-  syncInspector(true);
-  syncToolbarStates();
+  // 零重建原位刷新图层树（彻底消除 50+ 层剥洋葱右侧闪白卡顿！）
+  refreshLayerTreeFast();
   syncShowcaseHud();
   syncBgFlashLoop();
-  if (store.overlapHeatmap) scheduleOverlapRecompute();
-  if (store.view3d) syncView3dCards();
-  engine?.requestRender();
+  if (store.view3d) {
+    syncView3dCards(false);
+  } else {
+    syncLayerStyleControls();
+    syncInspector(false);
+    syncToolbarStates();
+    if (store.overlapHeatmap) scheduleOverlapRecompute();
+    engine?.requestRender();
+  }
 
   if (scrollTree && curLayer) {
     const row = $('layerTree')?.querySelector(`[data-node-id="${CSS.escape(curLayer.id)}"]`);
-    row?.scrollIntoView({ block: 'nearest', behavior: settings.data.reducedMotion ? 'auto' : 'smooth' });
+    row?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
   }
 }
 
@@ -2528,7 +2906,7 @@ function toggleShowcasePlayPause() {
   }
 }
 
-function stopShowcase({ restore = false, keepAllVisible = false, silent = false } = {}) {
+function stopShowcase({ restore = true, silent = false } = {}) {
   clearTimeout(showcase.timer);
   stopBgFlashLoop();
   if (showcase.recording) stopShowcaseRecording();
@@ -2538,13 +2916,14 @@ function stopShowcase({ restore = false, keepAllVisible = false, silent = false 
   showcase.step = 0;
   showcase.backup = null;
   store.showcaseCurrentId = null;
+  // 清空非破坏性展示叠加层：用户原本的 store.hiddenNodes 从始至终一字未改！
+  store.showcaseHiddenNodes = null;
 
   if (restore && bk && store.project) {
-    store.hiddenNodes = new Set(bk.hiddenNodes);
     store.soloTargetId = bk.soloTargetId;
     store.soloBackup = bk.soloBackup ? new Set(bk.soloBackup) : null;
     store.displayMode = bk.displayMode || 'stack';
-    if (bk.viewMode) setViewMode(bk.viewMode);
+    if (bk.viewMode) store.viewMode = bk.viewMode;
     const prevCompare = !!bk.sideCompare;
     if (store.sideCompare !== prevCompare) {
       store.sideCompare = prevCompare;
@@ -2554,29 +2933,20 @@ function stopShowcase({ restore = false, keepAllVisible = false, silent = false 
       store.selectedId = bk.selectedId;
     }
     restoreCollapsedIds(store.project.tree || [], bk.collapsedIds);
-    saveProjectMemory();
-    if (!silent) showToast('已退出分层展示并还原之前的显隐状态');
-  } else if (keepAllVisible && store.project) {
-    const nextHidden = new Set();
-    const flat = flattenTree(store.project.tree || []);
-    for (const l of flat) {
-      if (l.is_original) {
-        if (bk?.hiddenNodes?.has(l.id)) nextHidden.add(l.id);
-      } else if (l.default_hidden) {
-        nextHidden.add(l.id);
-      }
-    }
-    store.hiddenNodes = nextHidden;
+    if (!silent) showToast('已退出分层展示，工作区图层状态保持原样');
+  } else {
     store.soloTargetId = null;
-    store.soloBackup = null;
-    if (bk?.viewMode) setViewMode(bk.viewMode);
-    saveProjectMemory();
-    if (!silent) showToast('已关闭展示条，保留全部图层开启状态');
+    if (bk?.viewMode) store.viewMode = bk.viewMode;
+    const prevCompare = !!bk?.sideCompare;
+    if (bk && store.sideCompare !== prevCompare) {
+      store.sideCompare = prevCompare;
+      engine?.fitToViewport(48);
+    }
   }
 
   syncShowcaseHud();
   if (store.project) {
-    renderLayerTree($('layerTree'), treeCallbacks);
+    refreshLayerTreeFast();
     syncLayerStyleControls();
     syncInspector(true);
     syncToolbarStates();
@@ -2735,14 +3105,42 @@ function toggleOverlapHeatmap(forceVal = null) {
 }
 
 // ============================================================================
-// 功能五：3D 景深爆炸展开视图（CSS 3D preserve-3d，支持拖拽旋转与同步剥洋葱演示）
+// 功能五：真 3D 景深爆炸展开视图（CSS preserve-3d 真透视自由旋转 + 单一写入源防闪架构）
 // ============================================================================
 const view3dCtrl = {
   dragging: false,
   lastX: 0,
   lastY: 0,
   builtKey: '',
+  rafId: 0,
+  dirty: false,
+  needCardsZ: true,
+  parallaxTarget: { rx: 0, ry: 0 },
+  parallaxCur: { rx: 0, ry: 0 },
+  lastBreathTs: 0,
 };
+
+function collectVisible3dExportLayers() {
+  const flatBottomUp = flattenTree(store.project?.tree || [])
+    .filter((l) => l.exists && !l.is_original && !l.default_hidden)
+    .reverse();
+  const out = [];
+  for (const l of flatBottomUp) {
+    const st = computeEffectiveLayerStyle(l.id);
+    if (st.hidden) continue;
+    const bmp = engine?.bitmaps?.get(l.id)?.bitmap || null;
+    if (!bmp) continue;
+    out.push({
+      id: l.id,
+      name: l.name || l.id,
+      bitmap: bmp,
+      opacity: st.opacity,
+      blendMode: st.blendMode || 'normal',
+      colorTag: l.color_tag || '',
+    });
+  }
+  return out;
+}
 
 function syncView3dHud() {
   const hud = $('view3dHud');
@@ -2751,24 +3149,102 @@ function syncView3dHud() {
   if (overlay) overlay.hidden = !store.view3d;
   $('btnView3d')?.classList.toggle('active', !!store.view3d);
   window.__lcSyncActiveModeExitBar?.();
+
   if ($('view3dGapSlider')) $('view3dGapSlider').value = String(store.view3dGap);
   if ($('view3dGapVal')) $('view3dGapVal').textContent = `${store.view3dGap}px`;
+
+  const plateOp = Math.max(0, Math.min(30, Number(store.view3dPlateOpacity ?? 0)));
+  if ($('view3dOpacitySlider')) $('view3dOpacitySlider').value = String(plateOp);
+  if ($('view3dOpacityVal')) $('view3dOpacityVal').textContent = `${plateOp}%`;
+  if ($('stage3dScene')) {
+    $('stage3dScene').style.setProperty('--card3d-plate-alpha', String((plateOp / 100).toFixed(3)));
+  }
+
+  const sliceIdx = Number(store.view3dSlice ?? 0);
+  if ($('view3dSliceSlider')) $('view3dSliceSlider').value = String(sliceIdx);
+  if ($('view3dSliceVal')) $('view3dSliceVal').textContent = sliceIdx > 0 ? `第${sliceIdx}层` : '全部';
+
+  $('btnView3dParallax')?.classList.toggle('active', !!store.view3dParallax);
+  $('btnView3dDof')?.classList.toggle('active', !!store.view3dDof);
+  $('btnView3dMotion')?.classList.toggle('active', !!store.view3dMotion);
 }
 
-function updateView3dTransform() {
-  const scene = $('stage3dScene');
-  if (!scene) return;
-  scene.style.transform = `scale(${store.view3dScale}) rotateX(${store.view3dRotX}deg) rotateY(${store.view3dRotY}deg)`;
-  const cards = scene.querySelectorAll('.card-3d-layer');
-  const total = cards.length;
-  const gap = Number(store.view3dGap) || 0;
-  cards.forEach((card, idx) => {
-    // idx=0 是最底背景，idx=total-1 是最顶前景
-    const z = (idx - (total - 1) / 2) * gap;
-    const isSel = card.dataset.layerId === store.selectedId;
-    card.style.transform = `translateZ(${z}px)${isSel ? ' translateY(-6px)' : ''}`;
-    card.classList.toggle('is-selected', isSel);
-  });
+/**
+ * 唯一真源 3D 变换写入器（彻底根治闪烁）：
+ *  1. 唯一 rAF 循环写入 scene.style.transform（旋转 + 2.5D 视差偏移 + 呼吸缩放一次合成，绝不两套循环抢写）；
+ *  2. 严格约束总 Z 轴深度跨度 <= 960px（远小于 perspective: 2400px），无论 6 层还是 150 层永不触发近平面爆炸！
+ */
+function scheduleView3dFrame(updateCardsZ = false) {
+  if (!store.view3d) return;
+  view3dCtrl.dirty = true;
+  if (updateCardsZ) view3dCtrl.needCardsZ = true;
+  if (view3dCtrl.rafId) return;
+
+  const tick = (now) => {
+    view3dCtrl.rafId = 0;
+    if (!store.view3d) return;
+    const scene = $('stage3dScene');
+    const continuous = !!(store.view3dParallax || store.view3dMotion);
+
+    if (scene && (view3dCtrl.dirty || continuous)) {
+      view3dCtrl.dirty = false;
+      if (store.view3dParallax && !view3dCtrl.dragging) {
+        view3dCtrl.parallaxCur.rx += (view3dCtrl.parallaxTarget.rx - view3dCtrl.parallaxCur.rx) * 0.1;
+        view3dCtrl.parallaxCur.ry += (view3dCtrl.parallaxTarget.ry - view3dCtrl.parallaxCur.ry) * 0.1;
+      } else if (!store.view3dParallax) {
+        view3dCtrl.parallaxCur.rx = 0;
+        view3dCtrl.parallaxCur.ry = 0;
+      }
+
+      const breathZoom = store.view3dParallax && !view3dCtrl.dragging ? Math.sin(now * 0.0014) * 0.014 : 0;
+      const effRotX = Math.max(-75, Math.min(75, Number(store.view3dRotX || 0) + view3dCtrl.parallaxCur.rx));
+      const effRotY = Math.max(-88, Math.min(88, Number(store.view3dRotY || 0) + view3dCtrl.parallaxCur.ry));
+      const effScale = Math.max(0.32, Math.min(2.4, Number(store.view3dScale || 0.78) + breathZoom));
+      scene.style.transform = `scale(${effScale.toFixed(4)}) rotateX(${effRotX.toFixed(2)}deg) rotateY(${effRotY.toFixed(2)}deg)`;
+
+      const shouldUpdateBreath = !!store.view3dMotion && (now - view3dCtrl.lastBreathTs >= 34);
+      if (view3dCtrl.needCardsZ || shouldUpdateBreath) {
+        view3dCtrl.needCardsZ = false;
+        if (shouldUpdateBreath) view3dCtrl.lastBreathTs = now;
+        const cards = scene.querySelectorAll('.card-3d-layer');
+        const total = cards.length;
+        const rawGap = Math.max(0, Number(store.view3dGap) || 0);
+        // 关键防爆约束：总 Z 跨度严格 <= 960px（perspective = 2400px），绝不跨越近平面翻转闪现！
+        const effGap = total > 1 ? Math.min(rawGap, 960 / (total - 1)) : 0;
+        const t = now * 0.0022;
+
+        for (let idx = 0; idx < total; idx++) {
+          const card = cards[idx];
+          const isSel = card.dataset.layerId === store.selectedId;
+          card.classList.toggle('is-selected', isSel);
+          const z = (idx - (total - 1) / 2) * effGap;
+          const selOff = isSel ? -6 : 0;
+          if (store.view3dMotion && !card.classList.contains('is-hidden')) {
+            const depthRatio = total > 1 ? idx / (total - 1) : 1;
+            const dy = Math.sin(t + idx * 0.45) * (2.5 + depthRatio * 6.5);
+            const dx = Math.cos(t * 0.7 + idx * 0.38) * (1.2 + depthRatio * 3.5);
+            card.style.transform = `translate3d(${dx.toFixed(1)}px, ${(dy + selOff).toFixed(1)}px, ${z.toFixed(1)}px)`;
+          } else {
+            card.style.transform = `translate3d(0px, ${selOff}px, ${z.toFixed(1)}px)`;
+          }
+        }
+      }
+    }
+
+    if (store.view3d && (continuous || view3dCtrl.dirty)) {
+      view3dCtrl.rafId = requestAnimationFrame(tick);
+    }
+  };
+  view3dCtrl.rafId = requestAnimationFrame(tick);
+}
+
+function stopView3dLoop() {
+  if (view3dCtrl.rafId) {
+    cancelAnimationFrame(view3dCtrl.rafId);
+    view3dCtrl.rafId = 0;
+  }
+  view3dCtrl.parallaxTarget = { rx: 0, ry: 0 };
+  view3dCtrl.parallaxCur = { rx: 0, ry: 0 };
 }
 
 function syncView3dCards(forceRebuild = false) {
@@ -2786,7 +3262,6 @@ function syncView3dCards(forceRebuild = false) {
   scene.style.width = `${Math.round(cw * sc)}px`;
   scene.style.height = `${Math.round(ch * sc)}px`;
 
-  // 自底向上排列拆分层
   const flatBottomUp = flattenTree(store.project.tree || [])
     .filter((l) => l.exists && !l.is_original && !l.default_hidden)
     .reverse();
@@ -2796,14 +3271,17 @@ function syncView3dCards(forceRebuild = false) {
     view3dCtrl.builtKey = buildKey;
     scene.innerHTML = '';
     const hoverTag = $('stage3dHoverTag');
+    const cardQuality = flatBottomUp.length > 32 ? '768' : (flatBottomUp.length > 16 ? '960' : '1200');
+    const frag = document.createDocumentFragment();
     flatBottomUp.forEach((l, idx) => {
       const card = document.createElement('div');
       card.className = 'card-3d-layer';
       card.dataset.layerId = l.id;
       card.style.zIndex = String(idx + 1);
       const img = document.createElement('img');
-      img.src = API.layerImageUrl(store.projectId, l, 'preview');
+      img.src = API.layerImageUrl(store.projectId, l, cardQuality);
       img.alt = l.name;
+      img.decoding = 'async';
       img.loading = 'eager';
       if (l.blend_mode && l.blend_mode !== 'normal') {
         img.style.mixBlendMode = l.blend_mode === 'lighter' ? 'screen' : l.blend_mode;
@@ -2835,19 +3313,46 @@ function syncView3dCards(forceRebuild = false) {
         treeCallbacks.onSelectChange();
         showToast(`已退出 3D 并定位到「${l.name}」`);
       });
-      scene.appendChild(card);
+      frag.appendChild(card);
     });
+    scene.appendChild(frag);
   }
 
-  // 实时同步每张 3D 卡片的显隐与不透明度（联动反向剥洋葱 / 正向展开！）
   const cards = scene.querySelectorAll('.card-3d-layer');
-  cards.forEach((card) => {
+  const totalCards = cards.length;
+  if ($('view3dSliceSlider')) {
+    $('view3dSliceSlider').max = String(Math.max(1, totalCards));
+    if (Number(store.view3dSlice || 0) > totalCards) {
+      store.view3dSlice = 0;
+      if ($('view3dSliceVal')) $('view3dSliceVal').textContent = '全部';
+    }
+  }
+  const sliceVal = Number(store.view3dSlice || 0);
+  let focusIdx = totalCards - 1;
+  if (sliceVal > 0) {
+    focusIdx = Math.max(0, Math.min(totalCards - 1, totalCards - sliceVal));
+  } else {
+    cards.forEach((c, i) => { if (c.dataset.layerId === store.selectedId) focusIdx = i; });
+  }
+  const useDof = !!store.view3dDof;
+
+  cards.forEach((card, idx) => {
     const lid = card.dataset.layerId;
+    const node = findNode(store.project.tree || [], lid);
+    if (node?.color_tag) card.dataset.colorTag = node.color_tag;
+    else delete card.dataset.colorTag;
     const st = computeEffectiveLayerStyle(lid);
     card.classList.toggle('is-hidden', st.hidden);
-    card.style.opacity = st.hidden ? '0' : String(Math.max(0.12, st.opacity));
+    const dist = Math.abs(idx - focusIdx);
+    const isSliceDim = sliceVal > 0 && dist > 2;
+    card.classList.toggle('is-slice-dim', isSliceDim);
+    card.classList.toggle('is-dof-far', useDof && !st.hidden && !isSliceDim && dist >= 5);
+    card.classList.toggle('is-dof-mid', useDof && !st.hidden && !isSliceDim && dist >= 2 && dist < 5);
+    if (!st.hidden) {
+      card.style.opacity = String(Math.max(0.12, st.opacity));
+    }
   });
-  updateView3dTransform();
+  scheduleView3dFrame(true);
 }
 
 function toggleView3d(forceVal = null) {
@@ -2856,11 +3361,21 @@ function toggleView3d(forceVal = null) {
   if (next && store.overlapHeatmap) {
     toggleOverlapHeatmap(false);
   }
+  if (!next) {
+    if (showcase.active) stopShowcase({ silent: true });
+    stopView3dLoop();
+    store.view3dParallax = false;
+    store.view3dMotion = false;
+  }
   syncView3dHud();
   syncToolbarStates();
   if (next) {
     syncView3dCards(true);
-    showToast('已进入 3D 景深爆炸展开视图（左键拖拽旋转 · 滚轮缩放 · 可联动反向剥洋葱）');
+    showToast('已进入 3D 景深展开（拖拽自由 3D 旋转 · 滚轮缩放 · 双击定位图层）');
+  } else {
+    syncLayerStyleControls();
+    syncInspector(true);
+    engine?.requestRender();
   }
 }
 
@@ -2928,9 +3443,11 @@ async function loadProject({ isRefresh = false, fit = false, silentBanner = fals
     if (store.liveShake) stopLiveShake({ silent: true });
     if (store.overlapHeatmap) toggleOverlapHeatmap(false);
     if (store.view3d) toggleView3d(false);
+    if (store.charAnim?.playing) setCharAnimPlaying(false, { silent: true });
     if (qcGate.active) stopQcGate();
     store.sideCompare = false;
     view3dCtrl.builtKey = '';
+    stopView3dLoop();
     if ($('stage3dScene')) $('stage3dScene').innerHTML = '';
     if ($('stage3dHoverTag')) $('stage3dHoverTag').hidden = true;
     store.undoStack.clear();
@@ -2983,6 +3500,7 @@ async function loadProject({ isRefresh = false, fit = false, silentBanner = fals
   syncUndoButtons();
   if (store.overlapHeatmap) scheduleOverlapRecompute();
   if (store.view3d) syncView3dCards(true);
+  if (store.workspaceMode === 'prep' && firstLoad) window.__lcPrepBoard?.load(store.projectId);
   engine.requestRender();
 }
 
@@ -3572,7 +4090,9 @@ function bindKeyboard() {
         else if (!$('newProjModal').hidden) $('newProjModal').hidden = true;
         else if (!$('importPsdModal').hidden) $('importPsdModal').hidden = true;
         else if (!$('homeScreen').hidden) closeHomeScreen();
+        else if (store.workspaceMode === 'prep' && window.__lcPrepBoard?.mode) window.__lcPrepBoard.closeEditorMode();
         else if (store.view3d) toggleView3d(false);
+        else if (store.charAnim?.playing) setCharAnimPlaying(false);
         else if (store.fxAnim.open) toggleFxAnimHud(false);
         else if (store.liveShake) stopLiveShake();
         else if (store.overlapHeatmap) toggleOverlapHeatmap(false);
@@ -4303,10 +4823,10 @@ function bindUiEvents() {
   window.addEventListener('blur', closeEyeContextMenu);
   $('layerTree').addEventListener('scroll', closeEyeContextMenu, { passive: true });
 
-  // 自动分层展示播放器事件绑定
+  // 自动分层展示播放器事件绑定（点击顶部「分层展示」按钮为纯开/关切换：开=展示，再点=无损退出不改图层）
   $('btnStartShowcase').onclick = () => {
     if (showcase.active) {
-      toggleShowcasePlayPause();
+      stopShowcase({ restore: true });
     } else {
       startShowcase();
     }
@@ -4388,7 +4908,7 @@ function bindUiEvents() {
   };
   $('btnOverlapClose').onclick = () => toggleOverlapHeatmap(false);
 
-  // 3D 景深爆炸展开视图 HUD 与鼠标拖拽旋转绑定
+  // 3D 景深爆炸展开视图 HUD 与真 3D 鼠标拖拽旋转绑定（单一写入源，零闪烁）
   $('btnView3d').onclick = () => toggleView3d();
   $('btnView3dClose').onclick = () => toggleView3d(false);
   $('btnView3dReset').onclick = () => {
@@ -4396,8 +4916,14 @@ function bindUiEvents() {
     store.view3dRotX = 16;
     store.view3dScale = 0.78;
     store.view3dGap = 34;
+    store.view3dPlateOpacity = 0;
+    store.view3dSlice = 0;
+    store.view3dParallax = false;
+    store.view3dDof = false;
+    store.view3dMotion = false;
+    stopView3dLoop();
     syncView3dHud();
-    updateView3dTransform();
+    syncView3dCards(false);
   };
   $('btnView3dPeel').onclick = () => {
     startShowcase({ mode: 'peel' });
@@ -4405,12 +4931,56 @@ function bindUiEvents() {
   $('view3dGapSlider').oninput = (e) => {
     store.view3dGap = Number(e.target.value) || 0;
     syncView3dHud();
-    updateView3dTransform();
+    scheduleView3dFrame(true);
   };
+  $('view3dOpacitySlider')?.addEventListener('input', (e) => {
+    store.view3dPlateOpacity = Number(e.target.value) || 0;
+    syncView3dHud();
+  });
+  $('view3dSliceSlider')?.addEventListener('input', (e) => {
+    store.view3dSlice = Number(e.target.value) || 0;
+    syncView3dHud();
+    syncView3dCards(false);
+  });
+  $('btnView3dMoveUp')?.addEventListener('click', async () => {
+    await moveSelectedLayerZOrder(-1);
+    if (store.view3d) syncView3dCards(true);
+  });
+  $('btnView3dMoveDown')?.addEventListener('click', async () => {
+    await moveSelectedLayerZOrder(1);
+    if (store.view3d) syncView3dCards(true);
+  });
+  $('btnView3dParallax')?.addEventListener('click', () => {
+    store.view3dParallax = !store.view3dParallax;
+    if (store.view3dParallax) {
+      store.view3dRotY = 0;
+      store.view3dRotX = 0;
+      store.view3dGap = Math.max(24, Number(store.view3dGap || 34));
+    } else {
+      view3dCtrl.parallaxTarget = { rx: 0, ry: 0 };
+      view3dCtrl.parallaxCur = { rx: 0, ry: 0 };
+    }
+    syncView3dHud();
+    scheduleView3dFrame(true);
+    showToast(store.view3dParallax ? '已开启 2.5D 鼠标视差（轻晃鼠标感受真 3D 景深，退出自动停止）' : '已关闭 2.5D 鼠标视差');
+  });
+  $('btnView3dDof')?.addEventListener('click', () => {
+    store.view3dDof = !store.view3dDof;
+    syncView3dHud();
+    syncView3dCards(false);
+    showToast(store.view3dDof ? '已开启按需景深虚化（选中层清晰，远处层柔焦）' : '已关闭景深虚化（0 模糊开销）');
+  });
+  $('btnView3dMotion')?.addEventListener('click', () => {
+    store.view3dMotion = !store.view3dMotion;
+    syncView3dHud();
+    scheduleView3dFrame(true);
+    showToast(store.view3dMotion ? '已开启 3D 立体错相呼吸微动' : '已关闭 3D 立体呼吸');
+  });
   const stage3d = $('stage3dOverlay');
   if (stage3d) {
     stage3d.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
+      ev.preventDefault();
       view3dCtrl.dragging = true;
       view3dCtrl.lastX = ev.clientX;
       view3dCtrl.lastY = ev.clientY;
@@ -4418,14 +4988,21 @@ function bindUiEvents() {
       stage3d.setPointerCapture?.(ev.pointerId);
     });
     stage3d.addEventListener('pointermove', (ev) => {
+      if (store.view3dParallax && !view3dCtrl.dragging) {
+        const r = stage3d.getBoundingClientRect();
+        const nx = ((ev.clientX - r.left) / Math.max(1, r.width) - 0.5) * 2;
+        const ny = ((ev.clientY - r.top) / Math.max(1, r.height) - 0.5) * 2;
+        view3dCtrl.parallaxTarget.ry = nx * 18;
+        view3dCtrl.parallaxTarget.rx = -ny * 12;
+      }
       if (!view3dCtrl.dragging) return;
       const dx = ev.clientX - view3dCtrl.lastX;
       const dy = ev.clientY - view3dCtrl.lastY;
       view3dCtrl.lastX = ev.clientX;
       view3dCtrl.lastY = ev.clientY;
-      store.view3dRotY = Math.max(-85, Math.min(85, store.view3dRotY + dx * 0.42));
-      store.view3dRotX = Math.max(-65, Math.min(65, store.view3dRotX - dy * 0.35));
-      updateView3dTransform();
+      store.view3dRotY = Math.max(-88, Math.min(88, Number(store.view3dRotY || 0) + dx * 0.42));
+      store.view3dRotX = Math.max(-75, Math.min(75, Number(store.view3dRotX || 0) - dy * 0.35));
+      scheduleView3dFrame(false);
     });
     const end3dDrag = () => {
       view3dCtrl.dragging = false;
@@ -4436,10 +5013,74 @@ function bindUiEvents() {
     stage3d.addEventListener('wheel', (ev) => {
       ev.preventDefault();
       const factor = ev.deltaY < 0 ? 1.08 : 0.92;
-      store.view3dScale = Math.max(0.32, Math.min(1.65, store.view3dScale * factor));
-      updateView3dTransform();
+      store.view3dScale = Math.max(0.32, Math.min(2.4, Number(store.view3dScale || 0.78) * factor));
+      scheduleView3dFrame(false);
     }, { passive: false });
   }
+  $('btnView3dPoster')?.addEventListener('click', async () => {
+    const layers = collectVisible3dExportLayers();
+    if (!layers.length) {
+      showToast('当前没有可见的已加载图层可供生成爆炸图');
+      return;
+    }
+    const btn = $('btnView3dPoster');
+    btn.disabled = true;
+    btn.textContent = '渲染中...';
+    try {
+      const safeName = (store.project?.title || store.projectId || 'LayerCraft').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32);
+      await export3dExplodedPoster({
+        layers,
+        cw: store.project.canvas_width || 1920,
+        ch: store.project.canvas_height || 1080,
+        rotY: store.view3dRotY ?? -34,
+        rotX: store.view3dRotX ?? 14,
+        gap: Number(store.view3dGap ?? 34),
+        plateAlpha: Number(store.view3dPlateOpacity || 0) / 100,
+        slice: Number(store.view3dSlice || 0),
+        dof: !!store.view3dDof,
+        selectedId: store.selectedId,
+        title: store.project?.title || store.projectId,
+        filenameBase: safeName,
+      });
+      showToast('已导出 2560×1440 高清「3D 爆炸分解图」PNG 海报！');
+    } catch (err) {
+      showToast(`导出爆炸图失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '导爆炸图';
+    }
+  });
+  $('btnView3dVideo')?.addEventListener('click', async () => {
+    const layers = collectVisible3dExportLayers();
+    if (!layers.length) {
+      showToast('当前没有可见的已加载图层可供录制视频');
+      return;
+    }
+    const btn = $('btnView3dVideo');
+    btn.disabled = true;
+    try {
+      const safeName = (store.project?.title || store.projectId || 'LayerCraft').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32);
+      showToast('开始录制 6 秒电影级 3D 拆图展示视频（1080p 30fps），请稍候...');
+      await record3dCinemaVideo({
+        layers,
+        cw: store.project.canvas_width || 1920,
+        ch: store.project.canvas_height || 1080,
+        gap: Number(store.view3dGap || 34),
+        plateAlpha: Number(store.view3dPlateOpacity || 0) / 100,
+        title: store.project?.title || store.projectId,
+        filenameBase: safeName,
+        onProgress: (pct) => {
+          btn.textContent = `录制 ${pct}%`;
+        },
+      });
+      showToast('6 秒电影级 3D 炫技展示视频已自动下载 (.webm)！');
+    } catch (err) {
+      showToast(`录制 3D 视频失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '录6s视频';
+    }
+  });
   const toggleSideCompare = () => {
     store.sideCompare = !store.sideCompare;
     engine?.fitToViewport(store.sideCompare ? 40 : 48);
@@ -4470,7 +5111,6 @@ function bindUiEvents() {
     }
   };
   $('btnShowcaseRestore').onclick = () => stopShowcase({ restore: true });
-  $('btnShowcaseKeepClose').onclick = () => stopShowcase({ keepAllVisible: true });
 
   $('setKeymapPreset').onchange = async (e) => {
     await settings.applyPreset(e.target.value);
@@ -4630,8 +5270,12 @@ function bindUiEvents() {
       store.versionToken = null;
       await loadProject({ isRefresh: false, fit: true });
       syncEmptyProjectGuide();
-      const notice = res.resolution_notice?.message;
-      showToast(notice ? `${notice} · 工程已创建` : `已创建新工程「${res.project_id}」，点击「规划拆层」或按 P 钢笔起抠！`, 4800);
+      window.__lcShowNewProjRouteModal?.({
+        title: res.title || res.project_id,
+        width: store.project?.canvas_width || 0,
+        height: store.project?.canvas_height || 0,
+        notice: res.resolution_notice?.message || '',
+      });
     } catch (err) {
       showToast(`创建失败：${err.message}`);
     } finally {
@@ -5082,7 +5726,12 @@ function bindUiEvents() {
           store.versionToken = null;
           await loadProject({ isRefresh: false, fit: true });
           syncEmptyProjectGuide();
-          showToast(res.resolution_notice?.message || `已创建新工程「${titleTxt}」`, 4500);
+          window.__lcShowNewProjRouteModal?.({
+            title: titleTxt,
+            width: store.project?.canvas_width || 0,
+            height: store.project?.canvas_height || 0,
+            notice: res.resolution_notice?.message || '',
+          });
         }
       } catch (err) {
         showToast(err.message);
@@ -5283,6 +5932,26 @@ function bindUiEvents() {
   $('btnZoom100').onclick = () => engine.setZoom(1.0);
   $('btnZoom250').onclick = () => engine.setZoom(2.5);
   $('btnZoom500').onclick = () => engine.setZoom(5.0);
+  const switchQuickQuality = async (q) => {
+    const labelMap = { '1440': '1080P 极速预览', '2k': '2K 流畅预览', '3072': '3K 清晰预览', '3840': '4K 超清预览', full: '1:1 原始无损满精度' };
+    await settings.update({ quality: q });
+    if (store.project) {
+      engine.syncBitmaps(store.project, resolvePreviewQuality(settings.data));
+      engine.requestRender();
+    }
+    showToast(`画布精度已切换：${labelMap[q] || q}`);
+  };
+  $('quickQualitySelect')?.addEventListener('change', (e) => {
+    switchQuickQuality(e.target.value || '2k');
+  });
+  $('btnQuickQFull')?.addEventListener('click', () => {
+    if (String(settings.data.quality) === 'full') {
+      const backQ = $('quickQualitySelect')?.value || '2k';
+      switchQuickQuality(backQ);
+    } else {
+      switchQuickQuality('full');
+    }
+  });
 
   $('btnResetOffset').onclick = resetOffsetsForSelected;
   $('btnBakeOffset').onclick = async () => {
@@ -6479,6 +7148,36 @@ async function init() {
     onCloneAnchorMissing() {
       showToast('请先按住 Alt + 点击画面设定仿制图章采样源点！');
     },
+    onCharAnimTick(perfSample, _timeSec, liveParams) {
+      const now = performance.now();
+      if (now - _lastCharTlDrawMs >= 50) {
+        _lastCharTlDrawMs = now;
+        renderCharTimelineCanvas(perfSample);
+        // 在光标跟随/表演模式下实时同步右侧 Live2D 参数滑杆读数（如 LangCore Live2D Studio！）
+        if (liveParams && store.charAnim.trackMode !== 'manual') {
+          const ax = Math.round(liveParams.angleX * 30);
+          const ay = Math.round(liveParams.angleY * 25);
+          const az = Math.round(liveParams.angleZ * 20);
+          const eo = Math.max(0, Math.min(1, 1 - liveParams.blink));
+          if ($('l2dAngleX')) $('l2dAngleX').value = String(Math.max(-30, Math.min(30, ax)));
+          if ($('l2dAngleXVal')) $('l2dAngleXVal').textContent = `${ax}°`;
+          if ($('l2dAngleY')) $('l2dAngleY').value = String(Math.max(-25, Math.min(25, ay)));
+          if ($('l2dAngleYVal')) $('l2dAngleYVal').textContent = `${ay}°`;
+          if ($('l2dAngleZ')) $('l2dAngleZ').value = String(Math.max(-20, Math.min(20, az)));
+          if ($('l2dAngleZVal')) $('l2dAngleZVal').textContent = `${az}°`;
+          if ($('l2dEyeOpen')) $('l2dEyeOpen').value = eo.toFixed(2);
+          if ($('l2dEyeOpenVal')) $('l2dEyeOpenVal').textContent = eo.toFixed(2);
+        }
+      }
+    },
+    onCharPivotSelect(layerId) {
+      if (layerId && layerId !== store.selectedId) {
+        selectNode(layerId);
+      }
+    },
+    onCharPivotChanged(layerId, name) {
+      showToast(`已微调「${name || layerId}」发根/关节支点位置`);
+    },
     onBrushStrokeCommitted(layerId, stroke) {
       const modeNameMap = {
         erase: '橡皮擦',
@@ -6520,6 +7219,7 @@ async function init() {
   });
 
   bindUiEvents();
+  initCustomSelects();
   initPanelResizers();
   initWorkspaceAndSaiPanels();
   bindKeyboard();
@@ -6906,17 +7606,80 @@ async function init() {
 // LayerCraft Studio v0.2.0 · 3 核心工作区 + 眼平视口条 + 锁透明 + 导出弹窗 + 导航器 + 系统监控
 // ============================================================================
 const WS_DEFINITIONS = [
+  { id: 'prep', label: '原画' },
   { id: 'split', label: '拆层' },
   { id: 'work', label: '修检' },
-  { id: 'fx', label: '特效' },
+  { id: 'fx', label: '动画' },
 ];
 
 function normalizeWorkspaceId(raw) {
-  if (raw === 'split' || raw === 'fx') return raw;
+  if (raw === 'prep' || raw === 'split' || raw === 'fx') return raw;
   return 'work';
 }
 
 function initWorkspaceAndSaiPanels() {
+  const prepBoard = new PrepBoardController({
+    rootEl: $('prepBoardOverlay'),
+    api: API,
+    showToast,
+    getSplitLayerCount: () => flattenTree(store.project?.tree || []).filter((l) => !l.is_original && !l.default_hidden && l.exists).length,
+    onPromotedToL00: async (meta = null) => {
+      const pid = store.projectId;
+      engine?.clearProjectBitmaps?.();
+      await loadProject({ isRefresh: false, fit: true, silentBanner: true });
+      // 把「设为 L00 终稿」纳入全局 Ctrl+Z 撤销栈，在任意工作区按 Ctrl+Z 或点顶部撤销都能立刻回档！
+      if (meta?.promotedNodeId && pid) {
+        store.undoStack.push({
+          label: `替换 L00 原画 (${meta.title || meta.promotedNodeId})`,
+          undo: async () => {
+            await API.prepUndo(pid);
+            engine?.clearProjectBitmaps?.();
+            await loadProject({ isRefresh: false, fit: true, silentBanner: true });
+            if (store.workspaceMode === 'prep') await prepBoard.load(pid);
+            showToast('已通过撤销恢复上一版 L00 原画！');
+          },
+          redo: async () => {
+            await API.prepPromoteNode(pid, meta.promotedNodeId);
+            engine?.clearProjectBitmaps?.();
+            await loadProject({ isRefresh: false, fit: true, silentBanner: true });
+            if (store.workspaceMode === 'prep') await prepBoard.load(pid);
+            showToast(`已重做替换 L00 原画 (${meta.title || meta.promotedNodeId})`);
+          },
+        });
+        syncUndoButtons();
+      }
+    },
+    onEnterSplit: () => {
+      applyWorkspaceMode('split', { persist: true });
+    },
+  });
+  window.__lcPrepBoard = prepBoard;
+
+  // 新建原图工程后引导弹窗：询问是否需要先超分/扩图/改图（跳「原画」工作台）或直接进「拆层」
+  const routeModal = $('newProjRouteModal');
+  window.__lcShowNewProjRouteModal = ({ title = '', width = 0, height = 0, notice = '' } = {}) => {
+    if (!routeModal) return;
+    const infoEl = $('newProjRouteInfo');
+    if (infoEl) {
+      const dimTxt = width && height ? `${width} × ${height}` : '已载入';
+      const needSuggest = (width > 0 && Math.max(width, height) < 2048) || (width > 0 && height > 0 && Math.abs((width / height) - (16 / 9)) > 0.15);
+      infoEl.innerHTML = `已创建原图工程 <strong>${title || store.projectId || ''}</strong>（当前尺寸 <code>${dimTxt}</code>）。`
+        + (notice ? `<div style="margin-top:4px;color:var(--warn)">${notice}</div>` : '')
+        + (needSuggest ? '<div style="margin-top:4px;color:var(--accent)">💡 提示：如需先超分放大、扩图成 16:9 或局部修手改图，建议先进入「原画」工作台定稿后再拆层。</div>' : '');
+    }
+    routeModal.hidden = false;
+  };
+  $('btnCloseNewProjRoute')?.addEventListener('click', () => { if (routeModal) routeModal.hidden = true; });
+  routeModal?.addEventListener('click', (ev) => { if (ev.target === routeModal) routeModal.hidden = true; });
+  $('btnRouteGoPrep')?.addEventListener('click', () => {
+    if (routeModal) routeModal.hidden = true;
+    applyWorkspaceMode('prep', { persist: true });
+  });
+  $('btnRouteGoSplit')?.addEventListener('click', () => {
+    if (routeModal) routeModal.hidden = true;
+    applyWorkspaceMode('split', { persist: true });
+  });
+
   const renderWorkspaceTabs = () => {
     const track = $('wsTabsTrack');
     if (!track) return;
@@ -6929,30 +7692,361 @@ function initWorkspaceAndSaiPanels() {
 
   const applyWorkspaceMode = (rawMode, { persist = true, silent = false } = {}) => {
     const id = normalizeWorkspaceId(rawMode);
-    const meta = WS_DEFINITIONS.find((w) => w.id === id) || WS_DEFINITIONS[1];
+    const meta = WS_DEFINITIONS.find((w) => w.id === id) || WS_DEFINITIONS[2];
     const prevMode = store.workspaceMode;
+
+    if (prevMode === 'fx' && meta.id !== 'fx') {
+      if (store.charAnim?.playing) setCharAnimPlaying(false, { silent: true });
+      if (store.fxAnim?.open) toggleFxAnimHud(false);
+    }
+    if (prevMode === 'prep' && meta.id !== 'prep') {
+      prepBoard.closeEditorMode();
+    }
 
     store.workspaceMode = meta.id;
     document.body.dataset.ws = meta.id;
     renderWorkspaceTabs();
 
-    if (meta.id === 'split' && ['paint', 'clone', 'eraser', 'restore', 'blur', 'pen', 'wand', 'color'].includes(store.tool)) {
-      setTool('hand');
-    }
-    if (meta.id === 'fx') {
+    if (meta.id === 'prep') {
+      if (store.view3d) toggleView3d(false);
+      if (showcase.active) stopShowcase({ restore: true, silent: true });
+      if (store.projectId) prepBoard.load(store.projectId);
+    } else if (meta.id === 'split') {
+      if (['paint', 'clone', 'eraser', 'restore', 'blur', 'pen', 'wand', 'color'].includes(store.tool)) {
+        setTool('hand');
+      }
+      window.__lcRefreshLocalEngines?.({ silent: true });
+    } else if (meta.id === 'fx') {
       toggleFxAnimHud(true);
-    } else if (prevMode === 'fx' && store.fxAnim?.open) {
-      toggleFxAnimHud(false);
+      syncCharAnimHud();
     }
 
     if (persist) settings.update({ workspaceMode: meta.id });
 
     requestAnimationFrame(() => {
-      engine?.resize?.();
-      engine?.requestRender?.();
+      if (meta.id !== 'prep') {
+        engine?.resize?.();
+        // 从全屏前置画布切回 2D 画布时重新适配视口，避免保留之前 0×0 时的极小缩放率
+        if (prevMode === 'prep') engine?.fitToViewport?.(48);
+        engine?.requestRender?.();
+      } else {
+        prepBoard.fitView();
+      }
     });
     if (!silent) showToast(`已切换至「${meta.label}」工作区`);
   };
+
+  // 动画工作台子页签（人物动态测试 | 特效层序列帧）与全部 Spine/Live2D 控件绑定
+  const switchAnimSubTab = (tabName) => {
+    const isChar = tabName !== 'fx';
+    $('btnAnimTabChar')?.classList.toggle('active', isChar);
+    $('btnAnimTabFx')?.classList.toggle('active', !isChar);
+    if ($('animPaneChar')) $('animPaneChar').hidden = !isChar;
+    if ($('animPaneFx')) $('animPaneFx').hidden = isChar;
+  };
+  $('btnAnimTabChar')?.addEventListener('click', () => switchAnimSubTab('char'));
+  $('btnAnimTabFx')?.addEventListener('click', () => switchAnimSubTab('fx'));
+
+  $('btnCharAnimToggle')?.addEventListener('click', () => {
+    setCharAnimPlaying(!store.charAnim.playing);
+  });
+  document.querySelectorAll('.l2d-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.l2dMode || 'cursor';
+      store.charAnim.trackMode = m;
+      if (m === 'cursor') store.charAnim.preset = 'live2d_mouse';
+      else if (m === 'manual') store.charAnim.preset = 'manual_rig';
+      else if (store.charAnim.preset === 'live2d_mouse' || store.charAnim.preset === 'manual_rig') {
+        store.charAnim.preset = 'spine_idle';
+      }
+      syncCharAnimHud();
+      if (!store.charAnim.playing) setCharAnimPlaying(true, { silent: true });
+      else engine?.requestRender();
+      const labels = { cursor: 'Live2D 光标跟随（移鼠标跟头追眼，点击眨眼，拖拽甩发）', demo: '自动关键帧表演', manual: '手动调参模式' };
+      showToast(`已切换：${labels[m] || m}`);
+    });
+  });
+  document.querySelectorAll('.l2d-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.l2dAct;
+      const ca = store.charAnim;
+      if (!ca.playing) setCharAnimPlaying(true, { silent: true });
+      const nowSec = (performance.now() - (ca.t0 || 0)) * 0.001;
+      if (act === 'blink') {
+        charSpringBank.triggerTapReaction(nowSec);
+        showToast('触发一次灵动眨眼 + 头发微弹');
+      } else if (act === 'look_left') {
+        ca.trackMode = 'manual';
+        ca.preset = 'manual_rig';
+        ca.paramAngleX = -22;
+        ca.paramAngleY = 5;
+        ca.paramAngleZ = -7;
+        ca.paramEyeX = -0.8;
+        ca.paramEyeOpen = 1.0;
+        charSpringBank.injectDragImpulse(160, 0);
+      } else if (act === 'look_right') {
+        ca.trackMode = 'manual';
+        ca.preset = 'manual_rig';
+        ca.paramAngleX = 22;
+        ca.paramAngleY = 6;
+        ca.paramAngleZ = 8;
+        ca.paramEyeX = 0.8;
+        ca.paramEyeOpen = 1.0;
+        charSpringBank.injectDragImpulse(-160, 0);
+      } else if (act === 'reset') {
+        ca.paramAngleX = 0;
+        ca.paramAngleY = 0;
+        ca.paramAngleZ = 0;
+        ca.paramEyeX = 0;
+        ca.paramEyeY = 0;
+        ca.paramEyeOpen = 1.0;
+        ca.trackMode = 'cursor';
+        ca.preset = 'live2d_mouse';
+        charSpringBank.reset();
+      }
+      syncCharAnimHud();
+      engine?.requestRender();
+    });
+  });
+  const bindL2dSlider = (id, field) => {
+    $(id)?.addEventListener('input', (e) => {
+      const ca = store.charAnim;
+      ca.trackMode = 'manual';
+      ca.preset = 'manual_rig';
+      ca[field] = Number(e.target.value);
+      if (!ca.playing) setCharAnimPlaying(true, { silent: true });
+      syncCharAnimHud();
+      engine?.requestRender();
+    });
+  };
+  bindL2dSlider('l2dAngleX', 'paramAngleX');
+  bindL2dSlider('l2dAngleY', 'paramAngleY');
+  bindL2dSlider('l2dAngleZ', 'paramAngleZ');
+  bindL2dSlider('l2dEyeOpen', 'paramEyeOpen');
+
+  $('charAnimPresetSel')?.addEventListener('change', (e) => {
+    const key = e.target.value || 'live2d_mouse';
+    store.charAnim.preset = key;
+    const p = CHAR_PRESETS[key];
+    if (p?.mode) store.charAnim.trackMode = p.mode;
+    if (p?.defaultParticles !== undefined) store.charAnim.particles = p.defaultParticles;
+    if (p?.perfKey) store.charAnim.perfKey = p.perfKey;
+    if (p?.stiffness != null) store.charAnim.stiffness = p.stiffness;
+    if (p?.damping != null) store.charAnim.damping = p.damping;
+    charSpringBank.reset();
+    syncCharAnimHud();
+    if (!store.charAnim.playing) setCharAnimPlaying(true);
+    else engine?.requestRender();
+  });
+  $('btnCharShowWireframe')?.addEventListener('click', () => {
+    store.charAnim.showWireframe = !store.charAnim.showWireframe;
+    syncCharAnimHud();
+    engine?.requestRender();
+    showToast(store.charAnim.showWireframe ? '已开启 WebGL2 4×4 贝塞尔连续网格线框透视' : '已关闭网格线框');
+  });
+  $('charAnimBodyAmpSlider')?.addEventListener('input', (e) => {
+    store.charAnim.bodyAmp = Number(e.target.value);
+    syncCharAnimHud();
+    engine?.requestRender();
+  });
+  $('charAnimSpeedSlider')?.addEventListener('input', (e) => {
+    store.charAnim.speed = Number(e.target.value) || 1.0;
+    syncCharAnimHud();
+    engine?.requestRender();
+  });
+  $('charAnimAmpSlider')?.addEventListener('input', (e) => {
+    store.charAnim.amp = Number(e.target.value);
+    syncCharAnimHud();
+    engine?.requestRender();
+  });
+  $('charAnimHairAmpSlider')?.addEventListener('input', (e) => {
+    store.charAnim.hairAmp = Number(e.target.value);
+    syncCharAnimHud();
+    engine?.requestRender();
+  });
+  $('charAnimStiffSlider')?.addEventListener('input', (e) => {
+    store.charAnim.stiffness = Number(e.target.value) || 26;
+    syncCharAnimHud();
+    engine?.requestRender();
+  });
+  $('charAnimDampSlider')?.addEventListener('input', (e) => {
+    store.charAnim.damping = Number(e.target.value) || 4.8;
+    syncCharAnimHud();
+    engine?.requestRender();
+  });
+  $('btnCharShowRig')?.addEventListener('click', () => {
+    store.charAnim.showRig = !store.charAnim.showRig;
+    syncCharAnimHud();
+    engine?.requestRender();
+    showToast(store.charAnim.showRig ? '已开启红蓝骨架与支点视图（红=刚性骨架 · 蓝=物理弹簧，可直接拖拽白圈改发根）' : '已隐藏红蓝骨架叠加');
+  });
+  $('btnCharShowDepth')?.addEventListener('click', () => {
+    store.charAnim.showDepthMap = !store.charAnim.showDepthMap;
+    syncCharAnimHud();
+    engine?.requestRender();
+    showToast(store.charAnim.showDepthMap ? '已开启 2.5D 深浅热力图（蓝=远后脑 → 红=近前景）' : '已关闭深浅热力图');
+  });
+  $('btnCharToggleTimeline')?.addEventListener('click', () => {
+    store.charAnim.timelineOpen = !store.charAnim.timelineOpen;
+    syncCharAnimHud();
+  });
+  $('btnCharTlClose')?.addEventListener('click', () => {
+    store.charAnim.timelineOpen = false;
+    syncCharAnimHud();
+  });
+  $('btnCharResetPivots')?.addEventListener('click', () => {
+    store.charAnim.customPivots = {};
+    engine?.requestRender();
+    showToast('已复位全部发根与关节支点为自动计算位置');
+  });
+  document.querySelectorAll('.char-tl-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pk = btn.dataset.perfKey || 'idle';
+      store.charAnim.perfKey = pk;
+      charSpringBank.reset();
+      syncCharAnimHud();
+      engine?.requestRender();
+      showToast(`已切换表演脚本：${btn.textContent.trim()}`);
+    });
+  });
+  $('btnCharTlReset')?.addEventListener('click', () => {
+    const pk = store.charAnim.perfKey || 'idle';
+    if (store.charAnim.customTracks) delete store.charAnim.customTracks[pk];
+    charSpringBank.reset();
+    syncCharAnimHud();
+    engine?.requestRender();
+    showToast('已重置当前表演关键帧曲线');
+  });
+  // 交互式点击/拖拽表演关键帧时间轴：点击任意轨道插入/微调关键帧，或点弹簧行拖动播放头！
+  const tlCanvas = $('charTimelineCanvas');
+  if (tlCanvas) {
+    const applyTlPointer = (ev) => {
+      const rect = tlCanvas.getBoundingClientRect();
+      const xFrac = Math.max(0.02, Math.min(0.98, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+      const yFrac = Math.max(0, Math.min(0.999, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+      const rows = PERF_TRACK_META.length + 1;
+      const rowIdx = Math.floor(yFrac * rows);
+      const ca = store.charAnim;
+      const pk = ca.perfKey || CHAR_PRESETS[ca.preset || 'spine_idle']?.perfKey || 'idle';
+
+      // 点在最底行（弹簧实测波形）或按住 Alt：直接拖动播放头实时预览任意帧姿态！
+      if (rowIdx >= PERF_TRACK_META.length || ev.altKey) {
+        const dur = (getActivePerformance(ca).duration) || 6.0;
+        ca.pausedTimeSec = xFrac * dur;
+        if (ca.playing) {
+          ca.t0 = performance.now() - ca.pausedTimeSec * 1000;
+        }
+        renderCharTimelineCanvas(evaluatePerformanceFrame(ca, ca.pausedTimeSec));
+        engine?.requestRender();
+        return;
+      }
+
+      const trMeta = PERF_TRACK_META[rowIdx];
+      const localY = (yFrac * rows) - rowIdx; // 0(top) .. 1(bottom)
+      const nextVal = trMeta.key === 'blink'
+        ? Math.max(0, Math.min(1, 1 - localY))
+        : Math.max(-1, Math.min(1, (0.5 - localY) * 2.1));
+
+      if (!ca.customTracks) ca.customTracks = {};
+      if (!ca.customTracks[pk]) {
+        const base = DEFAULT_PERF_KEYFRAMES[pk] || DEFAULT_PERF_KEYFRAMES.idle;
+        ca.customTracks[pk] = structuredClone(base);
+      }
+      const pts = ca.customTracks[pk].tracks[trMeta.key] || [[0, 0], [1, 0]];
+      // 找最近的关键帧点（0.055 范围内直接拖动更新，否则插入新关键帧）
+      let bestI = -1;
+      let bestD = 0.055;
+      for (let i = 1; i < pts.length - 1; i++) {
+        const d = Math.abs(pts[i][0] - xFrac);
+        if (d < bestD) { bestD = d; bestI = i; }
+      }
+      if (bestI >= 0) {
+        pts[bestI][0] = +xFrac.toFixed(3);
+        pts[bestI][1] = +nextVal.toFixed(3);
+      } else {
+        pts.push([+xFrac.toFixed(3), +nextVal.toFixed(3)]);
+        pts.sort((a, b) => a[0] - b[0]);
+      }
+      renderCharTimelineCanvas();
+      engine?.requestRender();
+    };
+    let tlDragging = false;
+    tlCanvas.addEventListener('pointerdown', (ev) => {
+      tlDragging = true;
+      tlCanvas.setPointerCapture?.(ev.pointerId);
+      applyTlPointer(ev);
+    });
+    tlCanvas.addEventListener('pointermove', (ev) => {
+      if (tlDragging) applyTlPointer(ev);
+    });
+    const endTlDrag = () => { tlDragging = false; };
+    tlCanvas.addEventListener('pointerup', endTlDrag);
+    tlCanvas.addEventListener('pointercancel', endTlDrag);
+  }
+  $('charAnimParticleSel')?.addEventListener('change', (e) => {
+    store.charAnim.particles = e.target.value || 'none';
+    syncCharAnimHud();
+    engine?.requestRender();
+  });
+  $('charAnimRoleSel')?.addEventListener('change', (e) => {
+    const lid = store.selectedId;
+    if (!lid) return;
+    const v = e.target.value || 'auto';
+    if (v === 'auto') delete store.charAnim.roleOverrides[lid];
+    else store.charAnim.roleOverrides[lid] = v;
+    syncCharAnimHud();
+    engine?.requestRender();
+  });
+  $('btnCharAnimResetRoles')?.addEventListener('click', () => {
+    store.charAnim.roleOverrides = {};
+    syncCharAnimHud();
+    engine?.requestRender();
+    showToast('已恢复全部图层自动骨骼通道识别');
+  });
+  $('btnCharAnimRecord')?.addEventListener('click', async () => {
+    const btn = $('btnCharAnimRecord');
+    const flatBottomUp = flattenTree(store.project?.tree || [])
+      .filter((l) => l.exists && !l.is_original && !l.default_hidden)
+      .reverse();
+    const layers = [];
+    for (const l of flatBottomUp) {
+      const st = computeEffectiveLayerStyle(l.id);
+      if (st.hidden) continue;
+      const bmp = engine?.bitmaps?.get(l.id)?.bitmap || null;
+      if (!bmp) continue;
+      const ancs = findAncestors(store.project?.tree || [], l.id) || [];
+      layers.push({
+        layer: l,
+        folderPath: ancs.map((a) => a.name || '').join(' '),
+        bitmap: bmp,
+        opacity: st.opacity,
+        blendMode: st.blendMode || 'normal',
+      });
+    }
+    if (!layers.length) {
+      showToast('当前没有可见的已加载拆分图层可供录制');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const safeName = (store.project?.title || store.projectId || 'LayerCraft').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32);
+      showToast('正在录制 6 秒高清人物动态展示视频（1080p 30fps），请稍候...');
+      await recordCharAnimVideo({
+        layers,
+        cw: store.project.canvas_width || 1920,
+        ch: store.project.canvas_height || 1080,
+        animState: store.charAnim,
+        filenameBase: safeName,
+        onProgress: (pct) => { btn.textContent = `录制中 ${pct}%`; },
+      });
+      showToast('6 秒高清人物动态展示视频已自动下载 (.webm)！');
+    } catch (err) {
+      showToast(`录制动态视频失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '录制 6s 高清动态展示 (WebM)';
+    }
+  });
 
   $('wsTabsTrack')?.querySelectorAll('.ws-tab').forEach((btn) => {
     btn.onclick = () => applyWorkspaceMode(btn.dataset.wsTab, { persist: true });
@@ -7035,6 +8129,147 @@ function initWorkspaceAndSaiPanels() {
     setTool('pen');
   });
 
+  // 4b. 本地零成本引擎（See-Through Fast / ComfyUI）自动探测与一键调用
+  let _lastLocalEngines = null;
+  const refreshLocalEnginesStatus = async ({ silent = false } = {}) => {
+    const bSt = $('badgeSeeThrough');
+    const bCf = $('badgeComfyLocal');
+    const savedUrl = localStorage.getItem('lc_comfy_url_v1') || 'http://127.0.0.1:8188';
+    try {
+      const res = await API.getLocalEngines(savedUrl);
+      if (!res?.ok) return;
+      _lastLocalEngines = res;
+      const st = res.seethrough || {};
+      const cf = res.comfyui || {};
+      if (bSt) {
+        bSt.className = `eng-pill ${st.ready ? 'ready' : (st.installed ? 'warn' : '')}`;
+        bSt.textContent = st.ready
+          ? '✓ See-Through 就绪'
+          : (st.installed ? 'See-Through 缺权重' : '未检测到 See-Through');
+        bSt.title = st.dir ? `本地目录：${st.dir}` : '未在本机发现 see-through-fast';
+      }
+      if (bCf) {
+        bCf.className = `eng-pill ${cf.running ? 'ready' : (cf.installed ? 'warn' : '')}`;
+        bCf.textContent = cf.running
+          ? `✓ ComfyUI 在线${cf.vram_total_gb ? ` (${cf.vram_total_gb}G)` : ''}`
+          : (cf.installed ? 'ComfyUI 已装(未启动)' : 'ComfyUI 未连接');
+        bCf.title = cf.running
+          ? `${cf.url} · ${cf.gpu || 'GPU'} · 剩余显存 ${cf.vram_free_gb}G`
+          : (cf.installed_dir ? `已发现本机安装目录：${cf.installed_dir}（启动后自动在线）` : `地址：${cf.url}`);
+      }
+      if (!silent) {
+        showToast(`探测完成：See-Through ${st.ready ? '就绪' : '未就绪'} · ComfyUI ${cf.running ? '在线' : (cf.installed ? '已安装未启动' : '未连接')}`);
+      }
+    } catch (err) {
+      if (!silent) showToast(`本地引擎探测失败：${err.message}`);
+    }
+  };
+  window.__lcRefreshLocalEngines = refreshLocalEnginesStatus;
+  $('scBtnPingLocalEngines')?.addEventListener('click', () => refreshLocalEnginesStatus({ silent: false }));
+
+  $('scBtnRunSeeThrough')?.addEventListener('click', async () => {
+    if (!store.projectId) {
+      showToast('请先打开或新建一个工程');
+      return;
+    }
+    const mode = $('seethroughModeSel')?.value || 'nf4_1280';
+    const btn = $('scBtnRunSeeThrough');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await API.runSeeThroughSplit(store.projectId, mode);
+      if (!res?.ok) {
+        showToast(res?.error || '启动 See-Through 失败');
+        return;
+      }
+      if ($('liveSplitHud')) $('liveSplitHud').hidden = false;
+      if ($('liveSplitText')) $('liveSplitText').textContent = 'See-Through 本地推理拆层中...';
+      showToast('已启动本机 See-Through Fast 全自动拆层（免 API，完成后自动导入透明图层）！');
+      window.__lcPollSplitStatus?.();
+    } catch (err) {
+      showToast(`启动 See-Through 失败：${err.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  const openComfySplitModal = async () => {
+    const modal = $('comfySplitModal');
+    if (!modal) return;
+    const savedUrl = localStorage.getItem('lc_comfy_url_v1') || 'http://127.0.0.1:8188';
+    const savedWf = localStorage.getItem('lc_comfy_split_wf_v1') || '';
+    if ($('comfySplitUrlInp')) $('comfySplitUrlInp').value = savedUrl;
+    if ($('comfySplitWorkflowTa')) $('comfySplitWorkflowTa').value = savedWf;
+    modal.hidden = false;
+    await runComfySplitPing(true);
+  };
+
+  const runComfySplitPing = async (quiet = false) => {
+    const url = ($('comfySplitUrlInp')?.value || 'http://127.0.0.1:8188').trim();
+    localStorage.setItem('lc_comfy_url_v1', url);
+    const box = $('comfySplitStatusBox');
+    if (box) box.textContent = `正在检测 ${url} ...`;
+    try {
+      const res = await API.pingComfyUI(url);
+      const cf = res?.comfyui || {};
+      if (cf.running) {
+        if (box) {
+          box.innerHTML = `<span style="color:#34d399;font-weight:700">✓ ComfyUI 已在线连接</span>（${cf.url}）<br>显卡：${cf.gpu || '已识别'} · 显存剩余 ${cf.vram_free_gb}G / ${cf.vram_total_gb}G · PyTorch ${cf.pytorch || '-'}`;
+        }
+      } else if (cf.installed) {
+        if (box) {
+          box.innerHTML = `<span style="color:#fbbf24;font-weight:700">⚡ 已检测到本机 ComfyUI 安装目录</span>：<code>${cf.installed_dir}</code><br>当前端口 <code>${cf.url}</code> 尚未启动，请先双击启动 ComfyUI 后再点「检测连接」。`;
+        }
+      } else {
+        if (box) {
+          box.innerHTML = `<span style="color:#f87171;font-weight:700">✕ 未连接到 ComfyUI</span>（${cf.url}）<br>${cf.error || '请确认服务已启动且端口一致。'}`;
+        }
+      }
+      refreshLocalEnginesStatus({ silent: true });
+      if (!quiet) showToast(cf.running ? 'ComfyUI 连接成功！' : 'ComfyUI 当前未运行');
+    } catch (err) {
+      if (box) box.textContent = `连接检测失败：${err.message}`;
+    }
+  };
+
+  $('scBtnComfySplit')?.addEventListener('click', () => openComfySplitModal());
+  $('btnCloseComfySplitModal')?.addEventListener('click', () => { if ($('comfySplitModal')) $('comfySplitModal').hidden = true; });
+  $('comfySplitModal')?.addEventListener('click', (e) => { if (e.target === $('comfySplitModal')) $('comfySplitModal').hidden = true; });
+  $('btnComfySplitPing')?.addEventListener('click', () => runComfySplitPing(false));
+  $('btnComfySplitSave')?.addEventListener('click', () => {
+    localStorage.setItem('lc_comfy_url_v1', ($('comfySplitUrlInp')?.value || 'http://127.0.0.1:8188').trim());
+    localStorage.setItem('lc_comfy_split_wf_v1', $('comfySplitWorkflowTa')?.value || '');
+    showToast('已保存本地 ComfyUI 地址与拆层工作流 JSON');
+  });
+  $('btnComfySplitRun')?.addEventListener('click', async () => {
+    if (!store.projectId) { showToast('请先打开工程'); return; }
+    const url = ($('comfySplitUrlInp')?.value || 'http://127.0.0.1:8188').trim();
+    const workflow = ($('comfySplitWorkflowTa')?.value || '').trim();
+    localStorage.setItem('lc_comfy_url_v1', url);
+    localStorage.setItem('lc_comfy_split_wf_v1', workflow);
+    if (!workflow) {
+      showToast('请先粘贴 ComfyUI 的 API Workflow JSON（Export API 格式）');
+      return;
+    }
+    const btn = $('btnComfySplitRun');
+    if (btn) { btn.disabled = true; btn.textContent = 'ComfyUI 推理中...'; }
+    try {
+      const res = await API.runComfyUiSplit(store.projectId, { url, workflow });
+      if (!res?.ok) {
+        showToast(`ComfyUI 执行失败：${res?.error || '未知错误'}`);
+        return;
+      }
+      if ($('comfySplitModal')) $('comfySplitModal').hidden = true;
+      await loadProject({ isRefresh: false });
+      showToast(`ComfyUI 完成！已自动导入 ${res.imported_count} 个透明图层到当前工程`);
+    } catch (err) {
+      showToast(`ComfyUI 执行失败：${err.message}`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '运行工作流并导入图层'; }
+    }
+  });
+  // 初始化后静默探测一次本机引擎状态
+  setTimeout(() => refreshLocalEnginesStatus({ silent: true }), 900);
+
   // 5. 暗房安全型特殊视图退出浮标 (#activeModeExitBar)
   window.__lcSyncActiveModeExitBar = () => {
     const bar = $('activeModeExitBar');
@@ -7051,13 +8286,21 @@ function initWorkspaceAndSaiPanels() {
         },
       });
     }
+    if (showcase.active) {
+      const total = getShowcaseTotalSteps();
+      chips.push({ label: `分层展示 ${showcase.step}/${total}`, onExit: () => stopShowcase({ restore: true }) });
+    }
+    if (qcGate?.active) chips.push({ label: '4步全检', onExit: () => stopQcGate() });
     if (store.view3d) chips.push({ label: '3D 景深展开', onExit: () => toggleView3d(false) });
-    if (store.sideCompare) chips.push({ label: '并排原画比对', onExit: () => $('btnSideCompare')?.click() });
+    if (store.sideCompare && (!showcase.active || showcase.backup?.sideCompare)) {
+      chips.push({ label: '并排原画比对', onExit: () => $('btnSideCompare')?.click() });
+    }
     if (!store.sideCompare && store.viewMode === 'wipe') chips.push({ label: '卷帘对比', onExit: () => setViewMode('onion') });
     if (['black', 'white', 'green'].includes(store.viewMode)) {
       const nm = store.viewMode === 'black' ? '纯黑盲审底' : (store.viewMode === 'white' ? '纯白盲审底' : '亮绿盲审底');
       chips.push({ label: nm, onExit: () => setViewMode('onion') });
     }
+    if (store.charAnim?.playing) chips.push({ label: '人物动态测试', onExit: () => setCharAnimPlaying(false) });
     if (store.liveShake) chips.push({ label: '微动巡检', onExit: () => stopLiveShake() });
     if (store.overlapHeatmap) chips.push({ label: '重叠透视镜', onExit: () => toggleOverlapHeatmap(false) });
     if (store.soloTargetId) chips.push({ label: `独显 ${store.soloTargetId}`, onExit: () => $('btnExitSolo')?.click() });

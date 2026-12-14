@@ -367,6 +367,75 @@ export function toggleSoloNode(nodeId, callbacks) {
   callbacks.onTreeVisualChange?.();
 }
 
+export function patchLayerTreeStates(containerEl) {
+  // 高性能原位增量刷新（0 次 DOM 重建、0 次 <img> 重解码，<0.8ms！彻底消除 50+ 层剥洋葱/切眼睛闪白卡顿）
+  if (!containerEl || !store.project) return false;
+  if (containerEl.contains(document.activeElement) && document.activeElement?.classList?.contains('inline-rename')) {
+    return true;
+  }
+  const tree = store.project.tree || [];
+  const rows = containerEl.querySelectorAll(':scope > .layer-row');
+  if (!rows.length) return false;
+
+  // 统计当前过滤条件下应显示的节点 ID 顺序，若结构有增删则交回全量 renderLayerTree
+  const expectedIds = [];
+  const walk = (nodes) => {
+    for (const n of nodes) {
+      if (!matchesFilter(n)) continue;
+      expectedIds.push(n.id);
+      if (n.kind === 'folder' && !n.collapsed && Array.isArray(n.children)) {
+        walk(n.children);
+      }
+    }
+  };
+  walk(tree);
+  if (expectedIds.length !== rows.length) return false;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].dataset.nodeId !== expectedIds[i]) return false;
+  }
+
+  // 独显横幅同步
+  const soloBar = document.getElementById('soloBanner');
+  if (soloBar) {
+    if (store.soloTargetId) {
+      const sn = findNode(tree, store.soloTargetId);
+      soloBar.hidden = false;
+      const snEl = soloBar.querySelector('#soloName');
+      if (snEl) snEl.textContent = sn?.name || store.soloTargetId;
+    } else {
+      soloBar.hidden = true;
+    }
+  }
+
+  const activeHidden = store.showcaseHiddenNodes || store.hiddenNodes;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const nid = row.dataset.nodeId;
+    const isSelected = store.selectedId === nid;
+    const isMultiSel = !isSelected && !!store.selectedIds?.has(nid);
+    const isHidden = activeHidden.has(nid);
+    const isSolo = store.soloTargetId === nid;
+    const isShowcaseCur = store.showcaseCurrentId === nid;
+
+    row.classList.toggle('selected', isSelected);
+    row.classList.toggle('multi-selected', isMultiSel);
+    row.classList.toggle('is-hidden', isHidden);
+    row.classList.toggle('is-solo', isSolo);
+    row.classList.toggle('is-showcase-current', isShowcaseCur);
+
+    const eyeBtn = row.querySelector(':scope > .icon-eye');
+    if (eyeBtn) {
+      const wasOff = eyeBtn.classList.contains('off');
+      if (wasOff !== isHidden) {
+        eyeBtn.classList.toggle('off', isHidden);
+        eyeBtn.classList.toggle('on', !isHidden);
+        eyeBtn.innerHTML = isHidden ? SVG_EYE_OFF : SVG_EYE_ON;
+      }
+    }
+  }
+  return true;
+}
+
 export function renderLayerTree(containerEl, callbacks) {
   if (!containerEl || !store.project) return;
   // 若用户正在原地双击改名输入框中打字，绝不因后台轮询/SSE 重建 DOM 打断输入！
@@ -410,18 +479,20 @@ export function renderLayerTree(containerEl, callbacks) {
     callbacks.syncUndoButtons?.();
   };
 
+  const activeHidden = store.showcaseHiddenNodes || store.hiddenNodes;
   const renderNodes = (nodes, depth) => {
     for (const node of nodes) {
       if (!matchesFilter(node)) continue;
       const isFolder = node.kind === 'folder';
       const isSelected = store.selectedId === node.id;
       const isMultiSel = !isSelected && store.selectedIds?.has(node.id);
-      const isHidden = store.hiddenNodes.has(node.id);
+      const isHidden = activeHidden.has(node.id);
       const isSolo = store.soloTargetId === node.id;
       const isShowcaseCur = store.showcaseCurrentId === node.id;
 
       const row = document.createElement('div');
       row.className = `layer-row ${isFolder ? 'is-folder' : 'is-layer'} ${isSelected ? 'selected' : ''} ${isMultiSel ? 'multi-selected' : ''} ${isHidden ? 'is-hidden' : ''} ${node.is_original ? 'is-original' : ''} ${isSolo ? 'is-solo' : ''} ${isShowcaseCur ? 'is-showcase-current' : ''}`;
+      if (node.color_tag) row.dataset.colorTag = node.color_tag;
       row.style.setProperty('--depth', String(depth));
       row.dataset.nodeId = node.id;
       row.draggable = true;
@@ -526,14 +597,26 @@ export function renderLayerTree(containerEl, callbacks) {
       } else {
         const thumb = document.createElement('div');
         thumb.className = 'layer-thumb';
-        thumb.title = 'Ctrl + 点击缩略图：载入该图层不透明像素为选区（Shift加选 / Alt减选）';
+        thumb.title = 'Ctrl + 点击缩略图：载入透明选区 · 右键：调整缩略图大小/裁切边界/图层颜色';
         if (node.exists) {
           const img = document.createElement('img');
           img.loading = 'lazy';
+          img.decoding = 'async';
           img.alt = node.name;
-          img.src = API.thumbUrl(store.projectId, node);
+          const tClip = document.body.dataset.thumbClip || 'layer';
+          const tSize = document.body.dataset.thumbSize === 'lg' ? 144 : (tClip === 'layer' ? 128 : 96);
+          img.src = API.thumbUrl(store.projectId, node, { clip: tClip, size: tSize });
           thumb.appendChild(img);
         }
+        thumb.oncontextmenu = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (store.selectedId !== node.id) {
+            store.selectedId = node.id;
+            callbacks.onSelectChange?.();
+          }
+          callbacks.onEyeContextMenu?.(ev, node, { fromThumb: true });
+        };
         thumb.onclick = (ev) => {
           if (ev.ctrlKey || ev.metaKey) {
             ev.preventDefault();

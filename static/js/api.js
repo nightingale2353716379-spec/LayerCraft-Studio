@@ -434,8 +434,10 @@ export const API = {
     return r.json();
   },
 
-  thumbUrl(projectId, layer) {
-    return `/api/project/${encodeURIComponent(projectId)}/thumb/${encodeURIComponent(layer.id)}?fmt=webp&v=${Math.floor(layer.mtime || 0)}`;
+  thumbUrl(projectId, layer, opts = {}) {
+    const clip = opts.clip === 'layer' ? 'layer' : 'document';
+    const size = Number(opts.size) || (clip === 'layer' ? 128 : 96);
+    return `/api/project/${encodeURIComponent(projectId)}/thumb/${encodeURIComponent(layer.id)}?fmt=webp&clip=${clip}&size=${size}&v=${Math.floor(layer.mtime || 0)}`;
   },
 
   subscribeEvents(onEvent) {
@@ -463,5 +465,117 @@ export const API = {
       closed = true;
       if (es) es.close();
     };
+  },
+
+  // --- 「前置」无限节点画布 API（超分 / 扩图 / 局部重绘 / ComfyUI / 设为 L00） ---
+  prepNodeImageUrl(projectId, nodeId, q = 'preview', v = 0) {
+    return `/api/v1/projects/${encodeURIComponent(projectId)}/prep/node/${encodeURIComponent(nodeId)}/image?q=${encodeURIComponent(q)}&v=${v}`;
+  },
+
+  async prepGetBoard(projectId) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/prep/board`);
+    const d = await r.json();
+    if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
+  },
+
+  async prepSaveLayout(projectId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/prep/board/layout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
+  },
+
+  async prepUploadNode(projectId, file, parentId = 'root', pos = null) {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (parentId) fd.append('parent_id', parentId);
+    if (pos?.standalone) fd.append('standalone', '1');
+    if (pos && Number.isFinite(pos.x)) fd.append('x', String(pos.x));
+    if (pos && Number.isFinite(pos.y)) fd.append('y', String(pos.y));
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/prep/node/upload`, {
+      method: 'POST',
+      body: fd,
+    });
+    const d = await r.json();
+    if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
+  },
+
+  async prepRunNode(projectId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/prep/node/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
+  },
+
+  async prepOutpaintTemplate(projectId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/prep/outpaint`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, mode: 'template' }),
+    });
+    const d = await r.json();
+    if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
+  },
+
+  async prepPromoteNode(projectId, nodeId) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/prep/node/${encodeURIComponent(nodeId)}/promote`, {
+      method: 'POST',
+    });
+    const d = await r.json();
+    if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
+  },
+
+  async prepUndo(projectId) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/prep/undo`, {
+      method: 'POST',
+    });
+    const d = await r.json();
+    if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
+  },
+
+  async getLocalEngines(comfyUrl = '') {
+    const qs = comfyUrl ? `?comfy_url=${encodeURIComponent(comfyUrl)}` : '';
+    const r = await fetch(`/api/v1/local-engines${qs}`, { cache: 'no-store' });
+    return parseJsonSafe(r);
+  },
+
+  async pingComfyUI(url = 'http://127.0.0.1:8188') {
+    const r = await fetch('/api/v1/local-engines/comfyui/ping', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    return parseJsonSafe(r);
+  },
+
+  async runSeeThroughSplit(projectId, mode = 'nf4_1280') {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/run-seethrough`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    return parseJsonSafe(r);
+  },
+
+  async runComfyUiSplit(projectId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/run-comfyui-split`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(r);
   },
 };
