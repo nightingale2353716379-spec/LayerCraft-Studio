@@ -3789,30 +3789,190 @@ body.is-home-open .ut-editor-only { display: none !important; }
   font-weight: 600 !important;
 }
 
-/* --- AI 拆层工作区专属：左侧大号 AI 拆层流水线控制台（与「精修」泾渭分明！） --- */
-.split-console-pane {
+/* --- 可停靠 / 可悬浮 / 可拖拽调宽 / 可收缩的专业工作区控制台（AI 拆层台 & 逐层巡检台共用） --- */
+.dock-console-pane {
+  position: relative;
   display: none;
-  width: 282px;
+  width: var(--console-w, 282px);
   background: var(--bg-surface);
   border-right: 1px solid var(--border);
+  flex-direction: column;
+  order: 1;
+  min-height: 0;
+}
+.console-inner {
+  flex: 1;
+  min-height: 0;
   padding: 12px;
+  display: flex;
   flex-direction: column;
   gap: 10px;
   overflow-y: auto;
-  order: 1;
 }
-body[data-ws="split"] .tool-dock {
+.console-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -3px;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 12;
+}
+.console-resizer:hover,
+.console-resizer.dragging {
+  background: rgba(62, 163, 125, 0.45);
+}
+.console-collapsed-rail {
+  display: none;
+  width: 32px;
+  height: 100%;
+  padding: 12px 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-2);
+  writing-mode: vertical-rl;
+  letter-spacing: 0.08em;
+}
+.console-collapsed-rail:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+.dock-console-pane.collapsed {
+  width: 32px !important;
+}
+.dock-console-pane.collapsed .console-inner,
+.dock-console-pane.collapsed .console-resizer {
   display: none !important;
 }
-body[data-ws="split"] .split-console-pane {
+.dock-console-pane.collapsed .console-collapsed-rail {
   display: flex;
 }
-body[data-ws="split"][data-layout="ps"] .workspace {
-  grid-template-columns: 282px minmax(220px, 1fr) auto auto auto;
+.dock-console-pane.is-floating {
+  position: fixed !important;
+  z-index: 48;
+  height: auto !important;
+  max-height: calc(100vh - 90px) !important;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
 }
-body[data-ws="split"][data-layout="sai"] .workspace {
-  grid-template-columns: 282px auto minmax(220px, 1fr) auto auto;
+.dock-console-pane.is-floating .console-resizer {
+  right: 0;
+  width: 8px;
 }
+.console-drag-handle {
+  cursor: grab;
+  user-select: none;
+  padding: 2px 0;
+}
+.console-drag-handle:active { cursor: grabbing; }
+.ic-head-left, .ic-head-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.drag-grip {
+  color: var(--text-3);
+  font-size: 12px;
+  letter-spacing: -2px;
+  padding-right: 2px;
+}
+.ic-win-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+.ic-win-btn:hover { background: var(--bg-hover); color: var(--text-1); border-color: var(--border-strong); }
+.dock-console-pane.is-floating .ic-win-btn[data-console-float] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+body[data-ws="split"] .tool-dock,
+body[data-ws="review"] .tool-dock,
+body[data-ws="fx"] .tool-dock {
+  display: none !important;
+}
+body[data-ws="split"] .split-console-pane,
+body[data-ws="review"] .review-console-pane,
+body[data-ws="fx"] .fx-console-pane {
+  display: flex;
+}
+body[data-ws="split"][data-layout="ps"] .workspace,
+body[data-ws="inspect"][data-layout="ps"] .workspace,
+body[data-ws="review"][data-layout="ps"] .workspace,
+body[data-ws="fx"][data-layout="ps"] .workspace {
+  grid-template-columns: auto minmax(220px, 1fr) auto auto auto;
+}
+body[data-ws="split"][data-layout="sai"] .workspace,
+body[data-ws="inspect"][data-layout="sai"] .workspace,
+body[data-ws="review"][data-layout="sai"] .workspace,
+body[data-ws="fx"][data-layout="sai"] .workspace {
+  grid-template-columns: auto auto minmax(220px, 1fr) auto auto;
+}
+body[data-ws="split"].split-is-floating[data-layout="ps"] .workspace,
+body[data-ws="inspect"].inspect-is-floating[data-layout="ps"] .workspace,
+body[data-ws="review"].review-is-floating[data-layout="ps"] .workspace,
+body[data-ws="fx"].fx-is-floating[data-layout="ps"] .workspace {
+  grid-template-columns: minmax(220px, 1fr) auto auto auto;
+}
+body[data-ws="split"].split-is-floating[data-layout="sai"] .workspace,
+body[data-ws="inspect"].inspect-is-floating[data-layout="sai"] .workspace,
+body[data-ws="review"].review-is-floating[data-layout="sai"] .workspace,
+body[data-ws="fx"].fx-is-floating[data-layout="sai"] .workspace {
+  grid-template-columns: auto minmax(220px, 1fr) auto auto;
+}
+/* 验收区与特效区已升级为左侧大卡片控制台，隐藏顶部小细条，释放画布视野 */
+body[data-ws="review"] #reviewDeckHud,
+body[data-ws="fx"] #fxAnimHud {
+  display: none !important;
+}
+.rc-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.rc-stat-card {
+  padding: 9px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+}
+.rc-stat-card:hover { border-color: var(--accent); background: var(--bg-hover); }
+.rc-stat-card b { font-size: 18px; font-weight: 800; line-height: 1.1; }
+.rc-stat-card span { font-size: 11px; color: var(--text-3); font-weight: 600; }
+.rc-stat-card.warn b { color: #f59e0b; }
+.rc-stat-card.bad b { color: #ef4444; }
+.rc-stat-card.ok b { color: #10b981; }
+.rc-ok-btn { background: #059669 !important; border-color: #10b981 !important; color: #fff !important; height: 40px !important; }
+.rc-bad-btn { background: #dc2626 !important; border-color: #ef4444 !important; color: #fff !important; height: 40px !important; }
+.fc-chk-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+  padding: 4px 2px;
+}
+.fc-chk-row input { width: 16px; height: 16px; accent-color: var(--accent); }
 .sc-hero-btn {
   width: 100%;
   padding: 11px 12px;
@@ -3840,26 +4000,9 @@ body[data-ws="split"][data-layout="sai"] .workspace {
 .ctrl-row input[type="range"] { min-width: 0; flex: 1; }
 .ctrl-row .mono-val { flex-shrink: 0; min-width: 34px; text-align: right; }
 
-/* --- 逐层巡检工作区专属：左侧大号清晰质检控制台 --- */
-.inspect-console-pane {
-  display: none;
-  width: 282px;
-  background: var(--bg-surface);
-  border-right: 1px solid var(--border);
-  padding: 12px;
-  flex-direction: column;
-  gap: 10px;
-  overflow-y: auto;
-  order: 1;
-}
+/* --- 逐层巡检工作区专属显示开关 --- */
 body[data-ws="inspect"] .inspect-console-pane {
   display: flex;
-}
-body[data-ws="inspect"][data-layout="ps"] .workspace {
-  grid-template-columns: 282px minmax(220px, 1fr) auto auto auto;
-}
-body[data-ws="inspect"][data-layout="sai"] .workspace {
-  grid-template-columns: 282px auto minmax(220px, 1fr) auto auto;
 }
 .ic-head {
   display: flex;
@@ -3989,11 +4132,23 @@ body[data-ws="inspect"][data-layout="sai"] .workspace {
   color: #fff;
 }
 
-/* --- 按工作区给按钮做「大号减法升级」 --- */
+/* --- 按工作区给图层栏做「减法」，避免与左侧专属大控制台按钮重复 --- */
 body[data-ws="retouch"] #btnStartSplit,
 body[data-ws="retouch"] #btnOpenPlanner,
 body[data-ws="retouch"] #btnStartShowcase,
-body[data-ws="retouch"] #btnAutoSort {
+body[data-ws="retouch"] #btnAutoSort,
+body[data-ws="inspect"] #btnStartSplit,
+body[data-ws="inspect"] #btnOpenPlanner,
+body[data-ws="inspect"] #btnStartShowcase,
+body[data-ws="inspect"] #btnAutoSort,
+body[data-ws="review"] #btnStartSplit,
+body[data-ws="review"] #btnOpenPlanner,
+body[data-ws="review"] #btnStartShowcase,
+body[data-ws="review"] #btnAutoSort,
+body[data-ws="fx"] #btnStartSplit,
+body[data-ws="fx"] #btnOpenPlanner,
+body[data-ws="fx"] #btnStartShowcase,
+body[data-ws="fx"] #btnAutoSort {
   display: none !important;
 }
 body[data-ws="split"] #btnStartSplit,

@@ -247,6 +247,9 @@ function updateHeaderStats() {
   $('statApproved').textContent = approved;
   $('statPending').textContent = pending;
   $('statRework').textContent = rework;
+  if ($('rcStatPending')) $('rcStatPending').textContent = pending;
+  if ($('rcStatRework')) $('rcStatRework').textContent = rework;
+  if ($('rcStatApproved')) $('rcStatApproved').textContent = approved;
   const existCnt = flat.filter((l) => l.exists).length;
   if ($('scProgressPill')) $('scProgressPill').textContent = `已出图 ${existCnt} / ${total} 层`;
   $('canvasResTag').textContent = store.project ? `${store.project.canvas_width}×${store.project.canvas_height}` : '--';
@@ -1332,6 +1335,7 @@ function syncFxAnimHud() {
     if (sel) sel.disabled = true;
     if ($('btnFxExportZip')) $('btnFxExportZip').disabled = true;
     if ($('btnFxExportWebm')) $('btnFxExportWebm').disabled = true;
+    window.__lcSyncFxConsole?.();
     return;
   }
 
@@ -1347,6 +1351,7 @@ function syncFxAnimHud() {
   }
   if ($('btnFxExportZip')) $('btnFxExportZip').disabled = false;
   if ($('btnFxExportWebm')) $('btnFxExportWebm').disabled = false;
+  window.__lcSyncFxConsole?.();
 }
 
 function autoEnableAllFxLayers() {
@@ -6370,6 +6375,216 @@ function initWorkspaceAndSaiPanels() {
   setInterval(pollSystemMetrics, 6000);
 
   // 初始化恢复上次工作区模式（静默不弹 toast）
+  const initDockableConsolePane = (paneId, bodyFloatCls, lsKey) => {
+    const pane = $(paneId);
+    if (!pane) return;
+    const state = { width: 282, floating: false, x: 24, y: 68, collapsed: false };
+    try {
+      const raw = JSON.parse(localStorage.getItem(lsKey) || '{}');
+      if (raw.width >= 210 && raw.width <= 480) state.width = raw.width;
+      if (typeof raw.floating === 'boolean') state.floating = raw.floating;
+      if (typeof raw.x === 'number') state.x = raw.x;
+      if (typeof raw.y === 'number') state.y = raw.y;
+      if (typeof raw.collapsed === 'boolean') state.collapsed = raw.collapsed;
+    } catch (e) {}
+
+    const saveState = () => {
+      try { localStorage.setItem(lsKey, JSON.stringify(state)); } catch (e) {}
+    };
+    const clampPos = () => {
+      const maxX = Math.max(12, window.innerWidth - state.width - 12);
+      const maxY = Math.max(54, window.innerHeight - 140);
+      state.x = Math.max(8, Math.min(maxX, state.x));
+      state.y = Math.max(52, Math.min(maxY, state.y));
+    };
+    const apply = () => {
+      pane.style.setProperty('--console-w', `${state.width}px`);
+      pane.classList.toggle('collapsed', !!state.collapsed && !state.floating);
+      pane.classList.toggle('is-floating', !!state.floating);
+      document.body.classList.toggle(bodyFloatCls, !!state.floating);
+      if (state.floating) {
+        clampPos();
+        pane.style.left = `${Math.round(state.x)}px`;
+        pane.style.top = `${Math.round(state.y)}px`;
+      } else {
+        pane.style.left = '';
+        pane.style.top = '';
+      }
+      const floatBtn = pane.querySelector('[data-console-float]');
+      if (floatBtn) {
+        floatBtn.textContent = state.floating ? '📌' : '❐';
+        floatBtn.title = state.floating ? '停靠回左侧边栏' : '弹出为可自由拖拽的悬浮小窗';
+      }
+      requestAnimationFrame(() => {
+        engine?.resize?.();
+        engine?.requestRender?.();
+      });
+    };
+    apply();
+
+    // 右边缘拖拽调整宽度（停靠与悬浮态均支持，双击恢复默认 282px）
+    const resizer = pane.querySelector('[data-console-resize]');
+    if (resizer) {
+      resizer.addEventListener('dblclick', () => {
+        state.width = 282;
+        saveState();
+        apply();
+        showToast('已恢复默认控制台宽度');
+      });
+      resizer.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 || state.collapsed) return;
+        ev.preventDefault();
+        const startX = ev.clientX;
+        const startW = state.width;
+        resizer.classList.add('dragging');
+        resizer.setPointerCapture?.(ev.pointerId);
+        const onMove = (mev) => {
+          state.width = Math.max(210, Math.min(480, Math.round(startW + (mev.clientX - startX))));
+          pane.style.setProperty('--console-w', `${state.width}px`);
+        };
+        const onUp = () => {
+          resizer.classList.remove('dragging');
+          resizer.removeEventListener('pointermove', onMove);
+          resizer.removeEventListener('pointerup', onUp);
+          resizer.removeEventListener('pointercancel', onUp);
+          saveState();
+          engine?.resize?.();
+          engine?.requestRender?.();
+        };
+        resizer.addEventListener('pointermove', onMove);
+        resizer.addEventListener('pointerup', onUp);
+        resizer.addEventListener('pointercancel', onUp);
+      });
+    }
+
+    // 标题栏拖拽移动位置（从停靠态往右拖出即自动变悬浮小窗；拖回最左侧自动吸附停靠！）
+    const dragHead = pane.querySelector('[data-console-drag]');
+    if (dragHead) {
+      dragHead.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 || ev.target.closest('button')) return;
+        ev.preventDefault();
+        const rect = pane.getBoundingClientRect();
+        const startClientX = ev.clientX;
+        const startClientY = ev.clientY;
+        const offX = ev.clientX - rect.left;
+        const offY = ev.clientY - rect.top;
+        let detached = state.floating;
+        dragHead.setPointerCapture?.(ev.pointerId);
+
+        const onMove = (mev) => {
+          const dist = Math.hypot(mev.clientX - startClientX, mev.clientY - startClientY);
+          if (!detached && dist > 14) {
+            detached = true;
+            state.floating = true;
+            state.collapsed = false;
+            state.x = mev.clientX - offX;
+            state.y = mev.clientY - offY;
+            apply();
+          }
+          if (detached) {
+            state.x = mev.clientX - offX;
+            state.y = mev.clientY - offY;
+            clampPos();
+            pane.style.left = `${Math.round(state.x)}px`;
+            pane.style.top = `${Math.round(state.y)}px`;
+          }
+        };
+        const onUp = (uev) => {
+          dragHead.removeEventListener('pointermove', onMove);
+          dragHead.removeEventListener('pointerup', onUp);
+          dragHead.removeEventListener('pointercancel', onUp);
+          if (detached && uev.clientX - offX <= 22) {
+            state.floating = false;
+            apply();
+            showToast('已自动吸附停靠回左侧边栏');
+          }
+          saveState();
+        };
+        dragHead.addEventListener('pointermove', onMove);
+        dragHead.addEventListener('pointerup', onUp);
+        dragHead.addEventListener('pointercancel', onUp);
+      });
+    }
+
+    // 一键悬浮/停靠 & 一键收缩/展开
+    pane.querySelector('[data-console-float]')?.addEventListener('click', () => {
+      state.floating = !state.floating;
+      if (state.floating) {
+        state.collapsed = false;
+        if (state.x < 24) state.x = 28;
+        if (state.y < 60) state.y = 66;
+      }
+      saveState();
+      apply();
+    });
+    pane.querySelector('[data-console-collapse]')?.addEventListener('click', () => {
+      state.floating = false;
+      state.collapsed = true;
+      saveState();
+      apply();
+    });
+    pane.querySelector('[data-console-expand]')?.addEventListener('click', () => {
+      state.collapsed = false;
+      saveState();
+      apply();
+    });
+  };
+  initDockableConsolePane('splitConsolePane', 'split-is-floating', 'lc_split_console_v1');
+  initDockableConsolePane('inspectConsolePane', 'inspect-is-floating', 'lc_inspect_console_v1');
+  initDockableConsolePane('reviewConsolePane', 'review-is-floating', 'lc_review_console_v1');
+  initDockableConsolePane('fxConsolePane', 'fx-is-floating', 'lc_fx_console_v1');
+
+  // 验收终审台大卡片按钮直连
+  document.querySelectorAll('[data-rc-filter]').forEach((b) => {
+    b.onclick = () => {
+      const f = b.dataset.rcFilter;
+      document.querySelector(`.filter-chips .chip[data-filter="${f}"]`)?.click();
+      showToast(`已筛选「${b.querySelector('span')?.textContent || f}」图层`);
+    };
+  });
+  $('rcBtnQcGate')?.addEventListener('click', () => startQcGate('showcase'));
+  $('rcBtnAutoScan')?.addEventListener('click', () => $('btnQcAutoScan')?.click());
+  $('rcBtnSideCmp')?.addEventListener('click', () => $('btnBottomSideCompare')?.click());
+  $('rcBtnBgFlash')?.addEventListener('click', () => $('btnBottomBgCycle')?.click());
+  $('rcBtnAnnotate')?.addEventListener('click', () => setTool(store.tool === 'annotate' ? 'hand' : 'annotate'));
+  $('rcBtnApprove')?.addEventListener('click', () => $('btnApprove')?.click());
+  $('rcBtnRework')?.addEventListener('click', () => $('btnRework')?.click());
+
+  // 特效动效工坊大卡片控制台直连（与原 fxAnimHud 控件双向实时同步）
+  const syncFxConsoleFromHud = () => {
+    if ($('fcPlayLabel')) $('fcPlayLabel').textContent = store.fxAnim?.playing ? '⏸ 暂停 60fps 特效预览' : '▶ 播放 60fps 特效预览';
+    if ($('fcEnableChk') && $('fxLayerEnableChk')) $('fcEnableChk').checked = $('fxLayerEnableChk').checked;
+    if ($('fcPresetSel') && $('fxPresetSel')) $('fcPresetSel').value = $('fxPresetSel').value;
+    if ($('fcDurSlider') && $('fxDurSlider')) { $('fcDurSlider').value = $('fxDurSlider').value; if ($('fcDurVal')) $('fcDurVal').textContent = $('fxDurVal')?.textContent || '3.5s'; }
+    if ($('fcAmpSlider') && $('fxAmpSlider')) { $('fcAmpSlider').value = $('fxAmpSlider').value; if ($('fcAmpVal')) $('fcAmpVal').textContent = $('fxAmpVal')?.textContent || '1.0×'; }
+    if ($('fcPulseSlider') && $('fxPulseSlider')) { $('fcPulseSlider').value = $('fxPulseSlider').value; if ($('fcPulseVal')) $('fcPulseVal').textContent = $('fxPulseVal')?.textContent || '60%'; }
+  };
+  $('fcBtnPlayToggle')?.addEventListener('click', () => { $('btnFxPlayToggle')?.click(); setTimeout(syncFxConsoleFromHud, 40); });
+  $('fcBtnAutoAll')?.addEventListener('click', () => { $('btnFxAutoPresetAll')?.click(); setTimeout(syncFxConsoleFromHud, 60); });
+  $('fcEnableChk')?.addEventListener('change', (e) => {
+    if ($('fxLayerEnableChk')) { $('fxLayerEnableChk').checked = e.target.checked; $('fxLayerEnableChk').dispatchEvent(new Event('change')); }
+  });
+  $('fcPresetSel')?.addEventListener('change', (e) => {
+    if ($('fxPresetSel')) { $('fxPresetSel').value = e.target.value; $('fxPresetSel').dispatchEvent(new Event('change')); }
+  });
+  $('fcDurSlider')?.addEventListener('input', (e) => {
+    if ($('fxDurSlider')) { $('fxDurSlider').value = e.target.value; $('fxDurSlider').dispatchEvent(new Event('input')); }
+    if ($('fcDurVal')) $('fcDurVal').textContent = `${Number(e.target.value).toFixed(1)}s`;
+  });
+  $('fcAmpSlider')?.addEventListener('input', (e) => {
+    if ($('fxAmpSlider')) { $('fxAmpSlider').value = e.target.value; $('fxAmpSlider').dispatchEvent(new Event('input')); }
+    if ($('fcAmpVal')) $('fcAmpVal').textContent = `${Number(e.target.value).toFixed(1)}×`;
+  });
+  $('fcPulseSlider')?.addEventListener('input', (e) => {
+    if ($('fxPulseSlider')) { $('fxPulseSlider').value = e.target.value; $('fxPulseSlider').dispatchEvent(new Event('input')); }
+    if ($('fcPulseVal')) $('fcPulseVal').textContent = `${e.target.value}%`;
+  });
+  $('fcResSel')?.addEventListener('change', (e) => { if ($('fxExportResSel')) $('fxExportResSel').value = e.target.value; });
+  $('fcFpsSel')?.addEventListener('change', (e) => { if ($('fxExportFpsSel')) $('fxExportFpsSel').value = e.target.value; });
+  $('fcBtnExportZip')?.addEventListener('click', () => $('btnFxExportZip')?.click());
+  $('fcBtnExportWebm')?.addEventListener('click', () => $('btnFxExportWebm')?.click());
+  window.__lcSyncFxConsole = syncFxConsoleFromHud;
+
   const savedWs = settings.data.workspaceMode || 'retouch';
   applyWorkspaceMode(savedWs, { persist: false, silent: true });
 }

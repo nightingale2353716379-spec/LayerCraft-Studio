@@ -298,11 +298,23 @@
 
   <!-- 主工作区（单行 48px 顶栏下方直达画布！按工作区自动切专属大卡片控制台） -->
   <main class="workspace">
-    <!-- AI 拆层工作区专属：大号清晰 AI 拆层流水线控制台（切到「🧩 拆层」自动取代绘画工具箱，与「🖌️ 精修」泾渭分明！） -->
-    <aside id="splitConsolePane" class="split-console-pane" aria-label="AI 拆层流水线控制台">
-      <div class="ic-head">
-        <strong>🧩 AI 拆层流水线</strong>
-        <span id="scProgressPill" class="ic-safe-pill">0 / 0 层</span>
+    <!-- AI 拆层工作区专属：可拖移悬浮、可拉宽、可收缩的 AI 拆层流水线控制台 -->
+    <aside id="splitConsolePane" class="split-console-pane dock-console-pane" aria-label="AI 拆层流水线控制台">
+      <div class="console-resizer" data-console-resize="splitConsolePane" title="左右拖拽调整宽度 · 双击恢复默认"></div>
+      <button type="button" class="console-collapsed-rail" data-console-expand="splitConsolePane" title="展开 AI 拆层控制台">
+        <span>🧩</span><span>拆层台</span>
+      </button>
+      <div class="console-inner">
+      <div class="ic-head console-drag-handle" data-console-drag="splitConsolePane" title="按住此处拖拽可变为自由悬浮窗，拖回左侧自动停靠">
+        <div class="ic-head-left">
+          <span class="drag-grip" aria-hidden="true">⋮⋮</span>
+          <strong>🧩 AI 拆层流水线</strong>
+        </div>
+        <div class="ic-head-right">
+          <span id="scProgressPill" class="ic-safe-pill">0 / 0 层</span>
+          <button type="button" class="ic-win-btn" data-console-float="splitConsolePane" title="切换悬浮小窗 / 左侧停靠">❐</button>
+          <button type="button" class="ic-win-btn" data-console-collapse="splitConsolePane" title="收缩为极简竖条">‹</button>
+        </div>
       </div>
 
       <div class="ic-card-block">
@@ -342,13 +354,26 @@
         </button>
         <button id="scBtnGoRetouchPen" type="button" class="ic-act-btn" style="width:100%">✒️ 切去「精修区」用钢笔手抠</button>
       </div>
+      </div>
     </aside>
 
-    <!-- 逐层巡检工作区专属：大号清晰质检控制台（切到「🔍 巡检」自动取代工具箱，零误触、无 11px 蚂蚁字！） -->
-    <aside id="inspectConsolePane" class="inspect-console-pane" aria-label="逐层巡检大卡片控制台">
-      <div class="ic-head">
-        <strong>🔍 逐层巡检台</strong>
-        <span class="ic-safe-pill">防误触只读</span>
+    <!-- 逐层巡检工作区专属：可拖移悬浮、可拉宽、可收缩的逐层巡检台 -->
+    <aside id="inspectConsolePane" class="inspect-console-pane dock-console-pane" aria-label="逐层巡检大卡片控制台">
+      <div class="console-resizer" data-console-resize="inspectConsolePane" title="左右拖拽调整宽度 · 双击恢复默认"></div>
+      <button type="button" class="console-collapsed-rail" data-console-expand="inspectConsolePane" title="展开逐层巡检台">
+        <span>🔍</span><span>巡检台</span>
+      </button>
+      <div class="console-inner">
+      <div class="ic-head console-drag-handle" data-console-drag="inspectConsolePane" title="按住此处拖拽可变为自由悬浮窗，拖回左侧自动停靠">
+        <div class="ic-head-left">
+          <span class="drag-grip" aria-hidden="true">⋮⋮</span>
+          <strong>🔍 逐层巡检台</strong>
+        </div>
+        <div class="ic-head-right">
+          <span class="ic-safe-pill">只读</span>
+          <button type="button" class="ic-win-btn" data-console-float="inspectConsolePane" title="切换悬浮小窗 / 左侧停靠">❐</button>
+          <button type="button" class="ic-win-btn" data-console-collapse="inspectConsolePane" title="收缩为极简竖条">‹</button>
+        </div>
       </div>
 
       <div class="ic-card-block">
@@ -409,6 +434,137 @@
           <button id="icBtnShowPeel" type="button" class="ic-act-btn">🧅 反向剥洋葱</button>
         </div>
         <button id="icBtnShowPatrol" type="button" class="ic-act-btn" style="width:100%">👁 独显 → 关眼查底洞 双拍巡检</button>
+      </div>
+      </div>
+    </aside>
+
+    <!-- 验收返工工作区专属：可拖移悬浮、可拉宽、可收缩的醒目验收终审台 -->
+    <aside id="reviewConsolePane" class="review-console-pane dock-console-pane" aria-label="验收终审控制台">
+      <div class="console-resizer" data-console-resize="reviewConsolePane" title="左右拖拽调整宽度 · 双击恢复默认"></div>
+      <button type="button" class="console-collapsed-rail" data-console-expand="reviewConsolePane" title="展开验收终审台">
+        <span>✅</span><span>验收台</span>
+      </button>
+      <div class="console-inner">
+        <div class="ic-head console-drag-handle" data-console-drag="reviewConsolePane" title="按住此处拖拽可变为自由悬浮窗，拖回左侧自动停靠">
+          <div class="ic-head-left">
+            <span class="drag-grip" aria-hidden="true">⋮⋮</span>
+            <strong>✅ 验收终审台</strong>
+          </div>
+          <div class="ic-head-right">
+            <button type="button" class="ic-win-btn" data-console-float="reviewConsolePane" title="切换悬浮小窗 / 左侧停靠">❐</button>
+            <button type="button" class="ic-win-btn" data-console-collapse="reviewConsolePane" title="收缩为极简竖条">‹</button>
+          </div>
+        </div>
+
+        <div class="rc-stat-grid">
+          <button type="button" class="rc-stat-card warn" data-rc-filter="pending_review" title="点击筛选待审图层">
+            <b id="rcStatPending">0</b><span>待审</span>
+          </button>
+          <button type="button" class="rc-stat-card bad" data-rc-filter="rework" title="点击筛选打回返工图层">
+            <b id="rcStatRework">0</b><span>返工</span>
+          </button>
+          <button type="button" class="rc-stat-card ok" data-rc-filter="approved" title="点击筛选已通过图层">
+            <b id="rcStatApproved">0</b><span>通过</span>
+          </button>
+        </div>
+
+        <div class="ic-card-block">
+          <div class="ic-block-title">核心交付质检门禁</div>
+          <button id="rcBtnQcGate" type="button" class="sc-hero-btn primary">
+            <strong>🛡️ 启动交付前 4 步全检</strong>
+            <small>分层展示 → 独显三底 → 隐藏查底 → 微动核验</small>
+          </button>
+          <button id="rcBtnAutoScan" type="button" class="sc-hero-btn accent">
+            <strong>🔎 像素级自动找茬扫描</strong>
+            <small>自动圈出白边、越界溢出与孤立碎渣</small>
+          </button>
+        </div>
+
+        <div class="ic-card-block">
+          <div class="ic-block-title">审图核对与红笔批注</div>
+          <div class="ic-dual-row">
+            <button id="rcBtnSideCmp" type="button" class="ic-act-btn">🌗 并排原画</button>
+            <button id="rcBtnBgFlash" type="button" class="ic-act-btn">🎨 三底 (G)</button>
+          </div>
+          <button id="rcBtnAnnotate" type="button" class="ic-act-btn" style="width:100%">✏️ 红笔圈选标注问题位置</button>
+        </div>
+
+        <div class="ic-card-block">
+          <div class="ic-block-title">当前层快速终审</div>
+          <div class="ic-dual-row">
+            <button id="rcBtnApprove" type="button" class="ic-act-btn rc-ok-btn">✅ 标记通过</button>
+            <button id="rcBtnRework" type="button" class="ic-act-btn rc-bad-btn">❌ 打回返工</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 特效动效工作区专属：可拖移悬浮、可拉宽、可收缩的 60fps 特效动效工坊 -->
+    <aside id="fxConsolePane" class="fx-console-pane dock-console-pane" aria-label="特效动效工坊控制台">
+      <div class="console-resizer" data-console-resize="fxConsolePane" title="左右拖拽调整宽度 · 双击恢复默认"></div>
+      <button type="button" class="console-collapsed-rail" data-console-expand="fxConsolePane" title="展开特效动效工坊">
+        <span>✨</span><span>特效台</span>
+      </button>
+      <div class="console-inner">
+        <div class="ic-head console-drag-handle" data-console-drag="fxConsolePane" title="按住此处拖拽可变为自由悬浮窗，拖回左侧自动停靠">
+          <div class="ic-head-left">
+            <span class="drag-grip" aria-hidden="true">⋮⋮</span>
+            <strong>✨ 特效动效工坊</strong>
+          </div>
+          <div class="ic-head-right">
+            <button type="button" class="ic-win-btn" data-console-float="fxConsolePane" title="切换悬浮小窗 / 左侧停靠">❐</button>
+            <button type="button" class="ic-win-btn" data-console-collapse="fxConsolePane" title="收缩为极简竖条">‹</button>
+          </div>
+        </div>
+
+        <div class="ic-card-block">
+          <div class="ic-block-title">60fps 实时动效预演</div>
+          <button id="fcBtnPlayToggle" type="button" class="sc-hero-btn primary">
+            <strong id="fcPlayLabel">▶ 播放 60fps 特效预览</strong>
+            <small>在画布上实时查看蝴蝶 / 花瓣 / 圣光循环动效</small>
+          </button>
+          <button id="fcBtnAutoAll" type="button" class="sc-hero-btn accent">
+            <strong>✨ 一键识别全特效开动</strong>
+            <small>自动为前景蝴蝶、白羽、光团与星云套用预设</small>
+          </button>
+        </div>
+
+        <div class="ic-card-block">
+          <div class="ic-block-title">当前选中层动效参数</div>
+          <label class="fc-chk-row">
+            <input id="fcEnableChk" type="checkbox" />
+            <strong>为当前图层启用循环动效</strong>
+          </label>
+          <select id="fcPresetSel" class="ctrl-select" style="height:34px;font-size:12.5px">
+            <option value="butterfly_swarm">🦋 蝴蝶分群扇翅翩飞</option>
+            <option value="feather_fall">🪶 白羽 / 花瓣无缝飘落</option>
+            <option value="magic_pulse">✨ 掌心光团 / 魔法脉冲</option>
+            <option value="godray_breathe">🌟 丁达尔圣光 / 星云呼吸</option>
+            <option value="float_drift">🎈 通用悬浮轻飘</option>
+          </select>
+          <div class="ic-slider-row"><span>周期</span><input id="fcDurSlider" type="range" min="1.5" max="8" step="0.5" value="3.5" /><span id="fcDurVal" class="mono-val">3.5s</span></div>
+          <div class="ic-slider-row"><span>幅度</span><input id="fcAmpSlider" type="range" min="0.2" max="2.5" step="0.1" value="1.0" /><span id="fcAmpVal" class="mono-val">1.0×</span></div>
+          <div class="ic-slider-row"><span>脉动</span><input id="fcPulseSlider" type="range" min="0" max="100" step="5" value="60" /><span id="fcPulseVal" class="mono-val">60%</span></div>
+        </div>
+
+        <div class="ic-card-block">
+          <div class="ic-block-title">透明序列帧 / WebM 导出</div>
+          <div class="ic-dual-row">
+            <select id="fcResSel" class="ctrl-select" style="height:32px;font-size:12px">
+              <option value="1280">720p 极速</option>
+              <option value="1920" selected>1080p 标准</option>
+              <option value="2560">2K 高清</option>
+              <option value="3840">4K 商用</option>
+            </select>
+            <select id="fcFpsSel" class="ctrl-select" style="height:32px;font-size:12px">
+              <option value="24" selected>24 fps</option>
+              <option value="30">30 fps</option>
+              <option value="60">60 fps</option>
+            </select>
+          </div>
+          <button id="fcBtnExportZip" type="button" class="ic-act-btn primary-act" style="width:100%;height:38px">📦 导出透明 PNG 序列帧 ZIP</button>
+          <button id="fcBtnExportWebm" type="button" class="ic-act-btn" style="width:100%;height:36px">🎬 导出透明 Alpha WebM</button>
+        </div>
       </div>
     </aside>
     <!-- 专业竖排工具箱 Dock（零遮挡画布，按功能分类收纳） -->
