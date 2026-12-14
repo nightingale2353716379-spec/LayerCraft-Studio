@@ -26,14 +26,22 @@ def build_beta(password: str = "") -> Path:
         shutil.rmtree(stage)
     stage.mkdir(parents=True, exist_ok=True)
 
-    # 1. 复制前端静态资源、模板与启动脚本
+    # 1. 复制前端静态资源、模板、官方预置新手模板工程与启动脚本
     shutil.copytree(BASE_DIR / "static", stage / "static")
     shutil.copytree(BASE_DIR / "templates", stage / "templates")
+    tpl_root = BASE_DIR / "template_projects"
+    (stage / "outputs").mkdir(exist_ok=True)
+    if tpl_root.exists():
+        shutil.copytree(tpl_root, stage / "template_projects")
+        # 同步预置到新用户的 outputs/，下载启动即见官方 17 层 Q 版全五官细拆模板工程！
+        for tpl_dir in sorted(tpl_root.iterdir()):
+            if tpl_dir.is_dir() and (tpl_dir / "contract.json").exists():
+                shutil.copytree(tpl_dir, stage / "outputs" / tpl_dir.name)
+        (stage / "outputs" / ".official_templates_seeded").write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
     for fname in ("requirements.txt", "start_studio.bat", "start_studio.sh", "README.md"):
         src = BASE_DIR / fname
         if src.exists():
             shutil.copy2(src, stage / fname)
-    (stage / "outputs").mkdir(exist_ok=True)
 
     # 2. 编译核心 Python 模块为 .pyc（legacy 扁平字节码，剥离明文 .py 源码）
     core_dir = stage / "_lc_core"

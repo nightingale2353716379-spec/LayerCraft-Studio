@@ -406,23 +406,23 @@ function renderHomeGrid() {
   if (!list.length) {
     grid.innerHTML = `
       <div class="hint-text" style="padding:18px 0;display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
-        <span>当前还没有工程。你可以点上方「上传原画 / 导入 PSD」，或 1 秒生成内置 6 层互动示例工程直接上手体验全部功能：</span>
-        <button type="button" class="btn accent" id="btnHomeCreateDemo">🧪 1 秒生成 6 层互动体验工程</button>
+        <span>当前还没有工程。你可以点上方「上传原画 / 导入 PSD」，或一键恢复内置官方 17 层 Q 版全五官模板工程直接上手：</span>
+        <button type="button" class="btn accent" id="btnHomeCreateDemo">🎁 恢复官方 17 层新手模板工程</button>
       </div>
     `;
     const demoBtn = $('btnHomeCreateDemo');
     if (demoBtn) {
       demoBtn.onclick = async () => {
         demoBtn.disabled = true;
-        demoBtn.textContent = '正在生成体验工程...';
+        demoBtn.textContent = '正在恢复官方模板...';
         try {
           await ensureSandboxProjectReady();
           closeHomeScreen();
-          showToast('已生成并载入「内置 6 层星空蝴蝶体验工程」，3D 展开 / 钢笔 / 微动 / 特效都可直接实操！');
+          showToast('已恢复并载入「官方新手模板 · Q版大头 17 层全五官细拆」，可直接体验 3D / 钢笔 / 眨眼拆分！');
         } catch (err) {
-          showToast(`生成示例工程失败：${err.message}`);
+          showToast(`恢复官方模板失败：${err.message}`);
           demoBtn.disabled = false;
-          demoBtn.textContent = '🧪 1 秒生成 6 层互动体验工程';
+          demoBtn.textContent = '🎁 恢复官方 17 层新手模板工程';
         }
       };
     }
@@ -431,7 +431,7 @@ function renderHomeGrid() {
   for (const p of list) {
     const card = document.createElement('div');
     card.className = `proj-card ${p.id === store.projectId ? 'current' : ''}`;
-    const tag = p.source_type === 'psd' ? 'PSD' : (p.source_type === 'demo' ? '内置体验' : '原画工程');
+    const tag = p.source_type === 'psd' ? 'PSD' : (p.source_type === 'demo' ? '官方模板' : '原画工程');
     const resTxt = p.canvas_width && p.canvas_height ? `${p.canvas_width}×${p.canvas_height}` : '--';
     card.innerHTML = `
       <div class="proj-cover">
@@ -504,8 +504,8 @@ async function ensureSandboxProjectReady() {
   store.project = null;
   store.versionToken = null;
   await loadProject({ isRefresh: false, fit: true });
-  // 默认选中 L03 前发碎刘海（实心已出图图层），让钢笔/橡皮/3D/微动立刻能上手！
-  const firstUsable = flattenTree(store.project?.tree || []).find((l) => l.id === 'L03')
+  // 默认选中 L02 前发中分刘海（或第 1 个已出图图层），让钢笔/橡皮/3D/微动立刻能上手！
+  const firstUsable = flattenTree(store.project?.tree || []).find((l) => l.id === 'L02' || l.id === 'L03')
     || flattenTree(store.project?.tree || []).find((l) => !l.is_original && l.exists);
   if (firstUsable) {
     store.selectedId = firstUsable.id;
@@ -4790,10 +4790,11 @@ async function init() {
   await loadProjectsList();
   await loadProject({ isRefresh: false, fit: true });
 
-  // 记住刷新前所在视图：0 工程纯新用户始终进 PS 风格主页；老用户主页刷新留主页、工程刷新留工程！
+  // 记住刷新前所在视图：首次运行或 0 工程新用户始终进 PS 风格主页；老用户主页刷新留主页、工程刷新留工程！
   try {
+    const isFirstRun = !settings.data.onboardingDone && !localStorage.getItem('lc_onboarding_done');
     const savedView = window.location.hash === '#home' ? 'home' : (window.location.hash === '#editor' ? 'editor' : localStorage.getItem('lc_active_view'));
-    if ((store.projects || []).length === 0 || savedView === 'home') {
+    if (isFirstRun || (store.projects || []).length === 0 || savedView === 'home') {
       await openHomeScreen();
     }
   } catch (e) {}

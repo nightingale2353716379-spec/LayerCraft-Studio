@@ -1,0 +1,277 @@
+{
+  "id": "template_chibi_mambo",
+  "title": "🎁 官方新手模板 · Q版大头全五官细拆（17层真剥洋葱）",
+  "source_type": "demo",
+  "is_official_template": true,
+  "original_image": "original.png",
+  "layers_dir": "layers",
+  "canvas_width": 1160,
+  "canvas_height": 1164,
+  "created_at": "2026-12-14 13:05:24",
+  "tree": [
+    {
+      "id": "L00",
+      "kind": "layer",
+      "name": "L00_原画参考（官方 Q 版全五官模板）",
+      "filename": null,
+      "is_original": true,
+      "blend_mode": "normal",
+      "opacity": 100,
+      "default_hidden": true
+    },
+    {
+      "id": "F_BROW",
+      "kind": "folder",
+      "name": "✨ 眉毛组（浮于刘海上方可独立做表情）",
+      "collapsed": false,
+      "opacity": 100,
+      "blend_mode": "normal",
+      "children": [
+        {
+          "id": "L04L",
+          "kind": "layer",
+          "name": "L04L_左眉毛",
+          "filename": "L04L_brow_left.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "独立挑眉/皱眉表情绑定",
+          "whitelist": "仅左侧眉毛线条（浮于刘海上方）",
+          "blacklist": "严禁粘连刘海或白色挑染",
+          "status": "approved"
+        },
+        {
+          "id": "L04R",
+          "kind": "layer",
+          "name": "L04R_右眉毛",
+          "filename": "L04R_brow_right.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "独立挑眉/皱眉表情绑定",
+          "whitelist": "仅右侧眉毛线条",
+          "blacklist": "严禁粘连额头肤色或右鬓",
+          "status": "approved"
+        }
+      ]
+    },
+    {
+      "id": "F_HAIR",
+      "kind": "folder",
+      "name": "🎀 头发与发饰组（发夹 / 刘海 / 左右垂发）",
+      "collapsed": false,
+      "opacity": 100,
+      "blend_mode": "normal",
+      "children": [
+        {
+          "id": "L01",
+          "kind": "layer",
+          "name": "L01_右侧双红发夹",
+          "filename": "L01_hairclips.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "随右侧鬓发轻微晃动",
+          "whitelist": "仅右侧鬓发上两枚红色发夹",
+          "blacklist": "严禁粘连棕色发丝",
+          "status": "approved"
+        },
+        {
+          "id": "L02",
+          "kind": "layer",
+          "name": "L02_前发中分刘海",
+          "filename": "L02_front_bangs.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "额前大刘海与白色挑染物理摆动",
+          "whitelist": "仅额前主体刘海与白色挑染（已剥除双眉）",
+          "blacklist": "严禁粘连眼皮、眉毛或左上角白帽檐",
+          "status": "approved"
+        },
+        {
+          "id": "L03L",
+          "kind": "layer",
+          "name": "L03L_左侧垂发",
+          "filename": "L03L_side_hair_left.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "左侧鬓发随头部摆动",
+          "whitelist": "仅左侧垂发（发根已藏入刘海 60px）",
+          "blacklist": "严禁粘连左脸颊或左眼白",
+          "status": "approved"
+        },
+        {
+          "id": "L03R",
+          "kind": "layer",
+          "name": "L03R_右侧垂发",
+          "filename": "L03R_side_hair_right.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "右侧鬓发随头部摆动",
+          "whitelist": "仅右侧垂发（已无痕剥除红发夹）",
+          "blacklist": "严禁残留红发夹或粘连右眼",
+          "status": "approved"
+        }
+      ]
+    },
+    {
+      "id": "F_EYES",
+      "kind": "folder",
+      "name": "👁️ 眼睛超细拆组（高光 / 眼皮 / 眼球 / 眼白）",
+      "collapsed": false,
+      "opacity": 100,
+      "blend_mode": "normal",
+      "children": [
+        {
+          "id": "L05L",
+          "kind": "layer",
+          "name": "L05L_左眼高光",
+          "filename": "L05L_eye_hl_left.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "独立 Q 弹闪烁果冻高光",
+          "whitelist": "仅左眼纯白圆形高光",
+          "blacklist": "严禁带入深蓝虹膜色块",
+          "status": "approved"
+        },
+        {
+          "id": "L05R",
+          "kind": "layer",
+          "name": "L05R_右眼高光",
+          "filename": "L05R_eye_hl_right.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "独立 Q 弹闪烁果冻高光",
+          "whitelist": "仅右眼纯白圆形高光",
+          "blacklist": "严禁带入深蓝虹膜色块",
+          "status": "approved"
+        },
+        {
+          "id": "L06L",
+          "kind": "layer",
+          "name": "L06L_左眼皮与睫毛",
+          "filename": "L06L_eyelid_left.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "独立眨眼上眼皮与眼角泪点",
+          "whitelist": "仅左眼深棕睫毛拱弧（已补全刘海遮挡顶弧）与下眼角点",
+          "blacklist": "严禁粘连眼球或白眼白",
+          "status": "approved"
+        },
+        {
+          "id": "L06R",
+          "kind": "layer",
+          "name": "L06R_右眼皮与睫毛",
+          "filename": "L06R_eyelid_right.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "独立眨眼上眼皮、双眼皮线与眼角点",
+          "whitelist": "仅右眼深棕睫毛、双眼皮线与下眼角点",
+          "blacklist": "严禁粘连眼球或白眼白",
+          "status": "approved"
+        },
+        {
+          "id": "L07L",
+          "kind": "layer",
+          "name": "L07L_左眼球与虹膜",
+          "filename": "L07L_iris_left.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "独立眼神追踪（已补全顶部与高光底）",
+          "whitelist": "仅左眼完整蓝棕黄虹膜与瞳孔（无白高光洞）",
+          "blacklist": "严禁残留白色高光或粘连眼白",
+          "status": "approved"
+        },
+        {
+          "id": "L07R",
+          "kind": "layer",
+          "name": "L07R_右眼球与虹膜",
+          "filename": "L07R_iris_right.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "独立眼神追踪（已补全高光底）",
+          "whitelist": "仅右眼完整蓝棕黄虹膜与瞳孔（无白高光洞）",
+          "blacklist": "严禁残留白色高光或粘连眼白",
+          "status": "approved"
+        },
+        {
+          "id": "L08L",
+          "kind": "layer",
+          "name": "L08L_左眼白",
+          "filename": "L08L_sclera_left.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "完整实心眼白底衬（眼球移动绝不破洞）",
+          "whitelist": "仅左眼完整白眼底与顶部柔和灰影",
+          "blacklist": "严禁中间留眼球黑洞或皮肤边",
+          "status": "approved"
+        },
+        {
+          "id": "L08R",
+          "kind": "layer",
+          "name": "L08R_右眼白",
+          "filename": "L08R_sclera_right.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "完整实心眼白底衬（眼球移动绝不破洞）",
+          "whitelist": "仅右眼完整白眼底与顶部柔和灰影",
+          "blacklist": "严禁中间留眼球黑洞或皮肤边",
+          "status": "approved"
+        }
+      ]
+    },
+    {
+      "id": "F_FACE",
+      "kind": "folder",
+      "name": "😊 嘴巴与干净光头脸部组",
+      "collapsed": false,
+      "opacity": 100,
+      "blend_mode": "normal",
+      "children": [
+        {
+          "id": "L09",
+          "kind": "layer",
+          "name": "L09_微笑嘴巴",
+          "filename": "L09_mouth.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "独立口型张合与对嘴型动画",
+          "whitelist": "仅粉色开口笑嘴巴与深棕轮廓线",
+          "blacklist": "严禁带入外圈肤色白边",
+          "status": "approved"
+        },
+        {
+          "id": "L10",
+          "kind": "layer",
+          "name": "L10_干净光头脸部",
+          "filename": "L10_face_clean.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "完整无五官无发丝干净 Q 版头脸底",
+          "whitelist": "仅平滑奶油肤色头脸与下巴轮廓",
+          "blacklist": "严禁残留眉眼口或刘海黑线鬼影",
+          "status": "approved"
+        }
+      ]
+    },
+    {
+      "id": "F_BG",
+      "kind": "folder",
+      "name": "🌌 后发与底层背景",
+      "collapsed": false,
+      "opacity": 100,
+      "blend_mode": "normal",
+      "children": [
+        {
+          "id": "L11",
+          "kind": "layer",
+          "name": "L11_后发与帽檐底层",
+          "filename": "L11_back_hair_bg.png",
+          "blend_mode": "normal",
+          "opacity": 100,
+          "motion": "最底层后发与左上帽檐（头脸移开零黑洞）",
+          "whitelist": "仅底层后发、左上帽檐与无缝补全发底",
+          "blacklist": "严禁残留脸部轮廓残影",
+          "status": "approved"
+        }
+      ]
+    }
+  ]
+}

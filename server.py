@@ -16,6 +16,7 @@ import io
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import zipfile
@@ -43,8 +44,37 @@ else:
     OUTPUTS_DIR = BASE_DIR / "outputs"
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 ROOT_DIR = OUTPUTS_DIR.parent
+TEMPLATES_PROJ_DIR = BASE_DIR / "template_projects"
 CACHE_DIR = BASE_DIR / ".preview_cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def ensure_official_templates_seeded() -> None:
+    """首次启动时自动将官方预置新手模板工程（如 Q 版大头 17 层全五官细拆）复制到 outputs/，
+    用户可随意编辑/删改而不污染母版；若用户主动删除过也不再强行复活。"""
+    if not TEMPLATES_PROJ_DIR.exists():
+        return
+    marker = OUTPUTS_DIR / ".official_templates_seeded"
+    if marker.exists():
+        return
+    seeded_any = False
+    for tpl_dir in sorted(TEMPLATES_PROJ_DIR.iterdir()):
+        if not tpl_dir.is_dir() or not (tpl_dir / "contract.json").exists():
+            continue
+        dst = OUTPUTS_DIR / tpl_dir.name
+        if not dst.exists():
+            try:
+                shutil.copytree(tpl_dir, dst)
+                seeded_any = True
+            except Exception:
+                pass
+    try:
+        marker.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+    except Exception:
+        pass
+
+
+ensure_official_templates_seeded()
 
 app = Flask(
     __name__,
@@ -177,6 +207,18 @@ def load_project(project_id: str) -> tuple[dict, Path]:
     if not cfg_path.exists():
         raise FileNotFoundError(f"Project not found: {project_id}")
     data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    # 兼容便携式相对路径（官方预置模板工程解压到任意盘符/目录均可零配置直接加载）
+    base_p = cfg_path.parent
+    orig_raw = str(data.get("original_image") or "").strip()
+    if orig_raw and not Path(orig_raw).is_absolute():
+        data["original_image"] = str((base_p / orig_raw).resolve())
+    elif orig_raw and not Path(orig_raw).exists() and (base_p / "original.png").exists():
+        data["original_image"] = str((base_p / "original.png").resolve())
+    ldir_raw = str(data.get("layers_dir") or "").strip()
+    if ldir_raw and not Path(ldir_raw).is_absolute():
+        data["layers_dir"] = str((base_p / ldir_raw).resolve())
+    elif ldir_raw and not Path(ldir_raw).exists() and (base_p / "layers").exists():
+        data["layers_dir"] = str((base_p / "layers").resolve())
     ensure_tree(data)
     return data, cfg_path
 
