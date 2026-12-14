@@ -3847,6 +3847,11 @@ function bindUiEvents() {
   if ($('btnSwNext')) $('btnSwNext').onclick = () => setSetupWizardStep(swStep + 1);
   if ($('btnHomeSetupWizard')) $('btnHomeSetupWizard').onclick = openSetupWizard;
   if ($('btnSkipSetupWizard')) $('btnSkipSetupWizard').onclick = () => closeSetupWizard({ saveApi: false });
+  if ($('setupWizardModal')) {
+    $('setupWizardModal').onclick = (e) => {
+      if (e.target.id === 'setupWizardModal') closeSetupWizard({ saveApi: false });
+    };
+  }
   if ($('btnFinishSetupWizard')) {
     $('btnFinishSetupWizard').onclick = async () => {
       await closeSetupWizard({ saveApi: true });
@@ -5237,10 +5242,14 @@ async function init() {
     }
   } catch (e) {}
 
-  // 首次使用自动弹出 4 步初始化向导（完成或跳过后不再打扰，可随时从主页/设置重开）
+  // 首次使用仅自动弹出 1 次：弹出的瞬间即刻持久化 onboardingDone=true，无论跳过、完成、点空白还是直接关窗都绝不再重复打扰！
   try {
     if (!settings.data.onboardingDone && !localStorage.getItem('lc_onboarding_done')) {
-      setTimeout(() => window.__lcOpenSetupWizard?.(), 350);
+      setTimeout(() => {
+        window.__lcOpenSetupWizard?.();
+        settings.update({ onboardingDone: true });
+        try { localStorage.setItem('lc_onboarding_done', '1'); } catch (e) {}
+      }, 350);
     }
   } catch (e) {}
 
