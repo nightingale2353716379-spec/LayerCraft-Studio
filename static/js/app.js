@@ -3427,37 +3427,37 @@ function bindUiEvents() {
   if ($('btnHomeWatchFullVideo')) {
     $('btnHomeWatchFullVideo').onclick = () => {
       activeGuideDemo = { action: () => closeHomeScreen() };
-      $('guideVideoTitle').textContent = 'LayerCraft Studio 1080p60 全功能演示宣传片';
-      $('guideVideoStage').innerHTML = '<video src="/static/guides/full_showcase.mp4" controls autoplay playsinline></video>';
-      $('guideVideoDesc').textContent = '完整演示：17 层真剥洋葱逐层剥离 → 5K 原画锁死卷帘对比 (MAE=0.92) → 微动穿帮巡检 → 16 只蝴蝶 & 白羽 60fps 动效与透明序列帧导出。（1080p60 母版文件已同步保存至 outputs/LayerCraft_Studio_Full_Showcase_1080p60.mp4，可直接发视频！）';
+      $('guideVideoTitle').textContent = 'LayerCraft Studio 1080p60 实机全功能演示宣传片';
+      $('guideVideoStage').innerHTML = '<video src="/static/guides/full_showcase.mp4?v=2" controls autoplay playsinline></video>';
+      $('guideVideoDesc').textContent = '完整实机演示：PS 风格主页与 4 步初始化向导 → PS/SAI 双布局切换 → 并排原画同步准星 & 卷帘对比 → 3D 景深爆炸展开 & 3D 剥洋葱 → 微动穿帮 & 重叠镜 & 三底快闪 → PS 钢笔/橡皮/原画刷回笔/实时调色 → 验收属性 & 交付前全检 → 阶段三特效动画工坊。（母版：outputs/LayerCraft_Studio_Full_Showcase_1080p60.mp4）';
       $('guideVideoModal').hidden = false;
     };
   }
 
-  // 主页功能视频引导弹窗（全部使用真实 MP4 演示！）
+  // 主页功能视频引导弹窗（全部使用真实实机录屏 MP4！）
   const GUIDE_DEMOS = {
     peel: {
-      title: '1. 真剥洋葱拆层 & 反向逐层剥离验底',
-      desc: '核心铁律：每一层都直接保留原画 5K 像素，禁止整体重绘；剥走前景后必须先补全被遮挡底层再剥下一层。点击下方按钮立刻在画布启动「反向剥洋葱」演示。',
-      html: '<video src="/static/guides/demo_peel.mp4" controls autoplay loop playsinline></video>',
-      action: () => { closeHomeScreen(); startShowcase({ mode: 'peel' }); },
+      title: '1. 3D 景深爆炸展开 & 反向剥洋葱',
+      desc: '点击画布顶栏「3D展开」可在 3D 空间自由拖拽旋转审视全部图层 Z 序层次，并同步播放 3D 剥洋葱演示。',
+      html: '<video src="/static/guides/demo_peel.mp4?v=2" controls autoplay loop playsinline></video>',
+      action: () => { closeHomeScreen(); toggleView3d(true); },
     },
     pen: {
-      title: '2. 5K 原画卷帘对比 + 22ms PS 钢笔自动补洞',
-      desc: '整图 MAE = 0.92、99.6% 吻合原画！左工具箱按 P 切钢笔（Alt 断手柄切尖发梢、抠后默认极速自动补洞），所有钢笔/魔棒/画笔均支持 Ctrl+Z 撤销。',
-      html: '<video src="/static/guides/demo_wipe_pen.mp4" controls autoplay loop playsinline></video>',
+      title: '2. PS 钢笔 / 橡皮 / 原画无损刷回笔 / 实时调色',
+      desc: '左工具箱全套精修工具：P 钢笔自动补洞、E 橡皮擦清杂点、R 原画无损刷回笔、S 仿制图章补图、C 实时调色，全支持 Ctrl+Z 撤销。',
+      html: '<video src="/static/guides/demo_wipe_pen.mp4?v=2" controls autoplay loop playsinline></video>',
       action: () => { closeHomeScreen(); setTool('pen'); showToast('已切至 PS 钢笔 (P)，沿部件单击/拖拽即可细拆！'); },
     },
     qc: {
-      title: '3. 微动穿帮 + 重复纹理透视镜 + 3D 景深展开',
-      desc: '全员 Z 序错相呼吸摆动 1 秒暴露底洞/发根断头，配合重叠镜（品红标出假剥洋葱重复纹理）、3D 景深展开与三底快闪 (G) 零死角体检。',
-      html: '<video src="/static/guides/demo_qc_shake.mp4" controls autoplay loop playsinline></video>',
+      title: '3. 并排原画比对 / 微动穿帮 / 重叠镜 / 验收全检',
+      desc: '并排原画带同步准星核对细节，微动穿帮 1 秒暴露底洞/断头，重叠镜标出相邻层重复纹理，配合顶部 C 位「✅ 验收属性」与「🛡️ 交付全检」闭环把关。',
+      html: '<video src="/static/guides/demo_qc_shake.mp4?v=2" controls autoplay loop playsinline></video>',
       action: () => { closeHomeScreen(); toggleLiveShake(); },
     },
     fx: {
-      title: '4. 阶段三王牌：特效层 60fps 动效 + 透明序列帧导出',
-      desc: '人物继续走 5K 原像素 PSD 进 AE / Spine 保 100% 笔触细节；蝴蝶、白羽、掌心光团直接在工作台实时预览，并导出原生 RGBA 透明 PNG 序列帧 ZIP / Alpha WebM！',
-      html: '<video src="/static/guides/demo_fx_full.mp4" controls autoplay loop playsinline></video>',
+      title: '4. 阶段三：特效层 60fps 动效 + 透明序列帧导出',
+      desc: '人物继续走原像素 PSD 进 AE / Spine；蝴蝶、白羽、掌心晶光直接在工作台实时预览，并导出原生 RGBA 透明 PNG 序列帧 ZIP / Alpha WebM！',
+      html: '<video src="/static/guides/demo_fx_full.mp4?v=2" controls autoplay loop playsinline></video>',
       action: () => { closeHomeScreen(); toggleFxAnimHud(true); autoEnableAllFxLayers(); },
     },
   };
