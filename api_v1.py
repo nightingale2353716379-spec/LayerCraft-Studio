@@ -1672,6 +1672,431 @@ def v1_test_api():
         return jsonify({"ok": False, "provider": provider, "latency_ms": ms, "error": str(exc)}), 502
 
 
+# ============================================================================
+# 内置多模态 AI 拆图对话助手（严格白名单沙箱：只操作当前拆图工程，绝无修改工作台代码/系统权限！）
+# ============================================================================
+_SAFE_CHAT_ACTIONS = {
+    "run_qc_scan",
+    "start_ai_split",
+    "antialias_layer",
+    "switch_view_mode",
+    "select_layer",
+    "open_planner",
+    "toggle_fx_anim",
+}
+
+
+def _encode_image_to_b64_jpeg(img_path: Path, max_side: int = 1024) -> tuple[str, str] | None:
+    import base64
+    import io
+    if not img_path.exists():
+        return None
+    try:
+        im = Image.open(img_path)
+        if im.mode == "RGBA":
+            # 叠放在深灰网格/深色底上方便视觉模型看清透明边界与白边
+            bg = Image.new("RGB", im.size, (28, 32, 38))
+            bg.paste(im, mask=im.split()[3])
+            im = bg
+        else:
+            im = im.convert("RGB")
+        w, h = im.size
+        if max(w, h) > max_side:
+            sc = max_side / float(max(w, h))
+            im = im.resize((max(1, int(round(w * sc))), max(1, int(round(h * sc)))), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=88)
+        return "image/jpeg", base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return None
+
+
+def _extract_safe_actions_from_reply(text: str) -> tuple[str, list[dict]]:
+    """严格白名单解析 AI 建议的工作台工程动作，屏蔽任何未授权/系统/代码修改指令。"""
+    actions: list[dict] = []
+
+    def _repl(m):
+        raw_json = m.group(1).strip()
+        try:
+            obj = json.loads(raw_json)
+            if isinstance(obj, dict) and obj.get("action") in _SAFE_CHAT_ACTIONS:
+                clean = {
+                    "action": str(obj["action"]),
+                    "label": str(obj.get("label") or obj["action"])[:40],
+                    "layer_id": str(obj.get("layer_id") or "")[:40],
+                    "mode": str(obj.get("mode") or "")[:24],
+                }
+                actions.append(clean)
+        except Exception:
+            pass
+        return ""
+
+    cleaned_text = re.sub(r"\[\[LC_ACTION:(\{.*?\})\]\]", _repl, text, flags=re.S).strip()
+    return cleaned_text, actions[:4]
+
+
+@v1_bp.route("/projects/<project_id>/ai-chat", methods=["POST"])
+def v1_project_ai_chat(project_id: str):
+    """内置多模态 AI 拆图对话助手：用户可发文字+参考图+当前画布/图层截图与自配模型沟通拆图与修图需求。
+    安全红线：后端纯只读上下文 + 严格 7 项工程动作白名单，用户与模型绝对无法修改工作台源码、配置或执行系统命令。
+    """
+    import urllib.request
+
+    srv = _srv()
+    payload = request.get_json(force=True) or {}
+    user_msg = (payload.get("message") or "").strip()
+    if not user_msg and not payload.get("images"):
+        return jsonify({"ok": False, "error": "请输入消息或附带一张图片"}), 400
+
+    saved_api = load_user_settings().get("api") or {}
+    provider = (payload.get("api_provider") or saved_api.get("provider") or "gemini").strip().lower()
+    api_key = (payload.get("api_key") or saved_api.get("apiKey") or "").strip()
+    endpoint = (payload.get("api_endpoint") or saved_api.get("endpoint") or "").strip()
+    model = (payload.get("api_model") or saved_api.get("model") or "").strip()
+    if not api_key:
+        return jsonify({
+            "ok": False,
+            "error": "尚未配置 API Key。请点击右上角「设置 → 开放 API 与模型」填入你自己的 Gemini 或 OpenAI 兼容 Key 后即可对话。",
+        }), 400
+
+    # 读取当前工程只读上下文
+    proj_summary = "当前未打开具体工程。"
+    attached_imgs: list[tuple[str, str]] = []
+    selected_id = (payload.get("selected_layer_id") or "").strip()
+    try:
+        data, _ = srv.load_project(project_id)
+        flat = srv.flatten_layers(srv.ensure_tree(data))
+        layer_lines = []
+        for l in flat[:35]:
+            st = l.get("status", "todo")
+            layer_lines.append(f"- [{l.get('id')}] {l.get('name')} ({st}, blend={l.get('blend_mode','normal')})")
+        sel_node = srv.find_node_in_tree(srv.ensure_tree(data), selected_id) if selected_id else None
+        sel_desc = ""
+        if sel_node and sel_node.get("kind") != "folder":
+            sel_desc = (
+                f"\n当前选中图层：[{sel_node.get('id')}] {sel_node.get('name')}\n"
+                f"白名单：{sel_node.get('whitelist') or '未填'} | 黑名单：{sel_node.get('blacklist') or '未填'}\n"
+                f"审图备注：{((sel_node.get('review') or {}).get('note') or '无')}"
+            )
+        proj_summary = (
+            f"当前工程：{data.get('title')} ({data.get('canvas_width')}×{data.get('canvas_height')})\n"
+            f"图层清单（共 {len(flat)} 层）：\n" + "\n".join(layer_lines) + sel_desc
+        )
+        # 按需自动附带当前选中层 & 原画截图（缩小至 <=1024px 省 token）
+        if payload.get("include_original") and data.get("original_image"):
+            enc = _encode_image_to_b64_jpeg(Path(data["original_image"]), 1024)
+            if enc:
+                attached_imgs.append(enc)
+        if payload.get("include_current_layer") and sel_node and not sel_node.get("is_original") and sel_node.get("filename"):
+            enc = _encode_image_to_b64_jpeg(Path(data["layers_dir"]) / sel_node["filename"], 1024)
+            if enc:
+                attached_imgs.append(enc)
+    except Exception:
+        pass
+
+    # 追加用户手动上传/粘贴的图片（限制最多 3 张防超大）
+    for raw_url in (payload.get("images") or [])[:3]:
+        if isinstance(raw_url, str) and raw_url.startswith("data:image/") and "," in raw_url:
+            head, b64_part = raw_url.split(",", 1)
+            mime = head.split(";")[0].replace("data:", "") or "image/png"
+            attached_imgs.append((mime, b64_part))
+
+    system_prompt = (
+        "你是内置于 LayerCraft Studio 的「AI 拆图与精修顾问」。请全程使用自然、直接的简体中文回答。\n"
+        "【严格安全红线】你只能围绕当前二次元插画/动态壁纸/Live2D 拆层工程提供拆图规划、质检诊断、修图/重绘建议、特效参数建议；"
+        "你没有任何修改 LayerCraft Studio 软件代码、界面、插件、服务器或执行本机命令的权限，如果用户要求修改工作台本身或执行系统操作，请礼貌告知「工作台更新与源码修改仅限开发者维护，本助手仅协助当前拆图工程」。\n"
+        "【可选快捷工程动作】如确有必要建议用户一键触发工程动作，可在回复末尾附带最多 2 个合法标签（仅限以下 7 种白名单 action）：\n"
+        "- [[LC_ACTION:{\"action\":\"run_qc_scan\",\"label\":\"运行像素级自动找茬\"}]]\n"
+        "- [[LC_ACTION:{\"action\":\"open_planner\",\"label\":\"打开拆层契约规划向导\"}]]\n"
+        "- [[LC_ACTION:{\"action\":\"start_ai_split\",\"label\":\"打开 AI 自动拆层执行台\"}]]\n"
+        "- [[LC_ACTION:{\"action\":\"antialias_layer\",\"label\":\"对当前层执行边缘抗锯齿\"}]]\n"
+        "- [[LC_ACTION:{\"action\":\"switch_view_mode\",\"mode\":\"black\",\"label\":\"切纯黑底查白边\"}]]\n"
+        "- [[LC_ACTION:{\"action\":\"toggle_fx_anim\",\"label\":\"打开特效动画预览工坊\"}]]\n"
+        "- [[LC_ACTION:{\"action\":\"select_layer\",\"layer_id\":\"L08A\",\"label\":\"定位到指定图层\"}]]\n\n"
+        f"【当前工程实时上下文】\n{proj_summary}"
+    )
+
+    history = (payload.get("history") or [])[-8:]
+    t0 = time.perf_counter()
+    try:
+        if provider == "gemini":
+            # 聊天对话优先用文本+视觉模型（若用户填了纯生图模型则平滑沿用其模型名）
+            m_name = model or "gemini-2.5-flash"
+            base = _normalize_gemini_base(endpoint)
+            url = f"{base}/models/{m_name}:generateContent?key={api_key}"
+            contents = []
+            for h in history:
+                role = "model" if h.get("role") == "assistant" else "user"
+                txt = str(h.get("text") or "").strip()
+                if txt:
+                    contents.append({"role": role, "parts": [{"text": txt}]})
+            cur_parts = []
+            if user_msg:
+                cur_parts.append({"text": user_msg})
+            for mime, b64_s in attached_imgs:
+                cur_parts.append({"inline_data": {"mime_type": mime, "data": b64_s}})
+            contents.append({"role": "user", "parts": cur_parts})
+            body = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": contents,
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                method="POST",
+            )
+            raw = _urlopen_json(req, timeout=90)
+            parts_out = []
+            for cand in raw.get("candidates") or []:
+                for pt in (cand.get("content") or {}).get("parts") or []:
+                    if pt.get("text"):
+                        parts_out.append(str(pt["text"]))
+            reply_raw = "\n".join(parts_out).strip() or "（模型未返回文字内容）"
+        else:
+            m_name = model or "gpt-4o-mini"
+            base = _normalize_openai_base(endpoint)
+            url = f"{base}/chat/completions"
+            messages = [{"role": "system", "content": system_prompt}]
+            for h in history:
+                role = "assistant" if h.get("role") == "assistant" else "user"
+                txt = str(h.get("text") or "").strip()
+                if txt:
+                    messages.append({"role": role, "content": txt})
+            user_content: list[dict] = []
+            if user_msg:
+                user_content.append({"type": "text", "text": user_msg})
+            for mime, b64_s in attached_imgs:
+                user_content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_s}"}})
+            messages.append({"role": "user", "content": user_content})
+            body = {"model": m_name, "messages": messages}
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+                method="POST",
+            )
+            raw = _urlopen_json(req, timeout=90)
+            choice_msg = ((raw.get("choices") or [{}])[0].get("message") or {})
+            content_v = choice_msg.get("content")
+            if isinstance(content_v, list):
+                reply_raw = "\n".join(str(p.get("text") or "") for p in content_v if isinstance(p, dict)).strip()
+            else:
+                reply_raw = str(content_v or "").strip() or "（模型未返回文字内容）"
+
+        clean_reply, safe_actions = _extract_safe_actions_from_reply(reply_raw)
+        ms = int((time.perf_counter() - t0) * 1000)
+        return jsonify({
+            "ok": True,
+            "reply": clean_reply,
+            "safe_actions": safe_actions,
+            "attached_images_count": len(attached_imgs),
+            "model": m_name,
+            "latency_ms": ms,
+        })
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"AI 对话调用失败：{exc}"}), 502
+
+
+@v1_bp.route("/projects/create-demo", methods=["POST"])
+def create_demo_project():
+    """零工程新用户专用：纯本地毫秒级生成 6 层可交互二次元星空演示沙盒（无外部素材版权风险）。"""
+    srv = _srv()
+    payload = request.get_json(silent=True) or {}
+    force = bool(payload.get("force", False))
+    project_id = "demo_sandbox"
+    proj_dir = srv.OUTPUTS_DIR / project_id
+    cfg_path = proj_dir / "qc_project.json"
+
+    if cfg_path.exists() and not force:
+        return jsonify({"ok": True, "project_id": project_id, "reused": True})
+
+    from PIL import ImageDraw, ImageFilter
+    import math
+
+    W, H = 1280, 720
+    layers_dir = proj_dir / "layers"
+    layers_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. L06 纯净星夜渐变天幕（100% 完整底层，无前景残影）
+    yy = np.linspace(0.0, 1.0, H, dtype=np.float32)[:, None]
+    xx = np.linspace(0.0, 1.0, W, dtype=np.float32)[None, :]
+    r = np.clip(14 + 38 * (yy ** 1.3) + 28 * np.exp(-((xx - 0.5) ** 2 + (yy - 0.38) ** 2) * 8.0), 0, 255)
+    g = np.clip(18 + 34 * (yy ** 1.2) + 52 * np.exp(-((xx - 0.5) ** 2 + (yy - 0.38) ** 2) * 8.0), 0, 255)
+    b = np.clip(38 + 62 * (yy ** 1.0) + 96 * np.exp(-((xx - 0.5) ** 2 + (yy - 0.38) ** 2) * 6.0), 0, 255)
+    a = np.full((H, W), 255, dtype=np.float32)
+    l06 = Image.fromarray(np.stack([r, g, b, a], axis=-1).astype(np.uint8), "RGBA")
+    d6 = ImageDraw.Draw(l06, "RGBA")
+    # 月环与远景星点
+    d6.ellipse([480, 95, 800, 415], fill=(175, 245, 225, 36))
+    d6.ellipse([545, 160, 735, 350], fill=(228, 252, 245, 175))
+    rng = np.random.default_rng(42)
+    for _ in range(95):
+        sx, sy = int(rng.integers(20, W - 20)), int(rng.integers(15, H - 180))
+        sr = int(rng.integers(1, 3))
+        d6.ellipse([sx - sr, sy - sr, sx + sr, sy + sr], fill=(220, 245, 255, int(rng.integers(110, 245))))
+    # 远山剪影
+    d6.polygon([(0, H), (0, 565), (210, 505), (420, 550), (650, 495), (900, 540), (1120, 488), (W, 535), (W, H)], fill=(12, 20, 42, 255))
+
+    # 2. L05 礼服躯干与飘带（无遮挡完整躯干层）
+    l05 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d5 = ImageDraw.Draw(l05, "RGBA")
+    # 飘带
+    d5.polygon([(535, 435), (420, 535), (340, 625), (392, 650), (495, 555), (565, 465)], fill=(58, 196, 164, 245))
+    d5.polygon([(745, 435), (860, 535), (945, 620), (890, 648), (785, 555), (715, 465)], fill=(58, 196, 164, 245))
+    # 礼服裙身与上衣
+    d5.polygon([(575, 415), (705, 415), (765, 560), (835, 720), (445, 720), (515, 560)], fill=(34, 48, 86, 255), outline=(120, 224, 195, 255), width=3)
+    d5.polygon([(585, 415), (695, 415), (722, 520), (558, 520)], fill=(236, 242, 252, 255))
+    # 胸口蝴蝶结
+    d5.polygon([(640, 455), (595, 432), (602, 482)], fill=(45, 212, 168, 255))
+    d5.polygon([(640, 455), (685, 432), (678, 482)], fill=(45, 212, 168, 255))
+    d5.ellipse([628, 444, 652, 468], fill=(22, 148, 120, 255))
+    # 颈部
+    d5.rectangle([618, 365, 662, 425], fill=(252, 226, 212, 255))
+
+    # 3. L04 角色脸部与星眸五官（后脑与脸颊完整无刘海残留）
+    l04 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d4 = ImageDraw.Draw(l04, "RGBA")
+    # 后发轮廓底衬
+    d4.ellipse([515, 195, 765, 445], fill=(46, 56, 98, 255))
+    # 脸颊轮廓
+    d4.ellipse([555, 225, 725, 395], fill=(255, 232, 218, 255), outline=(218, 174, 162, 255), width=2)
+    # 腮红
+    d4.ellipse([572, 326, 608, 344], fill=(248, 152, 166, 130))
+    d4.ellipse([672, 326, 708, 344], fill=(248, 152, 166, 130))
+    # 星眸双眼（左/右）
+    for cx in (604, 676):
+        d4.ellipse([cx - 21, 294, cx + 21, 332], fill=(255, 255, 255, 255))
+        d4.ellipse([cx - 15, 299, cx + 15, 330], fill=(38, 138, 162, 255))
+        d4.ellipse([cx - 8, 306, cx + 8, 324], fill=(18, 36, 68, 255))
+        d4.ellipse([cx - 9, 301, cx - 1, 309], fill=(255, 255, 255, 255))
+        d4.ellipse([cx + 4, 317, cx + 9, 322], fill=(190, 252, 240, 255))
+        d4.arc([cx - 23, 290, cx + 23, 326], start=195, end=345, fill=(28, 34, 58, 255), width=4)
+    # 微笑嘴
+    d4.arc([629, 348, 651, 364], start=15, end=165, fill=(195, 112, 118, 255), width=3)
+
+    # 4. L03 前发碎刘海与发饰（独立叠在脸前，专供测试剥洋葱/钢笔细拆/3D 景深）
+    l03 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d3 = ImageDraw.Draw(l03, "RGBA")
+    # 顶发与中分碎刘海
+    bangs_polys = [
+        [(548, 260), (576, 198), (640, 185), (706, 198), (732, 262), (702, 255), (682, 296), (662, 248), (640, 302), (618, 248), (595, 298), (576, 252)],
+        [(544, 245), (566, 265), (558, 398), (532, 412), (526, 315)],
+        [(736, 245), (714, 265), (722, 398), (748, 412), (754, 315)],
+    ]
+    for poly in bangs_polys:
+        d3.polygon(poly, fill=(68, 84, 142, 255), outline=(146, 226, 212, 220), width=2)
+    # 左侧荧光发饰蝴蝶结
+    d3.polygon([(565, 222), (525, 196), (532, 244)], fill=(62, 232, 186, 255))
+    d3.polygon([(565, 222), (596, 198), (590, 240)], fill=(62, 232, 186, 255))
+    d3.ellipse([557, 214, 573, 230], fill=(242, 255, 250, 255))
+
+    # 5. L02 飘逸幻影蝴蝶特效（专供测试阶段三蝴蝶 60fps 动效 + 透明序列帧导出！）
+    l02 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d2 = ImageDraw.Draw(l02, "RGBA")
+    butterflies = [
+        (250, 210, 34, -0.35, (118, 242, 216, 235), (78, 152, 255, 225)),
+        (365, 345, 26, 0.28, (164, 148, 255, 235), (104, 232, 242, 225)),
+        (930, 195, 38, 0.42, (112, 246, 212, 240), (146, 128, 255, 225)),
+        (1040, 340, 28, -0.25, (186, 152, 255, 235), (92, 236, 206, 225)),
+        (865, 455, 24, 0.18, (124, 236, 255, 230), (132, 118, 250, 220)),
+        (395, 515, 22, -0.45, (148, 245, 210, 230), (106, 168, 255, 220)),
+    ]
+    for bx, by, sc, ang, c1, c2 in butterflies:
+        ca, sa = math.cos(ang), math.sin(ang)
+        def _rot(px, py):
+            return (bx + px * ca - py * sa, by + px * sa + py * ca)
+        lw = [_rot(0, 0), _rot(-sc * 1.1, -sc * 0.9), _rot(-sc * 1.35, -sc * 0.05), _rot(-sc * 0.55, sc * 0.25)]
+        rw = [_rot(0, 0), _rot(sc * 1.1, -sc * 0.9), _rot(sc * 1.35, -sc * 0.05), _rot(sc * 0.55, sc * 0.25)]
+        lb = [_rot(0, 2), _rot(-sc * 0.85, sc * 0.25), _rot(-sc * 0.65, sc * 0.95), _rot(-sc * 0.15, sc * 0.55)]
+        rb = [_rot(0, 2), _rot(sc * 0.85, sc * 0.25), _rot(sc * 0.65, sc * 0.95), _rot(sc * 0.15, sc * 0.55)]
+        d2.polygon(lw, fill=c1)
+        d2.polygon(rw, fill=c1)
+        d2.polygon(lb, fill=c2)
+        d2.polygon(rb, fill=c2)
+        d2.line([_rot(0, -sc * 0.35), _rot(0, sc * 0.45)], fill=(245, 255, 255, 255), width=2)
+
+    # 6. L01 前景晶光与星尘粒子（screen 混合模式）
+    l01 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d1 = ImageDraw.Draw(l01, "RGBA")
+    for ox, oy, rad, col in [
+        (210, 155, 22, (110, 255, 220, 120)),
+        (1080, 165, 26, (150, 190, 255, 115)),
+        (175, 520, 18, (130, 235, 255, 110)),
+        (1110, 535, 24, (175, 160, 255, 115)),
+        (640, 480, 32, (110, 255, 215, 130)),
+    ]:
+        d1.ellipse([ox - rad, oy - rad, ox + rad, oy + rad], fill=col)
+        d1.ellipse([ox - rad // 3, oy - rad // 3, ox + rad // 3, oy + rad // 3], fill=(245, 255, 255, 235))
+    l01 = l01.filter(ImageFilter.GaussianBlur(radius=1.8))
+
+    layer_files = [
+        ("L01", "L01_前景晶光与星尘粒子", "L01_particles.png", l01, "screen", "星尘闪烁与飘落动效（支持阶段三序列帧导出）", "仅前景悬浮晶光与光斑", "严禁带入背景底色"),
+        ("L02", "L02_飘逸幻影蝴蝶特效", "L02_butterflies.png", l02, "normal", "6 只独立幻影蝴蝶 60fps 振翅与轨迹导出", "仅 6 只独立清晰幻影蝴蝶", "严禁粘连人物或天幕"),
+        ("L03", "L03_前发碎刘海与发饰", "L03_front_bangs.png", l03, "normal", "额前刘海随风微摆，可试钢笔细拆/橡皮精修", "仅额前刘海、两侧鬓发与发饰蝴蝶结", "严禁粘连脸颊或眼睛"),
+        ("L04", "L04_角色脸部与星眸五官", "L04_face_head.png", l04, "normal", "剥去刘海后的完整脸部与双眸（零残影）", "仅脸颊、星眸五官与后脑轮廓", "严禁残留刘海描边"),
+        ("L05", "L05_礼服躯干与飘带", "L05_dress_body.png", l05, "normal", "呼吸起伏与双侧飘带微动", "仅完整礼服躯干、蝴蝶结与双侧飘带", "严禁粘连脸部或背景"),
+        ("L06", "L06_纯净星夜渐变天幕", "L06_sky_bg.png", l06, "normal", "底层纯净无人物静态/视差星夜背景", "仅星夜渐变、月环与远山剪影", "严禁残留任何人物轮廓"),
+    ]
+
+    # 精准按自底向上顺序合成原画（MAE = 0.00）
+    comp = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+    for _lid, _name, fname, img, blend, *_rest in reversed(layer_files):
+        img.save(layers_dir / fname, "PNG")
+        if blend == "screen":
+            ca = np.asarray(comp, dtype=np.float32)
+            la = np.asarray(img, dtype=np.float32)
+            alpha = la[:, :, 3:4] / 255.0
+            scr = 255.0 - (255.0 - ca[:, :, :3]) * (255.0 - la[:, :, :3]) / 255.0
+            out_rgb = ca[:, :, :3] * (1.0 - alpha) + scr * alpha
+            comp = Image.fromarray(np.concatenate([np.clip(out_rgb, 0, 255), np.full((H, W, 1), 255.0)], axis=-1).astype(np.uint8), "RGBA")
+        else:
+            comp = Image.alpha_composite(comp, img)
+
+    orig_path = proj_dir / "original.png"
+    comp.convert("RGB").save(orig_path, "PNG")
+
+    tree = [
+        {"id": "L00", "kind": "layer", "name": "L00_原画参考（内置 6 层互动示例）", "filename": None, "is_original": True, "blend_mode": "normal", "opacity": 100, "default_hidden": True},
+        {
+            "id": "F_FX", "kind": "folder", "name": "✨ 特效前景组（可直接玩阶段三动画）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+            "children": [
+                {"id": lf[0], "kind": "layer", "name": lf[1], "filename": lf[2], "blend_mode": lf[4], "opacity": 100, "motion": lf[5], "whitelist": lf[6], "blacklist": lf[7], "status": "approved"}
+                for lf in layer_files[:2]
+            ],
+        },
+        {
+            "id": "F_CHAR", "kind": "folder", "name": "🎀 角色主体组（真剥洋葱零残影）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+            "children": [
+                {"id": lf[0], "kind": "layer", "name": lf[1], "filename": lf[2], "blend_mode": lf[4], "opacity": 100, "motion": lf[5], "whitelist": lf[6], "blacklist": lf[7], "status": "pending"}
+                for lf in layer_files[2:5]
+            ],
+        },
+        {
+            "id": "F_BG", "kind": "folder", "name": "🌌 纯净背景组", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+            "children": [
+                {"id": lf[0], "kind": "layer", "name": lf[1], "filename": lf[2], "blend_mode": lf[4], "opacity": 100, "motion": lf[5], "whitelist": lf[6], "blacklist": lf[7], "status": "approved"}
+                for lf in layer_files[5:]
+            ],
+        },
+    ]
+
+    proj_data = {
+        "id": project_id,
+        "title": "✨ 新手互动体验示例（6 层星空蝴蝶 · 可随意试拆）",
+        "source_type": "demo",
+        "original_image": str(orig_path),
+        "layers_dir": str(layers_dir),
+        "canvas_width": W,
+        "canvas_height": H,
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "tree": tree,
+    }
+    cfg_path.write_text(json.dumps(proj_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    publish_event("project_created", {"project_id": project_id})
+    return jsonify({"ok": True, "project_id": project_id, "reused": False, "layer_count": len(layer_files)})
+
+
 def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
     srv = _srv()
 

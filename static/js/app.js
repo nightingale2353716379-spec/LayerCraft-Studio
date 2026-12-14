@@ -73,9 +73,14 @@ function setPanelCollapsed(kind, collapsed, { save = true } = {}) {
   if (!el) return;
   el.classList.toggle('collapsed', !!collapsed);
   if (kind === 'inspector') {
+    if (!collapsed) $('aiChatPane')?.classList.add('collapsed');
     $('btnToggleInspector')?.classList.toggle('active', !collapsed);
     $('btnQuickOpenInspector')?.classList.toggle('active', !collapsed);
     $('btnHeroInspector')?.classList.toggle('active', !collapsed);
+    if (!collapsed) {
+      $('btnHeroAiChat')?.classList.remove('active');
+      $('btnDockAiChat')?.classList.remove('active');
+    }
   }
   if (save) {
     try { localStorage.setItem(kind === 'layer' ? 'lc_layer_collapsed' : 'lc_inspector_collapsed', collapsed ? '1' : '0'); } catch (e) {}
@@ -399,13 +404,34 @@ function renderHomeGrid() {
   $('homeProjectCount').textContent = `共 ${list.length} 个工程`;
   grid.innerHTML = '';
   if (!list.length) {
-    grid.innerHTML = '<div class="hint-text" style="padding:18px 0">当前筛选下还没有工程，点击上方「上传原画」或「导入已有 PSD」立即开始。</div>';
+    grid.innerHTML = `
+      <div class="hint-text" style="padding:18px 0;display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
+        <span>当前还没有工程。你可以点上方「上传原画 / 导入 PSD」，或 1 秒生成内置 6 层互动示例工程直接上手体验全部功能：</span>
+        <button type="button" class="btn accent" id="btnHomeCreateDemo">🧪 1 秒生成 6 层互动体验工程</button>
+      </div>
+    `;
+    const demoBtn = $('btnHomeCreateDemo');
+    if (demoBtn) {
+      demoBtn.onclick = async () => {
+        demoBtn.disabled = true;
+        demoBtn.textContent = '正在生成体验工程...';
+        try {
+          await ensureSandboxProjectReady();
+          closeHomeScreen();
+          showToast('已生成并载入「内置 6 层星空蝴蝶体验工程」，3D 展开 / 钢笔 / 微动 / 特效都可直接实操！');
+        } catch (err) {
+          showToast(`生成示例工程失败：${err.message}`);
+          demoBtn.disabled = false;
+          demoBtn.textContent = '🧪 1 秒生成 6 层互动体验工程';
+        }
+      };
+    }
     return;
   }
   for (const p of list) {
     const card = document.createElement('div');
     card.className = `proj-card ${p.id === store.projectId ? 'current' : ''}`;
-    const tag = p.source_type === 'psd' ? 'PSD' : '原画工程';
+    const tag = p.source_type === 'psd' ? 'PSD' : (p.source_type === 'demo' ? '内置体验' : '原画工程');
     const resTxt = p.canvas_width && p.canvas_height ? `${p.canvas_width}×${p.canvas_height}` : '--';
     card.innerHTML = `
       <div class="proj-cover">
@@ -458,6 +484,35 @@ function renderHomeGrid() {
     };
     grid.appendChild(card);
   }
+}
+
+async function ensureSandboxProjectReady() {
+  // 若新用户当前还没有任何可用工程，自动 1 秒生成内置 6 层互动沙盒并加载，绝不落到空黑画布！
+  if (store.projectId && store.project) {
+    const hasImgLayer = flattenTree(store.project.tree || []).some((l) => !l.is_original && l.exists);
+    if (hasImgLayer) return false;
+  }
+  if ((store.projects || []).length > 0 && store.projectId) {
+    return false;
+  }
+  const res = await API.createDemoProject(false);
+  if (!res.ok) throw new Error(res.error || '示例工程生成失败');
+  await loadProjectsList(res.project_id);
+  store.projectId = res.project_id;
+  if ($('projectSelect')) $('projectSelect').value = res.project_id;
+  localStorage.setItem('lc_last_project_id', res.project_id);
+  store.project = null;
+  store.versionToken = null;
+  await loadProject({ isRefresh: false, fit: true });
+  // 默认选中 L03 前发碎刘海（实心已出图图层），让钢笔/橡皮/3D/微动立刻能上手！
+  const firstUsable = flattenTree(store.project?.tree || []).find((l) => l.id === 'L03')
+    || flattenTree(store.project?.tree || []).find((l) => !l.is_original && l.exists);
+  if (firstUsable) {
+    store.selectedId = firstUsable.id;
+    renderLayerTree($('layerTree'), treeCallbacks);
+    syncInspector(true);
+  }
+  return true;
 }
 
 async function openHomeScreen() {
@@ -2638,7 +2693,19 @@ function bindUiEvents() {
     if ($('homeScreen').hidden) openHomeScreen();
     else closeHomeScreen();
   };
-  $('btnHomeBackEditor').onclick = closeHomeScreen;
+  $('btnHomeBackEditor').onclick = async () => {
+    if (!store.projectId || !(store.projects || []).length) {
+      try {
+        await ensureSandboxProjectReady();
+        closeHomeScreen();
+        showToast('当前还没有工程，已自动为你载入内置 6 层互动体验工程！');
+      } catch (err) {
+        $('newProjModal').hidden = false;
+      }
+      return;
+    }
+    closeHomeScreen();
+  };
   $('btnHomeNewProj').onclick = () => { closeHomeScreen(); $('newProjModal').hidden = false; };
   $('homeCardNewImg').onclick = () => { closeHomeScreen(); $('newProjModal').hidden = false; };
   const openImportPsdModal = () => { closeAllMenus(); $('importPsdModal').hidden = false; };
@@ -3173,7 +3240,208 @@ function bindUiEvents() {
     }
   };
 
-  // 黄金视觉中心核心行动坞按钮绑定（验收 / 交付全检 / 分层展示 / 导出 PSD）
+  // 黄金视觉中心核心行动坞按钮绑定（AI 助手 / 验收 / 交付全检 / 分层展示 / 导出 PSD）
+  const aiChatHistory = [];
+  let aiChatPendingImages = [];
+
+  function setAiChatOpen(open) {
+    const pane = $('aiChatPane');
+    if (!pane) return;
+    pane.classList.toggle('collapsed', !open);
+    if (open) {
+      setPanelCollapsed('inspector', true, { save: false });
+      const m = settings.data?.api?.model || '自配 API';
+      if ($('aiChatModelTag')) $('aiChatModelTag').textContent = m;
+      setTimeout(() => $('aiChatInput')?.focus(), 80);
+    }
+    $('btnHeroAiChat')?.classList.toggle('active', !!open);
+    $('btnDockAiChat')?.classList.toggle('active', !!open);
+    setTimeout(() => { engine?.resize?.(); engine?.requestRender?.(); }, 80);
+  }
+
+  function renderAiChatAttachments() {
+    const bar = $('aiChatAttachBar');
+    if (!bar) return;
+    bar.hidden = aiChatPendingImages.length === 0;
+    bar.innerHTML = '';
+    aiChatPendingImages.forEach((dataUrl, idx) => {
+      const chip = document.createElement('div');
+      chip.className = 'ai-attach-chip';
+      const img = document.createElement('img');
+      img.src = dataUrl;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.textContent = '×';
+      del.onclick = () => { aiChatPendingImages.splice(idx, 1); renderAiChatAttachments(); };
+      chip.appendChild(img);
+      chip.appendChild(del);
+      bar.appendChild(chip);
+    });
+  }
+
+  function addAiChatFiles(fileList) {
+    for (const f of Array.from(fileList || [])) {
+      if (!f.type.startsWith('image/')) continue;
+      if (aiChatPendingImages.length >= 3) {
+        showToast('单条消息最多附带 3 张参考图');
+        break;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string' && aiChatPendingImages.length < 3) {
+          aiChatPendingImages.push(reader.result);
+          renderAiChatAttachments();
+        }
+      };
+      reader.readAsDataURL(f);
+    }
+  }
+
+  function executeSafeChatAction(act) {
+    if (!act || !act.action) return;
+    switch (act.action) {
+      case 'run_qc_scan': runQcAutoScan(); break;
+      case 'open_planner': openPlannerModal(); break;
+      case 'start_ai_split': openSplitRunModal(); break;
+      case 'antialias_layer': $('btnAntialiasLayer')?.click(); break;
+      case 'switch_view_mode':
+        if (['onion', 'wipe', 'black', 'white', 'green', 'checker'].includes(act.mode)) setViewMode(act.mode);
+        break;
+      case 'toggle_fx_anim': toggleFxAnimHud(true); break;
+      case 'select_layer':
+        if (act.layer_id && findNode(store.project?.tree || [], act.layer_id)) {
+          store.selectedId = act.layer_id;
+          treeCallbacks.onSelectChange();
+          showToast(`已定位至图层：${act.layer_id}`);
+        }
+        break;
+      default:
+        showToast('已安全拦截未授权动作（仅允许当前拆图工程白名单操作）');
+    }
+  }
+
+  function appendAiChatBubble(role, text, { images = [], safeActions = [] } = {}) {
+    const list = $('aiChatMessages');
+    if (!list) return null;
+    const wrap = document.createElement('div');
+    wrap.className = `chat-msg ${role === 'user' ? 'user' : 'assistant'}`;
+    if (images.length > 0) {
+      const row = document.createElement('div');
+      row.className = 'chat-imgs-row';
+      for (const u of images) {
+        const im = document.createElement('img');
+        im.src = u;
+        row.appendChild(im);
+      }
+      wrap.appendChild(row);
+    }
+    const bub = document.createElement('div');
+    bub.className = 'chat-bubble';
+    // 严格使用 textContent 防 XSS，绝不执行模型输出的任何脚本或 HTML！
+    bub.textContent = text;
+    wrap.appendChild(bub);
+
+    if (role === 'assistant' && safeActions.length > 0) {
+      const actRow = document.createElement('div');
+      actRow.className = 'chat-actions-row';
+      for (const act of safeActions) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn primary-soft';
+        b.style.cssText = 'height:25px;padding:0 9px;font-size:11.5px';
+        b.textContent = `▶ ${act.label || act.action}`;
+        b.onclick = () => executeSafeChatAction(act);
+        actRow.appendChild(b);
+      }
+      wrap.appendChild(actRow);
+    }
+
+    list.appendChild(wrap);
+    list.scrollTop = list.scrollHeight;
+    return bub;
+  }
+
+  async function sendAiChatMessage(forcedText = null) {
+    const inp = $('aiChatInput');
+    const text = (forcedText !== null ? forcedText : (inp?.value || '')).trim();
+    const imgs = [...aiChatPendingImages];
+    if (!text && imgs.length === 0) return;
+
+    const btn = $('btnAiChatSend');
+    if (btn) { btn.disabled = true; btn.textContent = '思考中...'; }
+    if (inp && forcedText === null) inp.value = '';
+    aiChatPendingImages = [];
+    renderAiChatAttachments();
+
+    appendAiChatBubble('user', text || '（已发送图片）', { images: imgs });
+    const pendingBub = appendAiChatBubble('assistant', '正在结合当前工程与图片分析中...');
+
+    try {
+      const res = await API.aiChat(store.projectId || '_default', {
+        message: text,
+        images: imgs,
+        selected_layer_id: store.selectedId || '',
+        include_current_layer: !!$('aiChatIncLayer')?.checked,
+        include_original: !!$('aiChatIncOrig')?.checked,
+        history: aiChatHistory.slice(-8),
+      });
+      if (!res.ok) throw new Error(res.error || '请求失败');
+      if (pendingBub) pendingBub.parentElement?.remove();
+      const suffix = res.attached_images_count > 0 ? `\n\n[已附带 ${res.attached_images_count} 张图 · ${res.model} · ${res.latency_ms}ms]` : '';
+      appendAiChatBubble('assistant', `${res.reply}${suffix}`, { safeActions: res.safe_actions || [] });
+      aiChatHistory.push({ role: 'user', text }, { role: 'assistant', text: res.reply });
+    } catch (err) {
+      if (pendingBub) {
+        pendingBub.textContent = `⚠️ ${err.message}`;
+      }
+      if (String(err.message).includes('API Key')) {
+        showToast('请先在「设置 → 开放 API 与模型」填入你的 API Key');
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '发送'; }
+    }
+  }
+
+  if ($('btnHeroAiChat')) $('btnHeroAiChat').onclick = () => setAiChatOpen($('aiChatPane')?.classList.contains('collapsed'));
+  if ($('btnDockAiChat')) $('btnDockAiChat').onclick = () => setAiChatOpen($('aiChatPane')?.classList.contains('collapsed'));
+  if ($('btnCloseAiChat')) $('btnCloseAiChat').onclick = () => setAiChatOpen(false);
+  if ($('btnAiChatConfig')) $('btnAiChatConfig').onclick = () => openSettingsModal('api');
+  if ($('btnAiChatClear')) {
+    $('btnAiChatClear').onclick = () => {
+      aiChatHistory.length = 0;
+      if ($('aiChatMessages')) {
+        $('aiChatMessages').innerHTML = '<div class="chat-msg assistant"><div class="chat-bubble">对话已清空。随时发文字或贴图继续沟通当前拆图工程！</div></div>';
+      }
+    };
+  }
+  if ($('btnAiChatPickImg')) $('btnAiChatPickImg').onclick = () => $('aiChatFileInput')?.click();
+  if ($('aiChatFileInput')) {
+    $('aiChatFileInput').onchange = (e) => { addAiChatFiles(e.target.files); e.target.value = ''; };
+  }
+  if ($('aiChatInput')) {
+    $('aiChatInput').onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendAiChatMessage();
+      }
+    };
+    $('aiChatInput').onpaste = (e) => {
+      const items = e.clipboardData?.items || [];
+      const files = [];
+      for (const it of items) {
+        if (it.type && it.type.startsWith('image/')) {
+          const f = it.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length) addAiChatFiles(files);
+    };
+  }
+  if ($('btnAiChatSend')) $('btnAiChatSend').onclick = () => sendAiChatMessage();
+  document.querySelectorAll('[data-chat-quick]').forEach((b) => {
+    b.onclick = () => sendAiChatMessage(b.dataset.chatQuick);
+  });
+
   if ($('btnHeroInspector')) {
     $('btnHeroInspector').onclick = () => {
       const isCollapsed = $('inspectorPane')?.classList.contains('collapsed');
@@ -3482,10 +3750,25 @@ function bindUiEvents() {
   if ($('btnCloseGuideVideo')) $('btnCloseGuideVideo').onclick = () => { $('guideVideoModal').hidden = true; $('guideVideoStage').innerHTML = ''; };
   if ($('guideVideoModal')) $('guideVideoModal').onclick = (e) => { if (e.target.id === 'guideVideoModal') { $('guideVideoModal').hidden = true; $('guideVideoStage').innerHTML = ''; } };
   if ($('btnGuideTryNow')) {
-    $('btnGuideTryNow').onclick = () => {
-      $('guideVideoModal').hidden = true;
-      $('guideVideoStage').innerHTML = '';
-      activeGuideDemo?.action?.();
+    $('btnGuideTryNow').onclick = async () => {
+      const btn = $('btnGuideTryNow');
+      const prevTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '正在准备画布...';
+      try {
+        const createdDemo = await ensureSandboxProjectReady();
+        $('guideVideoModal').hidden = true;
+        $('guideVideoStage').innerHTML = '';
+        activeGuideDemo?.action?.();
+        if (createdDemo) {
+          showToast('当前还没有工程，已自动为你生成「内置 6 层互动体验工程」直接动手实操！');
+        }
+      } catch (err) {
+        showToast(`进入体验画布失败：${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prevTxt;
+      }
     };
   }
 

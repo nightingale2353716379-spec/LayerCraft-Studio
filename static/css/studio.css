@@ -2685,3 +2685,197 @@ body[data-theme="sai"] .hero-pill.hero-qc {
   padding-top: 12px;
   border-top: 1px solid var(--border);
 }
+
+/* ============================================================================
+   v4.0 内置多模态 AI 拆图对话侧栏（安全只读工程沙箱）
+   ============================================================================ */
+.hero-pill.hero-chat {
+  background: rgba(168, 85, 247, 0.14);
+  border-color: rgba(168, 85, 247, 0.46);
+  color: #c084fc;
+}
+body[data-theme="light"] .hero-pill.hero-chat,
+body[data-theme="sai"] .hero-pill.hero-chat {
+  color: #7e22ce;
+}
+.hero-pill.hero-chat.active {
+  background: #9333ea;
+  border-color: #9333ea;
+  color: #ffffff;
+}
+
+body[data-layout="ps"] .ai-chat-pane,
+body[data-layout="sai"] .ai-chat-pane {
+  order: 5;
+}
+.ai-chat-pane {
+  position: relative;
+  width: 340px;
+  min-width: 310px;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ai-chat-pane.collapsed {
+  display: none !important;
+}
+.ai-chat-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-chat-guard {
+  padding: 6px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-2);
+  background: rgba(168, 85, 247, 0.08);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.ai-chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chat-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 94%;
+}
+.chat-msg.user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.chat-msg.assistant {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+.chat-bubble {
+  padding: 8px 11px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-1);
+}
+.chat-msg.user .chat-bubble {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+.chat-imgs-row {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.chat-imgs-row img {
+  width: 68px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+}
+.chat-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+.ai-chat-quick {
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+.ai-chat-quick .chip {
+  font-size: 11px;
+  padding: 3px 7px;
+}
+.ai-chat-composer {
+  padding: 8px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ai-chat-attach-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ai-attach-chip {
+  position: relative;
+  width: 52px;
+  height: 44px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+}
+.ai-attach-chip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ai-attach-chip button {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  cursor: pointer;
+}
+.ai-chat-opts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ai-chat-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+.ai-chat-input {
+  flex: 1;
+  min-height: 36px;
+  max-height: 110px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-1);
+  font-size: 12.5px;
+  line-height: 1.45;
+  resize: none;
+}

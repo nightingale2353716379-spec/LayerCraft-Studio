@@ -12,6 +12,15 @@ export const API = {
     return r.json();
   },
 
+  async createDemoProject(force = false) {
+    const r = await fetch('/api/v1/projects/create-demo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force }),
+    });
+    return r.json();
+  },
+
   async deleteProject(projectId) {
     const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
     return r.json();
@@ -67,6 +76,15 @@ export const API = {
 
   async testApi(payload) {
     const r = await fetch('/api/v1/settings/test-api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    });
+    return r.json();
+  },
+
+  async aiChat(projectId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId || '_default')}/ai-chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload || {}),
