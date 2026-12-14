@@ -461,6 +461,10 @@ function renderHomeGrid() {
 }
 
 async function openHomeScreen() {
+  try {
+    localStorage.setItem('lc_active_view', 'home');
+    if (window.location.hash !== '#home') history.replaceState(null, '', '#home');
+  } catch (e) {}
   await loadProjectsList(store.projectId);
   renderHomeGrid();
   $('homeScreen').hidden = false;
@@ -468,6 +472,10 @@ async function openHomeScreen() {
 }
 
 function closeHomeScreen() {
+  try {
+    localStorage.setItem('lc_active_view', 'editor');
+    if (window.location.hash === '#home') history.replaceState(null, '', '#editor');
+  } catch (e) {}
   $('homeScreen').hidden = true;
   $('btnGoHome')?.classList.remove('active');
   engine?.requestRender();
@@ -4478,6 +4486,14 @@ async function init() {
 
   await loadProjectsList();
   await loadProject({ isRefresh: false, fit: true });
+
+  // 记住刷新前所在视图：在主页刷新仍留主页，在工程里刷新仍留工程！
+  try {
+    const savedView = window.location.hash === '#home' ? 'home' : (window.location.hash === '#editor' ? 'editor' : localStorage.getItem('lc_active_view'));
+    if (savedView === 'home') {
+      await openHomeScreen();
+    }
+  } catch (e) {}
 
   // 首次使用自动弹出 4 步初始化向导（完成或跳过后不再打扰，可随时从主页/设置重开）
   try {

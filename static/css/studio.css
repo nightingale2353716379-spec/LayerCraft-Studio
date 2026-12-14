@@ -2264,8 +2264,11 @@ body[data-theme="sai"] .hero-pill.hero-qc {
 /* --- 主页功能视频引导画廊 --- */
 .home-guide-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+}
+@media (max-width: 1120px) {
+  .home-guide-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .guide-card {
   border-radius: 12px;
