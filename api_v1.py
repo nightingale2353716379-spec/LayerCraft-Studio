@@ -2000,15 +2000,14 @@ def v1_project_ai_chat(project_id: str):
 
 @v1_bp.route("/projects/create-demo", methods=["POST"])
 def create_demo_project():
-    """零工程/重置模板专用：优先复制官方预置「17 层 Q 版大头全五官细拆」模板工程；无母版时兜底生成内置 6 层星空示例。"""
+    """零工程/重置模板专用：优先复制官方预置「模板工程（16 层完整真 API 拆图成品）」；无母版时兜底生成内置示例。"""
     srv = _srv()
     payload = request.get_json(silent=True) or {}
     force = bool(payload.get("force", False))
 
-    # 优先使用官方 17 层 Q 版全五官模板工程（头发/刘海/左右垂发/发夹/双眉/高光/眼皮/眼球/眼白/嘴巴/光头脸/后发）
-    tpl_src = srv.BASE_DIR / "template_projects" / "template_chibi_mambo"
+    tpl_src = srv.BASE_DIR / "template_projects" / "template_doro_vs_cheshire"
     if tpl_src.exists() and (tpl_src / "contract.json").exists():
-        pid = "template_chibi_mambo"
+        pid = "template_doro_vs_cheshire"
         dst = srv.OUTPUTS_DIR / pid
         if dst.exists() and (dst / "contract.json").exists() and not force:
             return jsonify({"ok": True, "project_id": pid, "reused": True, "template": True})
@@ -2016,7 +2015,7 @@ def create_demo_project():
             shutil.rmtree(dst, ignore_errors=True)
         shutil.copytree(tpl_src, dst)
         publish_event("project_created", {"project_id": pid})
-        return jsonify({"ok": True, "project_id": pid, "reused": False, "template": True, "layer_count": 17})
+        return jsonify({"ok": True, "project_id": pid, "reused": False, "template": True, "layer_count": 16})
 
     project_id = "demo_sandbox"
     proj_dir = srv.OUTPUTS_DIR / project_id

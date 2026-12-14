@@ -1,0 +1,414 @@
+{
+  "project_id": "template_doro_vs_cheshire",
+  "title": "模板工程",
+  "original_image": "original.png",
+  "layers_dir": "layers",
+  "canvas_width": 3840,
+  "canvas_height": 2320,
+  "canvas_size": [
+    3840,
+    2320
+  ],
+  "updated_at": 1797230987,
+  "tree": [
+    {
+      "blacklist": "严禁修改",
+      "blend_mode": "normal",
+      "default_hidden": false,
+      "filename": null,
+      "id": "L00",
+      "is_original": true,
+      "kind": "layer",
+      "motion": "顶层原画透视核对（零位移对照）",
+      "name": "L00_原画顶层参考",
+      "opacity": 100,
+      "progress": {
+        "percent": 100,
+        "stage": "已就绪",
+        "state": "idle",
+        "updated_at": "14:03:12"
+      },
+      "review": {
+        "note": "",
+        "shift": null,
+        "updated_at": ""
+      },
+      "status": "approved",
+      "type": "原画参考",
+      "whitelist": "完整原画"
+    },
+    {
+      "id": "F_AI_2",
+      "kind": "folder",
+      "name": "02_左侧粉发冲锋角色",
+      "collapsed": true,
+      "opacity": 100,
+      "blend_mode": "normal",
+      "children": [
+        {
+          "blacklist": "严禁包含后方身体躯干、脸颊及地面刮痕",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L03_L03_粉发角色_前爪支撑肢.png",
+          "id": "L03",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "贴地受力微幅颠簸与弹性挤压变形",
+          "name": "L03_粉发角色_前爪支撑肢",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "粉发角色撑在地面最前端的饱满白色前手团块，含底部深色闭塞阴影"
+        },
+        {
+          "blacklist": "严禁包含五官眼瞳、后脑头盔发髻及木刀",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L04_L04_粉发角色_前刘海与鬓发.png",
+          "id": "L04",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "沿斜后方风向做柔软的惯性飘拂摆动",
+          "name": "L04_粉发角色_前刘海与鬓发",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "粉色刘海发簇、高光点、额前阴影及右侧垂落的鬓角发丝"
+        },
+        {
+          "blacklist": "严禁包含背部木刀、躯干与前刘海",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L06_L06_粉发角色_后脑发髻与绑带.png",
+          "id": "L06",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "随冲锋节奏做小幅度上下颠簸与晃动",
+          "name": "L06_粉发角色_后脑发髻与绑带",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "粉色后脑发壳、后方盘起的丸子发髻、白色发带蝴蝶结"
+        },
+        {
+          "blacklist": "严禁包含白色脸皮底色、刘海遮挡区域及面颊轮廓",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L05_L05_粉发角色_面部五官.png",
+          "id": "L05",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "眨眼微表情、视线聚焦震颤与猫猫嘴轻微开合",
+          "name": "L05_粉发角色_面部五官",
+          "opacity": 100,
+          "review": {
+            "note": "请完整保留左侧粉发角色整张白色圆脸底色、粉色腮红、紫色眼睛和黑色嘴巴，绝对不要把白色脸部抠成透明！",
+            "shift": null,
+            "updated_at": "2026-12-14 14:46:49"
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "紫色大眼珠、白色瞳孔高光、睫毛描边、猫咪三瓣嘴闭合线"
+        },
+        {
+          "blacklist": "严禁包含身下白色躯干、背部轮廓及天空背景",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L07_L07_粉发角色_背负木刀.png",
+          "id": "L07",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "随身体俯冲角度作刚性反弹摆动与抖动",
+          "name": "L07_粉发角色_背负木刀",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "斜挎在背后的整柄木刀（浅黄刀尖、红棕刀身与深褐刀柄）"
+        },
+        {
+          "blacklist": "严禁包含木刀、前肢、头部及地面基底",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L08_L08_粉发角色_躯干与蹬地后足.png",
+          "id": "L08",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "整体呼吸起伏压缩，后足保持蹬地紧绷微动",
+          "name": "L08_粉发角色_躯干与蹬地后足",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "白团子主体身躯、后侧蹬地足部（含灰紫阴影面）及足底受力光弧"
+        }
+      ]
+    },
+    {
+      "id": "F_AI_3",
+      "kind": "folder",
+      "name": "03_右侧白发俯冲角色",
+      "collapsed": true,
+      "opacity": 100,
+      "blend_mode": "normal",
+      "children": [
+        {
+          "blacklist": "严禁包含脸部、身体、双木刀与背景蓝天",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L09_L09_白发角色_前侧双马尾与黑角.png",
+          "id": "L09",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "受高速俯冲气流强力向后拉伸摆动，尖端次级波浪动画",
+          "name": "L09_白发角色_前侧双马尾与黑角",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "朝向左下与右后翻飞的白发双马尾辫、黑色三角形头饰角"
+        },
+        {
+          "blacklist": "严禁包含马尾辫、后背木刀及躯干身体",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L10_L10_白发角色_面部与前刘海.png",
+          "id": "L10",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "表情微颤、刘海随风抖动、红眼眨眼与高光闪烁",
+          "name": "L10_白发角色_面部与前刘海",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "白色遮额刘海发簇、红色大瞳孔、高光、猫嘴及白色脸廓基底"
+        },
+        {
+          "blacklist": "严禁包含头部头发、背部双刀及身后气流",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L11_L11_白发角色_突进躯干与短肢.png",
+          "id": "L11",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "向斜下方突刺的弹性微缩放与微角度俯冲摆动",
+          "name": "L11_白发角色_突进躯干与短肢",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "白发小团子躯干、下侧前伸的短小肉手与后收小脚足部"
+        },
+        {
+          "blacklist": "严禁包含马尾发丝、躯干及后方天空",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L12_L12_白发角色_背负双木刀.png",
+          "id": "L12",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "双刀呈刚体协同微幅旋转摆动，强化空中斩击姿态",
+          "name": "L12_白发角色_背负双木刀",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "白发角色背部两侧斜插竖立的两把红棕色木刀完整刃身与刀柄"
+        }
+      ]
+    },
+    {
+      "id": "F_AI_1",
+      "kind": "folder",
+      "name": "01_镜头前景特效层",
+      "collapsed": true,
+      "opacity": 100,
+      "blend_mode": "normal",
+      "children": [
+        {
+          "blacklist": "严禁携带角色头发、眼睛、木刀及蓝色背景像素",
+          "blend_mode": "screen",
+          "default_hidden": false,
+          "filename": "L01_L01_环形冲击波特效.png",
+          "id": "L01",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "极高频快速缩放与透明度频闪，模拟气刃爆发张力",
+          "name": "L01_环形冲击波特效",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "覆盖画面中央至右侧的大型双重白色半透明圆弧冲击波环与斩击弧光"
+        },
+        {
+          "blacklist": "严禁携带主体人物边缘线、地面结构与底色",
+          "blend_mode": "screen",
+          "default_hidden": true,
+          "filename": "L02_L02_镜头前放射速度线与碎石.png",
+          "id": "L02",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "沿右上方焦点向外快速拉伸与位移晃动，碎石做微量旋转位移",
+          "name": "L02_镜头前放射速度线与碎石",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "pending_review",
+          "type": "实心物体层",
+          "whitelist": "最前层的大粗白放射速度线、前景悬浮深色锐角石块颗粒"
+        }
+      ]
+    },
+    {
+      "id": "F_AI_4",
+      "kind": "folder",
+      "name": "04_中景环境与动态烟气",
+      "collapsed": true,
+      "opacity": 100,
+      "blend_mode": "normal",
+      "children": [
+        {
+          "blacklist": "严禁包含白发角色本体、岩石与远空云朵",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L13_L13_突进尾迹与冲刺烟尘.png",
+          "id": "L13",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "横向快速滚动扩散与淡出循环动画",
+          "name": "L13_突进尾迹与冲刺烟尘",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "白发角色身后拖曳的半透明白色烟雾团块、喷射气浪与速度尾流"
+        },
+        {
+          "blacklist": "严禁包含粉发角色手脚本体及上层浮空碎石",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L14_L14_地面破裂层与滑动光痕.png",
+          "id": "L14",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "UV横向微幅流光移动，强化极速划过地面的摩擦张力",
+          "name": "L14_地面破裂层与滑动光痕",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "近景深褐色斜坡岩石地面、密集的灰白放射状地面刮痕与刹车火星残影"
+        },
+        {
+          "blacklist": "严禁包含地面连续主体、人物线稿及背景云层",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L15_L15_中景悬空碎石岩屑.png",
+          "id": "L15",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "沿冲击波切线方向做微量受力位移与自转漂浮",
+          "name": "L15_中景悬空碎石岩屑",
+          "opacity": 100,
+          "review": {
+            "note": "",
+            "shift": null,
+            "updated_at": ""
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "散落在画面中部的中小型深褐色锐角崩坏碎石粒"
+        }
+      ]
+    },
+    {
+      "id": "F_AI_5",
+      "kind": "folder",
+      "name": "05_远景背景层",
+      "collapsed": false,
+      "opacity": 100,
+      "blend_mode": "normal",
+      "children": [
+        {
+          "blacklist": "严禁包含任何前景地面、碎石、冲击波及角色轮廓",
+          "blend_mode": "normal",
+          "default_hidden": false,
+          "filename": "L16_L16_远空流云与蓝天底板.png",
+          "id": "L16",
+          "is_original": false,
+          "kind": "layer",
+          "motion": "极缓慢横向视差位移或静态微呼吸",
+          "name": "L16_远空流云与蓝天底板",
+          "opacity": 100,
+          "review": {
+            "note": "请彻底清除全部人物、木刀、白色冲击波与放射速度线，输出 100% 满幅不透明干净蓝天白云与干净底层背景，绝对不要留白发角色灰绿残影和底部透明空洞！",
+            "shift": null,
+            "updated_at": "2026-12-14 14:48:54"
+          },
+          "status": "approved",
+          "type": "实心物体层",
+          "whitelist": "背景天际蓝白渐变、透视延伸的白色层积流云块及最远景大气环境"
+        }
+      ]
+    }
+  ],
+  "source_type": "demo",
+  "is_official_template": true,
+  "id": "template_doro_vs_cheshire"
+}

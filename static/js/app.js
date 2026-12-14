@@ -413,23 +413,23 @@ function renderHomeGrid() {
   if (!list.length) {
     grid.innerHTML = `
       <div class="hint-text" style="padding:18px 0;display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
-        <span>当前还没有工程。你可以点上方「上传原画 / 导入 PSD」，或一键恢复内置官方 17 层 Q 版全五官模板工程直接上手：</span>
-        <button type="button" class="btn accent" id="btnHomeCreateDemo">🎁 恢复官方 17 层新手模板工程</button>
+        <span>当前还没有工程。你可以点上方「上传原画 / 导入 PSD」，或一键恢复内置「模板工程」直接体验全部功能：</span>
+        <button type="button" class="btn accent" id="btnHomeCreateDemo">🎁 恢复内置「模板工程」</button>
       </div>
     `;
     const demoBtn = $('btnHomeCreateDemo');
     if (demoBtn) {
       demoBtn.onclick = async () => {
         demoBtn.disabled = true;
-        demoBtn.textContent = '正在恢复官方模板...';
+        demoBtn.textContent = '正在恢复模板工程...';
         try {
           await ensureSandboxProjectReady();
           closeHomeScreen();
-          showToast('已恢复并载入「官方新手模板 · Q版大头 17 层全五官细拆」，可直接体验 3D / 钢笔 / 眨眼拆分！');
+          showToast('已恢复并载入内置「模板工程」，3D 展开 / 钢笔 / 独显 / 调色均可直接实操！');
         } catch (err) {
-          showToast(`恢复官方模板失败：${err.message}`);
+          showToast(`恢复模板工程失败：${err.message}`);
           demoBtn.disabled = false;
-          demoBtn.textContent = '🎁 恢复官方 17 层新手模板工程';
+          demoBtn.textContent = '🎁 恢复内置「模板工程」';
         }
       };
     }
