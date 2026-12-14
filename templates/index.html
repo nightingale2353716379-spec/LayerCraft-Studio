@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
   <link rel="icon" type="image/png" href="/static/img/logo.png?v=4.0" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=4.2" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=4.3" />
 </head>
 <body data-theme="dark" data-layout="ps" data-font-scale="md">
   <!-- PS 风格软件顶部主菜单栏 -->
@@ -427,6 +427,7 @@
         <div class="eg-desc">当前工程还没有拆分图层，你可以任选下面一种方式立刻开工：</div>
         <div class="eg-actions">
           <button id="btnGuidePlan" class="btn primary">① 一键规划拆层契约（模板 / AI）</button>
+          <button id="btnGuideSummonAi" class="btn accent">💬 直接喊出 AI 助手聊拆层</button>
           <button id="btnGuidePen" class="btn primary-soft">② 用钢笔 (P) 直接从原画起抠第一层</button>
           <button id="btnGuideAddLayer" class="btn">③ 手动新建待拆图层并上传 PNG</button>
         </div>
@@ -1149,8 +1150,8 @@
             <input id="setApiKey" class="form-input" type="password" placeholder="sk-... 或 AIza..." autocomplete="off" />
           </div>
           <div class="form-row">
-            <div><label for="setApiEndpoint">自定义 API Endpoint</label><small>留空使用默认地址，或填本地 http://127.0.0.1:8188</small></div>
-            <input id="setApiEndpoint" class="form-input" type="text" placeholder="https://api.example.com/v1" />
+            <div><label for="setApiEndpoint">API 接口地址 / Base URL（用中转站 / OneAPI 必填！）</label><small>中转站 / 聚合 API 请务必填入带 /v1 的完整地址（否则默认发给 OpenAI 官方会报 401）；Google 官方 Gemini Key 可留空</small></div>
+            <input id="setApiEndpoint" class="form-input" type="text" placeholder="https://你的中转站域名/v1（Google 官方留空）" />
           </div>
           <div class="form-row">
             <div><label for="setApiWebhook">返工事件 Webhook 回调地址</label><small>点击「打回返工」时自动 POST JSON 到外部自动化服务</small></div>
@@ -1234,17 +1235,30 @@
         <button id="btnClosePlanner" class="btn">关闭</button>
       </div>
       <div class="modal-body">
-        <div class="hint-text" style="margin-bottom:4px">选一套预设模板或直接让 AI 看原画自动生成《分层契约表》，自动写入左侧嵌套图层树，随后即可逐层抠图/上传 PNG/质检导出：</div>
+        <div class="planner-guide-steps">
+          <span class="pg-step active"><b>① 立标准</b> 选模板或喊 AI 助手聊清拆法</span>
+          <span class="pg-arrow">→</span>
+          <span class="pg-step"><b>② 拆层</b> 点「⚡ 开始拆层」或钢笔 (P) 起抠</span>
+          <span class="pg-arrow">→</span>
+          <span class="pg-step"><b>③ 验片导出</b> 独显三底质检 + 导出 PSD</span>
+        </div>
+        <div class="hint-text" style="margin-bottom:4px">选一套预设模板或直接喊出右侧 AI 助手看原画聊需求，自动写入图层树后即可开工：</div>
         <div id="plannerTemplateList" class="planner-tpl-list"></div>
         <div class="planner-ai-bar">
           <div>
-            <strong>AI 视觉看图自动规划（需先在「设置 → 开放 API」填 API Key）</strong>
-            <div class="hint-text">直接把当前 L00 原画发给你的 Gemini / OpenAI 视觉模型，定制专属 12~20 层清单</div>
+            <strong>AI 视觉看图自动规划（支持自定义对话 / 一键直出契约）</strong>
+            <div class="hint-text">直接把当前 L00 原画发给你的 Gemini / OpenAI 视觉模型，聊清细节或自动生成 12~20 层清单</div>
           </div>
-          <button id="btnPlanByAiVision" class="btn primary-soft">AI 看图规划</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0">
+            <button id="btnPlannerSummonAi" class="btn accent">💬 喊出 AI 助手聊拆层</button>
+            <button id="btnPlanByAiVision" class="btn primary-soft">⚡ AI 一键看图规划</button>
+          </div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap">
-          <button id="btnPlannerCopyPrompt" class="btn">复制当前工程 AI 拆图指令</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button id="btnPlannerSummonAiBottom" class="btn primary-soft">💬 喊出 AI 助手（自动带原画）</button>
+            <button id="btnPlannerCopyPrompt" class="btn">复制当前工程 AI 拆图指令</button>
+          </div>
           <button id="btnPlannerStartPen" class="btn">跳过模板 · 直接钢笔 (P) 手工起抠</button>
         </div>
       </div>
@@ -1598,6 +1612,6 @@
   <!-- 小眼睛右键快捷菜单 -->
   <div id="eyeContextMenu" class="ctx-menu" role="menu" hidden></div>
 
-  <script type="module" src="/static/js/app.js?v=4.2"></script>
+  <script type="module" src="/static/js/app.js?v=4.3"></script>
 </body>
 </html>

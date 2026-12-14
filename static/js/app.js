@@ -3255,7 +3255,7 @@ function bindUiEvents() {
   const aiChatHistory = [];
   let aiChatPendingImages = [];
 
-  function setAiChatOpen(open) {
+  function setAiChatOpen(open, opts = {}) {
     const pane = $('aiChatPane');
     if (!pane) return;
     pane.classList.toggle('collapsed', !open);
@@ -3263,12 +3263,17 @@ function bindUiEvents() {
       setPanelCollapsed('inspector', true, { save: false });
       const m = settings.data?.api?.model || '自配 API';
       if ($('aiChatModelTag')) $('aiChatModelTag').textContent = m;
+      if (opts.includeOriginal && $('aiChatIncOrig')) $('aiChatIncOrig').checked = true;
+      if (opts.prefill && $('aiChatInput') && !$('aiChatInput').value.trim()) {
+        $('aiChatInput').value = opts.prefill;
+      }
       setTimeout(() => $('aiChatInput')?.focus(), 80);
     }
     $('btnHeroAiChat')?.classList.toggle('active', !!open);
     $('btnDockAiChat')?.classList.toggle('active', !!open);
     setTimeout(() => { engine?.resize?.(); engine?.requestRender?.(); }, 80);
   }
+  window.__lcOpenAiChat = setAiChatOpen;
 
   function renderAiChatAttachments() {
     const bar = $('aiChatAttachBar');
@@ -3402,11 +3407,23 @@ function bindUiEvents() {
       appendAiChatBubble('assistant', `${res.reply}${suffix}`, { safeActions: res.safe_actions || [] });
       aiChatHistory.push({ role: 'user', text }, { role: 'assistant', text: res.reply });
     } catch (err) {
+      const msg = String(err.message || err);
       if (pendingBub) {
-        pendingBub.textContent = `⚠️ ${err.message}`;
+        pendingBub.textContent = `⚠️ ${msg}`;
+        if (msg.includes('API') || msg.includes('401') || msg.includes('Base URL') || msg.includes('Key')) {
+          const fixRow = document.createElement('div');
+          fixRow.className = 'ai-chat-actions';
+          const fixBtn = document.createElement('button');
+          fixBtn.type = 'button';
+          fixBtn.className = 'ai-chat-action-btn';
+          fixBtn.textContent = '⚙️ 立刻打开 API 设置修正 Base URL / Key';
+          fixBtn.onclick = () => openSettingsModal('api');
+          fixRow.appendChild(fixBtn);
+          pendingBub.appendChild(fixRow);
+        }
       }
-      if (String(err.message).includes('API Key')) {
-        showToast('请先在「设置 → 开放 API 与模型」填入你的 API Key');
+      if (msg.includes('API Key') || msg.includes('401')) {
+        showToast('API 鉴权失败，点聊天框里的「⚙️ 立刻打开 API 设置」检查中转站 Base URL 与 Key');
       }
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '发送'; }
@@ -4560,6 +4577,18 @@ function bindUiEvents() {
 
   $('btnClosePlanner').onclick = () => { $('plannerModal').hidden = true; };
   $('plannerModal').onclick = (e) => { if (e.target.id === 'plannerModal') $('plannerModal').hidden = true; };
+  const summonAiForPlanning = () => {
+    $('plannerModal').hidden = true;
+    closeHomeScreen();
+    setAiChatOpen(true, {
+      includeOriginal: true,
+      prefill: '请帮我看看这张原画，按「由前到后真剥洋葱」逻辑规划一套细拆图层清单（标出每个图层的白名单、黑名单和动态用途）。',
+    });
+    showToast('已喊出 AI 助手并自动勾选「带原画」，直接按回车或修改需求即可对话！');
+  };
+  if ($('btnGuideSummonAi')) $('btnGuideSummonAi').onclick = summonAiForPlanning;
+  if ($('btnPlannerSummonAi')) $('btnPlannerSummonAi').onclick = summonAiForPlanning;
+  if ($('btnPlannerSummonAiBottom')) $('btnPlannerSummonAiBottom').onclick = summonAiForPlanning;
   $('btnPlannerCopyPrompt').onclick = copyAiContractPrompt;
   $('btnPlannerStartPen').onclick = () => { $('plannerModal').hidden = true; startManualPenFromOrig(); };
   $('btnPlanByAiVision').onclick = async () => {

@@ -1757,8 +1757,11 @@ def v1_project_ai_chat(project_id: str):
     if not api_key:
         return jsonify({
             "ok": False,
-            "error": "尚未配置 API Key。请点击右上角「设置 → 开放 API 与模型」填入你自己的 Gemini 或 OpenAI 兼容 Key 后即可对话。",
+            "error": "尚未配置 API Key。请点击右上角「API设置」填入你自己的 Gemini 或 OpenAI/中转站 Key 后即可对话。",
         }), 400
+    # 智能识别：Google 官方 Key (AIza...) 即使没改服务商下拉也自动走 Gemini 原生协议
+    if provider not in ("gemini", "openai") and api_key.startswith("AIza"):
+        provider = "gemini"
 
     # 读取当前工程只读上下文
     proj_summary = "当前未打开具体工程。"
@@ -1896,7 +1899,15 @@ def v1_project_ai_chat(project_id: str):
             "latency_ms": ms,
         })
     except Exception as exc:
-        return jsonify({"ok": False, "error": f"AI 对话调用失败：{exc}"}), 502
+        err_s = str(exc)
+        hint = ""
+        if provider != "gemini" and not endpoint and ("401" in err_s or "invalid_api_key" in err_s or "Incorrect API key" in err_s):
+            hint = (
+                "💡 常见原因排查：你当前「自定义 API Endpoint (Base URL)」是空的，所以系统把你的 sk-... Key 发给了 OpenAI 官方 (api.openai.com) 导致 401！\n"
+                "👉 如果你用的是中转站 / OneAPI / NewAPI / DeepSeek / OpenRouter，请在「API设置」里填上该平台的 Base URL（例如 https://你的中转站域名/v1）并点「保存 API 配置」；\n"
+                "👉 如果你用的是 Google 官方 Key (AIza...)，请把后端服务商切为「Google Gemini」。\n\n"
+            )
+        return jsonify({"ok": False, "error": f"{hint}AI 对话调用失败：{err_s}"}), 502
 
 
 @v1_bp.route("/projects/create-demo", methods=["POST"])
