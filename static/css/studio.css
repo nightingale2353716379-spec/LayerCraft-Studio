@@ -1501,6 +1501,7 @@ input[type="range"] {
 .right-pane {
   position: relative;
   width: var(--inspector-pane-w, 262px);
+  min-width: var(--inspector-pane-w, 262px);
   height: 100%;
   min-height: 0;
   background: var(--bg-surface);
@@ -1508,15 +1509,8 @@ input[type="range"] {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: width 0.16s ease;
 }
 .right-pane.collapsed {
-  width: 0 !important;
-  border-left: none;
-}
-.right-pane.collapsed .pane-inner,
-.right-pane.collapsed .pane-resizer,
-.right-pane.collapsed .pane-collapsed-rail {
   display: none !important;
 }
 .insp-scroll {
