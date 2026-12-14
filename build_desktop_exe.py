@@ -22,11 +22,11 @@ def build_desktop_portable() -> Path:
     import api_v1
 
     ver = api_v1.APP_VERSION
-    if DIST_DIR.exists():
-        shutil.rmtree(DIST_DIR, ignore_errors=True)
     if BUILD_WORK.exists():
         shutil.rmtree(BUILD_WORK, ignore_errors=True)
     DIST_DIR.mkdir(parents=True, exist_ok=True)
+    stage_dist = BUILD_WORK / "dist"
+    stage_dist.mkdir(parents=True, exist_ok=True)
 
     ico = BASE_DIR / "static" / "img" / "logo.ico"
     cmd = [
@@ -40,7 +40,7 @@ def build_desktop_portable() -> Path:
         "--name",
         "LayerCraftStudio",
         "--distpath",
-        str(DIST_DIR),
+        str(stage_dist),
         "--workpath",
         str(BUILD_WORK),
         "--specpath",
@@ -112,7 +112,7 @@ def build_desktop_portable() -> Path:
     print("[1/4] 正在调用 PyInstaller 编译 LayerCraftStudio.exe ...")
     subprocess.run(cmd, cwd=str(BASE_DIR), check=True)
 
-    app_out = DIST_DIR / "LayerCraftStudio"
+    app_out = stage_dist / "LayerCraftStudio"
     if not (app_out / "LayerCraftStudio.exe").exists():
         raise RuntimeError("PyInstaller 未生成 LayerCraftStudio.exe")
 
@@ -143,7 +143,7 @@ def build_desktop_portable() -> Path:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for p in app_out.rglob("*"):
             if p.is_file():
-                zf.write(p, p.relative_to(DIST_DIR))
+                zf.write(p, p.relative_to(stage_dist))
 
     size_mb = zip_path.stat().st_size / (1024 * 1024)
     print(f"[4/4] 完成！免环境绿色独立版：{zip_path} ({size_mb:.2f} MB)")
