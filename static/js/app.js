@@ -75,6 +75,7 @@ function setPanelCollapsed(kind, collapsed, { save = true } = {}) {
   if (kind === 'inspector') {
     $('btnToggleInspector')?.classList.toggle('active', !collapsed);
     $('btnQuickOpenInspector')?.classList.toggle('active', !collapsed);
+    $('btnHeroInspector')?.classList.toggle('active', !collapsed);
   }
   if (save) {
     try { localStorage.setItem(kind === 'layer' ? 'lc_layer_collapsed' : 'lc_inspector_collapsed', collapsed ? '1' : '0'); } catch (e) {}
@@ -163,11 +164,18 @@ function applyUiLayout(layout) {
 }
 
 function applySettingsToDom(cfg) {
-  document.body.dataset.theme = cfg.theme || 'light';
+  document.body.dataset.theme = cfg.theme || 'dark';
+  document.body.dataset.fontScale = cfg.uiFontScale || 'md';
+  if (cfg.uiLayout && cfg.uiLayout !== store.uiLayout) {
+    applyUiLayout(cfg.uiLayout);
+  }
   document.body.classList.toggle('reduced-motion', !!cfg.reducedMotion);
   $('btnQuality2k')?.classList.toggle('active', cfg.quality !== 'full');
   $('btnQualityFull')?.classList.toggle('active', cfg.quality === 'full');
   $('btnPixelated')?.classList.toggle('active', !!cfg.pixelated);
+  if ($('newProjMaxPxSel') && cfg.maxImportPixels !== undefined) {
+    $('newProjMaxPxSel').value = String(cfg.maxImportPixels);
+  }
   const qcMenuBtn = $('menuToggleQcGate');
   if (qcMenuBtn) {
     qcMenuBtn.textContent = cfg.preDeliveryGate !== false ? '交付前检查门禁：已开启 ✓' : '交付前检查门禁：已关闭';
@@ -403,12 +411,39 @@ function renderHomeGrid() {
       <div class="proj-cover">
         <img src="${p.cover_url || `/api/project/${encodeURIComponent(p.id)}/cover`}" alt="${p.title}" loading="lazy" />
         <span class="proj-type-tag">${tag}</span>
+        <button type="button" class="proj-del-btn" title="删除此工程及磁盘上的拆分图层">删除</button>
       </div>
       <div class="proj-card-body">
         <div class="proj-card-title" title="${p.title}">${p.title}</div>
         <div class="proj-card-meta"><span>${resTxt}</span><span>通过 ${p.approved_count ?? 0}/${p.layer_count ?? 0}</span></div>
       </div>
     `;
+    const delBtn = card.querySelector('.proj-del-btn');
+    if (delBtn) {
+      delBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        if (!window.confirm(`确定永久删除工程「${p.title}」及其全部拆分图层吗？\n\n此操作不可恢复。`)) return;
+        delBtn.disabled = true;
+        delBtn.textContent = '删除中...';
+        try {
+          const res = await API.deleteProject(p.id);
+          if (!res.ok) throw new Error(res.error || '删除失败');
+          const wasCurrent = store.projectId === p.id;
+          await loadProjectsList(wasCurrent ? null : store.projectId);
+          renderHomeGrid();
+          if (wasCurrent && store.projectId) {
+            store.project = null;
+            store.versionToken = null;
+            await loadProject({ isRefresh: false, fit: true });
+          }
+          showToast(`已删除工程：${p.title}`);
+        } catch (err) {
+          showToast(`删除失败：${err.message}`);
+          delBtn.disabled = false;
+          delBtn.textContent = '删除';
+        }
+      };
+    }
     card.onclick = async () => {
       closeHomeScreen();
       if (store.projectId !== p.id) {
@@ -2212,8 +2247,11 @@ async function submitReview(status) {
 // ============================================================================
 function renderSettingsModal() {
   const cfg = settings.data;
-  $('setThemeSelect').value = cfg.theme;
-  $('setQualitySelect').value = cfg.quality;
+  $('setThemeSelect').value = cfg.theme || 'dark';
+  if ($('setLayoutSelect')) $('setLayoutSelect').value = cfg.uiLayout || store.uiLayout || 'ps';
+  if ($('setFontScaleSelect')) $('setFontScaleSelect').value = cfg.uiFontScale || 'md';
+  $('setQualitySelect').value = cfg.quality || '2k';
+  if ($('setMaxImportSelect')) $('setMaxImportSelect').value = String(cfg.maxImportPixels ?? 3840);
   $('setCheckerSelect').value = String(cfg.checkerSize);
   $('setPixelated').checked = !!cfg.pixelated;
   $('setReducedMotion').checked = !!cfg.reducedMotion;
@@ -2543,6 +2581,30 @@ function bindUiEvents() {
   // 设置标签页切换与实时保存
   document.querySelectorAll('.stab-btn').forEach((b) => { b.onclick = () => switchSettingsTab(b.dataset.stab); });
   $('setThemeSelect').onchange = (e) => settings.update({ theme: e.target.value });
+  if ($('setLayoutSelect')) {
+    $('setLayoutSelect').onchange = (e) => {
+      applyUiLayout(e.target.value);
+      settings.update({ uiLayout: e.target.value });
+    };
+  }
+  if ($('setFontScaleSelect')) {
+    $('setFontScaleSelect').onchange = (e) => {
+      settings.update({ uiFontScale: e.target.value });
+      showToast('已即时应用新界面字体大小');
+    };
+  }
+  if ($('setMaxImportSelect')) {
+    $('setMaxImportSelect').onchange = (e) => {
+      settings.update({ maxImportPixels: Number(e.target.value) || 0 });
+      showToast('已更新导入原图最大像素上限');
+    };
+  }
+  if ($('btnOpenSetupFromSettings')) {
+    $('btnOpenSetupFromSettings').onclick = () => {
+      closeSettingsModal();
+      openSetupWizard();
+    };
+  }
   $('setQualitySelect').onchange = (e) => { settings.update({ quality: e.target.value }); engine.syncBitmaps(store.project, e.target.value); };
   $('setCheckerSelect').onchange = (e) => settings.update({ checkerSize: Number(e.target.value) });
   $('setPixelated').onchange = (e) => settings.update({ pixelated: e.target.checked });
@@ -2977,16 +3039,99 @@ function bindUiEvents() {
         autoWatchRework: true,
       },
     });
-    showToast('API 与模型配置已保存');
+    showToast('API 与模型配置已加密保存至本机');
   };
+  if ($('btnTestApiSettings')) {
+    $('btnTestApiSettings').onclick = async () => {
+      const btn = $('btnTestApiSettings');
+      const out = $('apiTestResult');
+      btn.disabled = true;
+      btn.textContent = '测试连接中...';
+      if (out) out.textContent = '正在探测三方 API 接口与鉴权...';
+      try {
+        const res = await API.testApi({
+          provider: $('setApiProvider').value,
+          model: $('setApiModel').value.trim(),
+          apiKey: ($('setApiKey')?.value || '').trim(),
+          endpoint: $('setApiEndpoint').value.trim(),
+        });
+        if (!res.ok) throw new Error(res.error || '连接失败');
+        if (out) {
+          out.style.color = 'var(--ok)';
+          out.textContent = `✅ ${res.message}${res.model_found ? '' : '（提示：未在列表里看到所填模型名，若为中转隐藏模型可忽略）'}`;
+        }
+        showToast(res.message);
+      } catch (err) {
+        if (out) {
+          out.style.color = 'var(--bad)';
+          out.textContent = `❌ 测试失败：${err.message}`;
+        }
+        showToast(`API 测试失败：${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔌 测试 API 连通性';
+      }
+    };
+  }
   $('btnResetSettings').onclick = async () => {
     await settings.resetAll();
     renderSettingsModal();
     showToast('已恢复默认软件设置');
   };
 
-  // 新建工程弹窗（支持直接上传任意新图建工程！）
-  $('btnNewProject').onclick = () => { $('newProjModal').hidden = false; };
+  // 新建工程弹窗：实时本地分辨率预检（超限等比缩放，偏小提示且绝不强行放大！）
+  let pendingNewProjDim = null;
+  const updateNewProjResCheck = () => {
+    const box = $('newProjResCheck');
+    if (!box) return;
+    if (!pendingNewProjDim) {
+      box.hidden = true;
+      return;
+    }
+    const { w, h } = pendingNewProjDim;
+    const maxPx = Number($('newProjMaxPxSel')?.value || 0);
+    const longSide = Math.max(w, h);
+    box.hidden = false;
+    box.className = 'res-check-box';
+    if (maxPx <= 0 || longSide === maxPx) {
+      box.classList.add('ok');
+      box.textContent = `✅ 原图尺寸 ${w}×${h} · 将 100% 保留原像素导入`;
+    } else if (longSide > maxPx) {
+      const sc = maxPx / longSide;
+      const nw = Math.round(w * sc);
+      const nh = Math.round(h * sc);
+      box.classList.add('scale');
+      box.textContent = `📐 原图 ${w}×${h} 超出当前设定上限 (${maxPx}px)，导入时将高质量等比缩放至 ${nw}×${nh}`;
+    } else {
+      box.classList.add('warn');
+      box.textContent = `⚠️ 提示：当前原图仅 ${w}×${h}，低于你设定的目标上限 (${maxPx}px)。我们将严格保留原像素绝不强行放大，建议换更高清原图以保发丝细节。`;
+    }
+  };
+  if ($('newProjFile')) {
+    $('newProjFile').onchange = (e) => {
+      const f = e.target.files?.[0];
+      pendingNewProjDim = null;
+      if (!f) { updateNewProjResCheck(); return; }
+      const url = URL.createObjectURL(f);
+      const im = new Image();
+      im.onload = () => {
+        pendingNewProjDim = { w: im.naturalWidth, h: im.naturalHeight };
+        URL.revokeObjectURL(url);
+        updateNewProjResCheck();
+      };
+      im.onerror = () => URL.revokeObjectURL(url);
+      im.src = url;
+    };
+  }
+  if ($('newProjMaxPxSel')) $('newProjMaxPxSel').onchange = updateNewProjResCheck;
+
+  const openNewProjModal = () => {
+    if ($('newProjMaxPxSel')) $('newProjMaxPxSel').value = String(settings.data.maxImportPixels ?? 3840);
+    pendingNewProjDim = null;
+    updateNewProjResCheck();
+    $('newProjModal').hidden = false;
+  };
+  $('btnNewProject').onclick = openNewProjModal;
   $('btnCloseNewProj').onclick = () => { $('newProjModal').hidden = true; };
   $('newProjModal').onclick = (e) => { if (e.target.id === 'newProjModal') $('newProjModal').hidden = true; };
   $('newProjForm').onsubmit = async (e) => {
@@ -2997,24 +3142,266 @@ function bindUiEvents() {
     fd.append('image', file);
     fd.append('title', $('newProjTitle').value.trim() || file.name.replace(/\.[^.]+$/, ''));
     fd.append('project_id', $('newProjSlug').value.trim());
+    fd.append('max_import_pixels', String($('newProjMaxPxSel')?.value ?? settings.data.maxImportPixels ?? 3840));
     $('btnCreateProjSubmit').disabled = true;
     try {
       const res = await API.createProject(fd);
       if (!res.ok) throw new Error(res.error || '创建失败');
       $('newProjModal').hidden = true;
       $('newProjForm').reset();
+      pendingNewProjDim = null;
+      updateNewProjResCheck();
       await loadProjectsList(res.project_id);
       store.project = null;
       store.versionToken = null;
       await loadProject({ isRefresh: false, fit: true });
       syncEmptyProjectGuide();
-      showToast(`已创建新工程「${res.project_id}」，点击「规划拆层」套用模板或按 P 钢笔直接起抠！`);
+      const notice = res.resolution_notice?.message;
+      showToast(notice ? `${notice} · 工程已创建` : `已创建新工程「${res.project_id}」，点击「规划拆层」或按 P 钢笔起抠！`, 4800);
     } catch (err) {
       showToast(`创建失败：${err.message}`);
     } finally {
       $('btnCreateProjSubmit').disabled = false;
     }
   };
+
+  // 黄金视觉中心核心行动坞按钮绑定（验收 / 交付全检 / 分层展示 / 导出 PSD）
+  if ($('btnHeroInspector')) {
+    $('btnHeroInspector').onclick = () => {
+      const isCollapsed = $('inspectorPane')?.classList.contains('collapsed');
+      setPanelCollapsed('inspector', !isCollapsed);
+    };
+  }
+  if ($('btnHeroQcGate')) {
+    $('btnHeroQcGate').onclick = () => {
+      if (qcGate.active) stopQcGate();
+      else startQcGate('showcase');
+    };
+  }
+  if ($('btnHeroShowcase')) {
+    $('btnHeroShowcase').onclick = () => $('btnStartShowcase')?.click();
+  }
+  if ($('btnHeroExportPsd')) {
+    $('btnHeroExportPsd').onclick = () => $('btnExportPsd')?.click();
+  }
+
+  // 主页新手 30 秒初始化向导 + 功能视频引导画廊
+  function syncSetupWizardCards() {
+    const cfg = settings.data;
+    document.querySelectorAll('[data-sw-theme]').forEach((b) => b.classList.toggle('active', b.dataset.swTheme === (cfg.theme || 'dark')));
+    document.querySelectorAll('[data-sw-layout]').forEach((b) => b.classList.toggle('active', b.dataset.swLayout === (cfg.uiLayout || store.uiLayout || 'ps')));
+    document.querySelectorAll('[data-sw-font]').forEach((b) => b.classList.toggle('active', b.dataset.swFont === (cfg.uiFontScale || 'md')));
+    document.querySelectorAll('[data-sw-quality]').forEach((b) => b.classList.toggle('active', b.dataset.swQuality === (cfg.quality || '2k')));
+    document.querySelectorAll('[data-sw-maxpx]').forEach((b) => b.classList.toggle('active', String(b.dataset.swMaxpx) === String(cfg.maxImportPixels ?? 3840)));
+  }
+  function openSetupWizard() {
+    syncSetupWizardCards();
+    $('setupWizardModal').hidden = false;
+  }
+  function closeSetupWizard() {
+    $('setupWizardModal').hidden = true;
+    try { localStorage.setItem('lc_onboarding_done', '1'); } catch (e) {}
+    settings.update({ onboardingDone: true });
+  }
+  if ($('btnHomeSetupWizard')) $('btnHomeSetupWizard').onclick = openSetupWizard;
+  if ($('btnSkipSetupWizard')) $('btnSkipSetupWizard').onclick = closeSetupWizard;
+  if ($('btnFinishSetupWizard')) {
+    $('btnFinishSetupWizard').onclick = () => {
+      closeSetupWizard();
+      closeHomeScreen();
+      showToast('✅ 个性化偏好已保存，随时可在「设置」重新调整！');
+    };
+  }
+  document.querySelectorAll('[data-sw-theme]').forEach((b) => {
+    b.onclick = () => { settings.update({ theme: b.dataset.swTheme }); syncSetupWizardCards(); };
+  });
+  document.querySelectorAll('[data-sw-layout]').forEach((b) => {
+    b.onclick = () => { applyUiLayout(b.dataset.swLayout); settings.update({ uiLayout: b.dataset.swLayout }); syncSetupWizardCards(); };
+  });
+  document.querySelectorAll('[data-sw-font]').forEach((b) => {
+    b.onclick = () => { settings.update({ uiFontScale: b.dataset.swFont }); syncSetupWizardCards(); };
+  });
+  document.querySelectorAll('[data-sw-quality]').forEach((b) => {
+    b.onclick = () => { settings.update({ quality: b.dataset.swQuality }); engine?.syncBitmaps(store.project, b.dataset.swQuality); syncSetupWizardCards(); };
+  });
+  document.querySelectorAll('[data-sw-maxpx]').forEach((b) => {
+    b.onclick = () => { settings.update({ maxImportPixels: Number(b.dataset.swMaxpx) || 0 }); syncSetupWizardCards(); };
+  });
+
+  // Photoshop 2026 风格主页居中指令台（拖拽/选择原画或 PSD 直接创建开工 + 全功能宣传片）
+  let homeCmdMode = 'image'; // image | psd | fx
+  let homeQuickFile = null;
+  const syncHomeCmdUi = () => {
+    document.querySelectorAll('[data-hcmd-tab]').forEach((b) => b.classList.toggle('active', b.dataset.hcmdTab === homeCmdMode));
+    const inp = $('homeQuickFileInput');
+    const lbl = $('homeDropLabel');
+    const ta = $('homeQuickPromptInput');
+    const go = $('btnHomeQuickGo');
+    if (homeCmdMode === 'psd') {
+      if (inp) inp.accept = '.psd';
+      if (lbl) lbl.textContent = homeQuickFile ? homeQuickFile.name.slice(0, 14) : '上传 .psd 文件';
+      if (ta) ta.placeholder = '输入 PSD 工程显示名（留空用原文件名），导入后完整保留所有嵌套文件夹与混合模式...';
+      if (go) go.textContent = '📂 解析并打开 PSD';
+    } else if (homeCmdMode === 'fx') {
+      if (inp) inp.accept = 'image/*';
+      if (lbl) lbl.textContent = '一键进入特效工坊';
+      if (ta) ta.placeholder = '直接切入当前工程开启蝴蝶/白羽/掌心晶光 60fps 动效预览与透明 PNG 序列帧 / WebM 导出...';
+      if (go) go.textContent = '✨ 进入特效工坊';
+    } else {
+      if (inp) inp.accept = 'image/*';
+      if (lbl) lbl.textContent = homeQuickFile ? homeQuickFile.name.slice(0, 14) : '上传原画图片';
+      if (ta) ta.placeholder = '输入工程名称（留空自动用文件名），例如：《流萤末光》4K 精拆。超限自动等比缩、偏小提醒不强行放大...';
+      if (go) go.textContent = '✨ 立即建工程拆层';
+    }
+  };
+  document.querySelectorAll('[data-hcmd-tab]').forEach((b) => {
+    b.onclick = () => { homeCmdMode = b.dataset.hcmdTab; homeQuickFile = null; syncHomeCmdUi(); };
+  });
+  const handleHomeFilePicked = (f) => {
+    if (!f) return;
+    homeQuickFile = f;
+    if (f.name.toLowerCase().endsWith('.psd')) homeCmdMode = 'psd';
+    syncHomeCmdUi();
+    if (homeCmdMode === 'image' && $('homeQuickResHint')) {
+      const u = URL.createObjectURL(f);
+      const im = new Image();
+      im.onload = () => {
+        const maxPx = Number(settings.data.maxImportPixels ?? 3840);
+        const ls = Math.max(im.naturalWidth, im.naturalHeight);
+        if (maxPx > 0 && ls < maxPx) {
+          $('homeQuickResHint').textContent = `⚠️ 原图 ${im.naturalWidth}×${im.naturalHeight} 低于设定上限 ${maxPx}px，将保留原像素不强行放大`;
+        } else if (maxPx > 0 && ls > maxPx) {
+          $('homeQuickResHint').textContent = `📐 原图 ${im.naturalWidth}×${im.naturalHeight} 超出上限 ${maxPx}px，将高质量等比缩放`;
+        } else {
+          $('homeQuickResHint').textContent = `✅ 已选 ${f.name} (${im.naturalWidth}×${im.naturalHeight})`;
+        }
+        URL.revokeObjectURL(u);
+      };
+      im.src = u;
+    } else if ($('homeQuickResHint')) {
+      $('homeQuickResHint').textContent = `✅ 已选文件：${f.name}`;
+    }
+  };
+  if ($('homeQuickFileInput')) $('homeQuickFileInput').onchange = (e) => handleHomeFilePicked(e.target.files?.[0]);
+  if ($('homeDropZone')) {
+    const dz = $('homeDropZone');
+    dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('dragover'); };
+    dz.ondragleave = () => dz.classList.remove('dragover');
+    dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove('dragover'); handleHomeFilePicked(e.dataTransfer?.files?.[0]); };
+  }
+  if ($('btnHomeQuickGo')) {
+    $('btnHomeQuickGo').onclick = async () => {
+      if (homeCmdMode === 'fx') {
+        closeHomeScreen();
+        toggleFxAnimHud(true);
+        autoEnableAllFxLayers();
+        return;
+      }
+      if (!homeQuickFile) {
+        $('homeQuickFileInput')?.click();
+        return;
+      }
+      const btn = $('btnHomeQuickGo');
+      btn.disabled = true;
+      btn.textContent = '处理中...';
+      try {
+        const titleTxt = $('homeQuickPromptInput')?.value.trim() || homeQuickFile.name.replace(/\.[^.]+$/, '');
+        const fd = new FormData();
+        if (homeCmdMode === 'psd') {
+          fd.append('psd', homeQuickFile);
+          fd.append('title', titleTxt);
+          const res = await API.importPsd(fd);
+          if (!res.ok) throw new Error(res.error || '导入失败');
+          homeQuickFile = null;
+          closeHomeScreen();
+          await loadProjectsList(res.project_id);
+          store.projectId = res.project_id;
+          store.project = null;
+          store.versionToken = null;
+          await loadProject({ isRefresh: false, fit: true });
+          showToast(`已导入 PSD「${res.title}」（${res.layers_imported} 层）`);
+        } else {
+          fd.append('image', homeQuickFile);
+          fd.append('title', titleTxt);
+          fd.append('max_import_pixels', String(settings.data.maxImportPixels ?? 3840));
+          const res = await API.createProject(fd);
+          if (!res.ok) throw new Error(res.error || '创建失败');
+          homeQuickFile = null;
+          closeHomeScreen();
+          await loadProjectsList(res.project_id);
+          store.projectId = res.project_id;
+          store.project = null;
+          store.versionToken = null;
+          await loadProject({ isRefresh: false, fit: true });
+          syncEmptyProjectGuide();
+          showToast(res.resolution_notice?.message || `已创建新工程「${titleTxt}」`, 4500);
+        }
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+        syncHomeCmdUi();
+      }
+    };
+  }
+  if ($('btnHomeWatchFullVideo')) {
+    $('btnHomeWatchFullVideo').onclick = () => {
+      activeGuideDemo = { action: () => closeHomeScreen() };
+      $('guideVideoTitle').textContent = 'LayerCraft Studio 1080p60 全功能演示宣传片';
+      $('guideVideoStage').innerHTML = '<video src="/static/guides/full_showcase.mp4" controls autoplay playsinline></video>';
+      $('guideVideoDesc').textContent = '完整演示：17 层真剥洋葱逐层剥离 → 5K 原画锁死卷帘对比 (MAE=0.92) → 微动穿帮巡检 → 16 只蝴蝶 & 白羽 60fps 动效与透明序列帧导出。（1080p60 母版文件已同步保存至 outputs/LayerCraft_Studio_Full_Showcase_1080p60.mp4，可直接发视频！）';
+      $('guideVideoModal').hidden = false;
+    };
+  }
+
+  // 主页功能视频引导弹窗（全部使用真实 MP4 演示！）
+  const GUIDE_DEMOS = {
+    peel: {
+      title: '1. 真剥洋葱拆层 & 反向逐层剥离验底',
+      desc: '核心铁律：每一层都直接保留原画 5K 像素，禁止整体重绘；剥走前景后必须先补全被遮挡底层再剥下一层。点击下方按钮立刻在画布启动「反向剥洋葱」演示。',
+      html: '<video src="/static/guides/demo_peel.mp4" controls autoplay loop playsinline></video>',
+      action: () => { closeHomeScreen(); startShowcase({ mode: 'peel' }); },
+    },
+    pen: {
+      title: '2. 5K 原画卷帘对比 + 22ms PS 钢笔自动补洞',
+      desc: '整图 MAE = 0.92、99.6% 吻合原画！左工具箱按 P 切钢笔（Alt 断手柄切尖发梢、抠后默认极速自动补洞），所有钢笔/魔棒/画笔均支持 Ctrl+Z 撤销。',
+      html: '<video src="/static/guides/demo_wipe_pen.mp4" controls autoplay loop playsinline></video>',
+      action: () => { closeHomeScreen(); setTool('pen'); showToast('已切至 PS 钢笔 (P)，沿部件单击/拖拽即可细拆！'); },
+    },
+    qc: {
+      title: '3. 微动穿帮 + 重复纹理透视镜 + 3D 景深展开',
+      desc: '全员 Z 序错相呼吸摆动 1 秒暴露底洞/发根断头，配合重叠镜（品红标出假剥洋葱重复纹理）、3D 景深展开与三底快闪 (G) 零死角体检。',
+      html: '<video src="/static/guides/demo_qc_shake.mp4" controls autoplay loop playsinline></video>',
+      action: () => { closeHomeScreen(); toggleLiveShake(); },
+    },
+    fx: {
+      title: '4. 阶段三王牌：特效层 60fps 动效 + 透明序列帧导出',
+      desc: '人物继续走 5K 原像素 PSD 进 AE / Spine 保 100% 笔触细节；蝴蝶、白羽、掌心光团直接在工作台实时预览，并导出原生 RGBA 透明 PNG 序列帧 ZIP / Alpha WebM！',
+      html: '<video src="/static/guides/demo_fx_full.mp4" controls autoplay loop playsinline></video>',
+      action: () => { closeHomeScreen(); toggleFxAnimHud(true); autoEnableAllFxLayers(); },
+    },
+  };
+  let activeGuideDemo = null;
+  document.querySelectorAll('[data-guide-id]').forEach((card) => {
+    card.onclick = () => {
+      const g = GUIDE_DEMOS[card.dataset.guideId];
+      if (!g) return;
+      activeGuideDemo = g;
+      $('guideVideoTitle').textContent = g.title;
+      $('guideVideoStage').innerHTML = g.html;
+      $('guideVideoDesc').textContent = g.desc;
+      $('guideVideoModal').hidden = false;
+    };
+  });
+  if ($('btnCloseGuideVideo')) $('btnCloseGuideVideo').onclick = () => { $('guideVideoModal').hidden = true; $('guideVideoStage').innerHTML = ''; };
+  if ($('guideVideoModal')) $('guideVideoModal').onclick = (e) => { if (e.target.id === 'guideVideoModal') { $('guideVideoModal').hidden = true; $('guideVideoStage').innerHTML = ''; } };
+  if ($('btnGuideTryNow')) {
+    $('btnGuideTryNow').onclick = () => {
+      $('guideVideoModal').hidden = true;
+      $('guideVideoStage').innerHTML = '';
+      activeGuideDemo?.action?.();
+    };
+  }
 
   // 左侧图层操作区
   $('layerSearch').oninput = (e) => { store.searchQuery = e.target.value; renderLayerTree($('layerTree'), treeCallbacks); };

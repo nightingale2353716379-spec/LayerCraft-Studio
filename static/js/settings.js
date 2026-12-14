@@ -120,8 +120,12 @@ export const ACTION_META = [
 const LOCAL_KEY = 'layercraft_studio_settings_v2';
 
 export const DEFAULT_SETTINGS = {
-  theme: 'light',
+  theme: 'dark',
+  uiLayout: 'ps',
+  uiFontScale: 'md',
   quality: '2k',
+  maxImportPixels: 3840,
+  onboardingDone: false,
   checkerSize: 16,
   pixelated: false,
   wheelZoomToCursor: true,

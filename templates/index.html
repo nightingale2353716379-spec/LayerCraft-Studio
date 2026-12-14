@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
-  <link rel="icon" type="image/png" href="/static/img/logo.png?v=3.6" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=3.6" />
+  <link rel="icon" type="image/png" href="/static/img/logo.png?v=3.8" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=3.8" />
 </head>
-<body data-theme="light" data-layout="ps">
+<body data-theme="dark" data-layout="ps" data-font-scale="md">
   <!-- PS 风格软件顶部主菜单栏 -->
   <nav class="app-menubar" aria-label="软件主菜单">
     <div class="menubar-left">
@@ -129,34 +129,104 @@
     </aside>
 
     <div class="home-main">
-      <div class="home-hero">
-        <div style="display:flex;align-items:center;gap:14px;margin-bottom:6px">
-          <img src="/static/img/logo.png?v=3.1" alt="LayerCraft Studio Logo" width="56" height="56" style="border-radius:14px;box-shadow:0 8px 24px rgba(16,185,129,.25)" />
-          <div>
-            <h1 style="margin:0">欢迎使用 LayerCraft Studio</h1>
-            <p style="margin:4px 0 0">面向 Live2D / Spine / 动态壁纸的开源 AI 拆图、PS 钢笔细拆、部件重绘与特效序列帧工坊</p>
+      <!-- Photoshop 2026 风格居中核心指令台（拖拽上传原图/PSD + 一键拆层 + 新手引导） -->
+      <div class="home-hero ps-hero-wrap">
+        <div class="ps-hero-topbar">
+          <div style="display:flex;align-items:center;gap:10px">
+            <img src="/static/img/logo.png?v=3.8" alt="LayerCraft Studio" width="32" height="32" style="border-radius:8px" />
+            <span class="hint-text" style="font-weight:600">LayerCraft Studio</span>
+          </div>
+          <h1 class="ps-hero-title">欢迎使用 LayerCraft Studio</h1>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button id="btnHomeSetupWizard" class="btn primary-soft" style="height:30px;padding:0 11px;font-size:12px">✨ 初始化设置引导</button>
+            <button id="btnHomeWatchFullVideo" class="btn" style="height:30px;padding:0 11px;font-size:12px">🎬 全功能宣传片</button>
           </div>
         </div>
-        <div class="home-quick-cards">
-          <div id="homeCardNewImg" class="home-action-card" role="button" tabindex="0">
-            <div class="hac-badge">原画起拆</div>
-            <strong>上传高清原画新建工程</strong>
-            <span>支持 4K/5K PNG/JPG/WebP，创建后直接进入洋葱剥离拆图与质检流</span>
+
+        <div class="ps-cmd-shell">
+          <div class="ps-cmd-tabs">
+            <button type="button" class="ps-cmd-tab active" data-hcmd-tab="image">🎨 上传原画一键拆层</button>
+            <button type="button" class="ps-cmd-tab" data-hcmd-tab="psd">📂 导入已有 PSD 精修</button>
+            <button type="button" class="ps-cmd-tab" data-hcmd-tab="fx">✨ 特效层动画序列帧</button>
           </div>
-          <div id="homeCardImportPsd" class="home-action-card accent" role="button" tabindex="0">
-            <div class="hac-badge">PSD 往返</div>
-            <strong>导入已有 PSD 重新编辑</strong>
-            <span>完整保留嵌套文件夹组、混合模式与透明坐标，继续钢笔细拆、抗锯齿或 Banana3 重绘</span>
+
+          <div class="ps-cmd-box">
+            <label id="homeDropZone" class="ps-drop-box" title="点击或拖拽图片 / PSD 到此处">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              <span id="homeDropLabel">上传原画图片</span>
+              <input id="homeQuickFileInput" type="file" accept="image/*" hidden />
+            </label>
+            <div class="ps-cmd-right">
+              <textarea id="homeQuickPromptInput" class="ps-cmd-textarea" placeholder="输入工程名称（留空自动用文件名），例如：《流萤末光》4K 精拆。上传后按设定的 2K/4K 上限智能处理，绝不强行放大糊图..."></textarea>
+              <div class="ps-cmd-foot">
+                <span id="homeQuickResHint" class="hint-text">支持拖拽 PNG/JPG/WebP 或 .psd · 零门槛独立运行</span>
+                <button id="btnHomeQuickGo" type="button" class="btn primary" style="height:32px;padding:0 16px">✨ 立即开始</button>
+              </div>
+            </div>
           </div>
-          <div id="homeCardQcGate" class="home-action-card" role="button" tabindex="0">
-            <div class="hac-badge">终审门禁</div>
-            <strong>交付前 4 步自动化巡检</strong>
-            <span>分层展示 → 独显三底 → 隐藏查底洞 → 部件往复微移，不通过直接打回重修</span>
+
+          <div class="ps-cmd-samples">
+            <span class="hint-text" style="flex-shrink:0">快捷入口：</span>
+            <button id="homeCardNewImg" type="button" class="ps-sample-pill">🖼️ 弹窗详细建工程（可调上限）</button>
+            <button id="homeCardImportPsd" type="button" class="ps-sample-pill">📑 导入已有 PSD 往返精修</button>
+            <button id="homeCardQcGate" type="button" class="ps-sample-pill">🛡️ 启动交付前 4 步全检</button>
           </div>
         </div>
       </div>
 
-      <div class="home-section-head">
+      <!-- 4 张真实自动播放小视频功能演示卡片 -->
+      <div class="home-section-head" style="margin-top:18px">
+        <h2>特色功能 · 真实小视频演示</h2>
+        <span class="hint-text">全部为真实 5K 实测录屏 · 点击放大播放并一键进入对应功能实战</span>
+      </div>
+      <div class="home-guide-grid">
+        <div class="guide-card" data-guide-id="peel" role="button" tabindex="0">
+          <div class="guide-thumb">
+            <video src="/static/guides/demo_peel.mp4" autoplay loop muted playsinline></video>
+            <span class="gt-play">▶ 放大演示</span>
+            <span class="gt-badge">核心拆图</span>
+          </div>
+          <div class="guide-meta">
+            <strong>1. 真剥洋葱 & 反向逐层剥离验底</strong>
+            <span>17 层实景逐层剥离至纯净星空底，底层 100% 完整补全、零描边残影</span>
+          </div>
+        </div>
+        <div class="guide-card" data-guide-id="pen" role="button" tabindex="0">
+          <div class="guide-thumb">
+            <video src="/static/guides/demo_wipe_pen.mp4" autoplay loop muted playsinline></video>
+            <span class="gt-play">▶ 放大演示</span>
+            <span class="gt-badge">5K原像素锁死</span>
+          </div>
+          <div class="guide-meta">
+            <strong>2. 5K 原画卷帘对比 + 22ms 钢笔自动补洞</strong>
+            <span>MAE = 0.92 · 99.6% 原画吻合，支持 PS 钢笔自动补洞与全工具 Ctrl+Z</span>
+          </div>
+        </div>
+        <div class="guide-card" data-guide-id="qc" role="button" tabindex="0">
+          <div class="guide-thumb">
+            <video src="/static/guides/demo_qc_shake.mp4" autoplay loop muted playsinline></video>
+            <span class="gt-play">▶ 放大演示</span>
+            <span class="gt-badge">质检神器</span>
+          </div>
+          <div class="guide-meta">
+            <strong>3. 微动穿帮 + 重叠透视镜 + 3D 景深展开</strong>
+            <span>全员 Z 序错相呼吸摆动，1 秒抓出底洞、发根断头与重复纹理</span>
+          </div>
+        </div>
+        <div class="guide-card" data-guide-id="fx" role="button" tabindex="0">
+          <div class="guide-thumb">
+            <video src="/static/guides/demo_fx_full.mp4" autoplay loop muted playsinline></video>
+            <span class="gt-play">▶ 放大演示</span>
+            <span class="gt-badge">阶段三王牌</span>
+          </div>
+          <div class="guide-meta">
+            <strong>4. 特效层 60fps 动效 + 透明序列帧导出</strong>
+            <span>静态人物锁死进 PSD，16 只幻彩蝴蝶/白羽/晶光一键导透明 PNG 序列 & WebM</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="home-section-head" style="margin-top:22px">
         <h2>最近使用的工程</h2>
         <span id="homeProjectCount" class="hint-text">共 0 个工程</span>
       </div>
@@ -199,13 +269,13 @@
     </div>
 
     <div class="topbar-right">
-      <div class="seg-group" title="一键切换专业工作区布局：Photoshop 布局（左工具+中纯净画布+右图层）或 SAI2 布局（左工具+左图层+中画布）">
-        <button id="btnLayoutPs" class="btn active">PS布局</button>
-        <button id="btnLayoutSai" class="btn">SAI布局</button>
+      <div class="seg-group" title="一键切换专业工作区布局：Photoshop 布局或 SAI2 布局">
+        <button id="btnLayoutPs" class="btn active">PS</button>
+        <button id="btnLayoutSai" class="btn">SAI</button>
       </div>
       <div class="seg-group">
-        <button id="btnQuality2k" class="btn active">2K 流畅</button>
-        <button id="btnQualityFull" class="btn">1:1 原像素</button>
+        <button id="btnQuality2k" class="btn active">2K</button>
+        <button id="btnQualityFull" class="btn">1:1</button>
       </div>
       <button id="btnThemeQuick" class="btn icon-only" title="切换界面主题（柔白 / 暗灰 / SAI2）">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -213,20 +283,16 @@
       <button id="btnRefresh" class="btn icon-only" title="刷新工程状态">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
       </button>
-      <button id="btnOpenApiDocs" class="btn" title="打开 OpenAPI v1 接口文档">
+      <button id="btnOpenApiDocs" class="btn icon-only" title="打开 OpenAPI v1 接口文档">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-        <span>API</span>
       </button>
-      <button id="btnOpenSettings" class="btn" title="偏好设置与自定义快捷键 (Ctrl+,)">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <button id="btnOpenSettings" class="btn" title="偏好设置、字体大小与快捷键 (Ctrl+,)">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>设置</span>
       </button>
-      <button id="btnExportZip" class="btn">ZIP</button>
-      <button id="btnExportPsd" class="btn primary">导出 PSD</button>
-      <button id="btnToggleInspector" class="btn primary-soft" title="展开/收起右侧图层属性与质检验收栏">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
-        <span>属性验收</span>
-      </button>
+      <button id="btnExportZip" class="btn" title="打包下载全部透明 PNG 图层 ZIP">ZIP</button>
+      <button id="btnExportPsd" class="btn primary" hidden>导出 PSD</button>
+      <button id="btnToggleInspector" class="btn" hidden>属性验收</button>
     </div>
   </header>
 
@@ -384,7 +450,7 @@
 
     <!-- 中栏：顶部停靠单行控制条 + 100% 无遮挡 60fps Canvas 视口 -->
     <section class="center-stage">
-      <!-- 固定停靠在画布上方的超薄视图与巡检主条（绝不浮空遮挡画面！） -->
+      <!-- 固定停靠在画布上方的超薄主行动条（左：视图底色 | 中：4 个最核心醒目行动钮 | 右：巡检神器与特效） -->
       <div class="docked-viewbar">
         <div class="vb-group">
           <select id="viewModeSelect" class="vb-select" aria-label="视图背景模式" title="快速切换视图底色与比对模式 (1-6 / G 快闪)">
@@ -403,6 +469,22 @@
           </div>
         </div>
 
+        <!-- 黄金视觉中心核心行动坞：最核心 4 项功能醒目常驻，永不溢出！ -->
+        <div class="vb-group vb-hero-actions">
+          <button id="btnHeroInspector" class="hero-pill hero-review" title="展开/收起当前图层验收、抗锯齿、重绘与历史回退面板">
+            <span>✅ 验收属性</span>
+          </button>
+          <button id="btnHeroQcGate" class="hero-pill hero-qc" title="交付前 4 步全检：分层展示 → 独显三底 → 隐藏查底 → 部件微移">
+            <span>🛡️ 交付全检</span>
+          </button>
+          <button id="btnHeroShowcase" class="hero-pill hero-play" title="一键播放正向展开 / 反向剥洋葱 / 双拍巡检 (Shift+Space)">
+            <span>▶ 分层展示</span>
+          </button>
+          <button id="btnHeroExportPsd" class="hero-pill hero-export" title="打包导出嵌套文件夹、紧包围盒压缩的标准商用 PSD">
+            <span>📦 导出 PSD</span>
+          </button>
+        </div>
+
         <div class="vb-group">
           <button id="btnFlipX" class="btn" title="水平镜像 (F)">镜像</button>
           <button id="btnRotLeft" class="btn icon-mini" title="逆时针旋转 15°">↺</button>
@@ -410,10 +492,10 @@
           <button id="btnRotRight" class="btn icon-mini" title="顺时针旋转 15°">↻</button>
           <button id="btnPixelated" class="btn" title="像素锐显开关">锐显</button>
           <span class="stat-sep">|</span>
-          <button id="btnLiveShake" class="btn" title="微动穿帮巡检：全员错相呼吸或单层拉扯，1 秒暴露漏补洞与发根断头">微动</button>
-          <button id="btnOverlapHeatmap" class="btn" title="相邻层重复纹理透视镜：品红标出假剥洋葱重复纹理，青色标出正常补全重叠">重叠镜</button>
-          <button id="btnView3d" class="btn" title="3D 景深爆炸展开视图：拖拽旋转查看全部图层 Z 序层次，支持同步剥洋葱演示">3D展开</button>
-          <button id="btnFxAnimTop" class="btn primary-soft" title="阶段三：在静态人物上实时预览蝴蝶/羽毛/光团无缝循环动效，并一键导出透明 PNG 序列帧 ZIP / Alpha WebM">✨特效动画</button>
+          <button id="btnLiveShake" class="btn" title="微动穿帮巡检：1 秒暴露漏补洞与发根断头">微动</button>
+          <button id="btnOverlapHeatmap" class="btn" title="相邻层重复纹理透视镜">重叠镜</button>
+          <button id="btnView3d" class="btn" title="3D 景深爆炸展开视图">3D展开</button>
+          <button id="btnFxAnimTop" class="btn primary-soft" title="阶段三：实时预览特效动效并一键导出透明 PNG 序列帧 / WebM">✨特效</button>
         </div>
       </div>
 
@@ -885,17 +967,46 @@
           <div class="form-row">
             <div><label for="setThemeSelect">界面主题风格</label><small>柔白提供舒适呼吸感留白，暗灰与经典 SAI 2 适合长时间暗房审色</small></div>
             <select id="setThemeSelect" class="form-input">
-              <option value="light">柔白 Studio Light（推荐）</option>
-              <option value="dark">专业暗灰 Studio Dark</option>
+              <option value="dark">专业暗灰 Studio Dark（推荐）</option>
+              <option value="light">柔白 Studio Light</option>
               <option value="sai">经典 PaintTool SAI 2</option>
             </select>
           </div>
           <div class="form-row">
-            <div><label for="setQualitySelect">默认图像加载精度</label><small>2K 适合快速浏览，1:1 原像素适合终审发丝与边缘</small></div>
+            <div><label for="setLayoutSelect">工作区面板布局</label><small>Photoshop 布局（左工具+中画布+右图层）或 SAI 2 布局（左图层+中画布）</small></div>
+            <select id="setLayoutSelect" class="form-input">
+              <option value="ps">Photoshop 专业布局（默认）</option>
+              <option value="sai">PaintTool SAI 2 布局</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <div><label for="setFontScaleSelect">界面字体大小</label><small>适配笔记本小屏或 2K/4K 高分显示器，选择后即时生效</small></div>
+            <select id="setFontScaleSelect" class="form-input">
+              <option value="sm">紧凑小号 (小)</option>
+              <option value="md">默认标准 (中)</option>
+              <option value="lg">舒适大号 (大)</option>
+              <option value="xl">高分屏超大 (特大)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <div><label for="setQualitySelect">默认工作画布预览精度</label><small>2K WebP 缓存极速流畅，1:1 原像素适合终审发丝与微米级边缘</small></div>
             <select id="setQualitySelect" class="form-input">
-              <option value="2k">2K 流畅缓存</option>
+              <option value="2k">2K 极速流畅缓存（推荐）</option>
               <option value="full">1:1 原始全分辨率</option>
             </select>
+          </div>
+          <div class="form-row">
+            <div><label for="setMaxImportSelect">导入原图最大像素上限</label><small>超限时自动等比无损缩小；原图偏小时仅提醒，绝不强行放大糊图</small></div>
+            <select id="setMaxImportSelect" class="form-input">
+              <option value="2560">2K 上限 (长边 ≤ 2560px · 轻量省内存)</option>
+              <option value="3840">4K 上限 (长边 ≤ 3840px · 推荐标准)</option>
+              <option value="5440">5K 上限 (长边 ≤ 5440px · 旗舰壁纸)</option>
+              <option value="0">不限制 · 100% 保留原图尺寸</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <div><label>新手初始化配置引导</label><small>随时重新打开 30 秒引导卡片，可视化选择色调、布局、字体与像素标准</small></div>
+            <button id="btnOpenSetupFromSettings" class="btn primary-soft">✨ 重新打开设置引导</button>
           </div>
           <div class="form-row">
             <div><label for="setCheckerSelect">透明棋盘格尺寸</label><small>画布底部透明网格方块大小</small></div>
@@ -995,9 +1106,13 @@
             <div><label for="setApiWebhook">返工事件 Webhook 回调地址</label><small>点击「打回返工」时自动 POST JSON 到外部自动化服务</small></div>
             <input id="setApiWebhook" class="form-input" type="text" placeholder="http://127.0.0.1:9000/webhook/rework" />
           </div>
-          <div style="display:flex;justify-content:space-between;margin-top:6px">
+          <div id="apiTestResult" class="hint-text" style="min-height:18px;margin-top:2px"></div>
+          <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px">
             <button id="btnResetSettings" class="btn">恢复全部默认设置</button>
-            <button id="btnSaveApiSettings" class="btn primary">保存 API 配置</button>
+            <div style="display:flex;gap:8px">
+              <button id="btnTestApiSettings" class="btn primary-soft">🔌 测试 API 连通性</button>
+              <button id="btnSaveApiSettings" class="btn primary">保存 API 配置</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1021,8 +1136,18 @@
           <input id="newProjSlug" class="form-input" type="text" placeholder="例如：elaina_4k_v2（留空自动生成）" />
         </div>
         <div class="form-stack">
+          <label for="newProjMaxPxSel">本次导入最大像素策略（超限等比缩，偏小绝不放大）</label>
+          <select id="newProjMaxPxSel" class="form-input">
+            <option value="2560">2K 上限 (长边 ≤ 2560px)</option>
+            <option value="3840" selected>4K 上限 (长边 ≤ 3840px · 推荐)</option>
+            <option value="5440">5K 上限 (长边 ≤ 5440px · 旗舰)</option>
+            <option value="0">不限制 · 保留原图尺寸</option>
+          </select>
+        </div>
+        <div class="form-stack">
           <label for="newProjFile">选择高清原画 (PNG / JPG / WebP)</label>
           <input id="newProjFile" class="form-input" style="padding:5px" type="file" accept="image/*" required />
+          <div id="newProjResCheck" class="res-check-box" hidden></div>
         </div>
         <button id="btnCreateProjSubmit" type="submit" class="btn primary" style="height:38px;margin-top:4px">创建并打开新工程</button>
       </form>
@@ -1199,9 +1324,89 @@
     </div>
   </div>
 
+  <!-- 新手 30 秒初始化设置向导弹窗（色调 / 布局 / 字体 / 默认画质 / 最大导入像素） -->
+  <div id="setupWizardModal" class="modal-backdrop" hidden>
+    <div class="modal-dialog setup-wizard-dialog" role="dialog" aria-labelledby="setupWizardTitle">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px">
+          <img src="/static/img/logo.png?v=3.7" alt="" width="28" height="28" style="border-radius:7px" />
+          <h3 id="setupWizardTitle">欢迎使用 LayerCraft Studio · 30 秒偏好初始化</h3>
+        </div>
+        <button id="btnSkipSetupWizard" class="btn">跳过</button>
+      </div>
+      <div class="modal-body setup-wizard-body">
+        <div class="sw-section">
+          <div class="sw-label">1. 选择界面色调（点击即时预览）</div>
+          <div class="sw-cards cols-3">
+            <button type="button" class="sw-card" data-sw-theme="dark"><strong>专业暗灰 Dark</strong><span>护眼暗房审色，推荐</span></button>
+            <button type="button" class="sw-card" data-sw-theme="light"><strong>柔白 Studio</strong><span>明快清透、舒适呼吸感</span></button>
+            <button type="button" class="sw-card" data-sw-theme="sai"><strong>经典 SAI 2</strong><span>中性浅灰不偏色</span></button>
+          </div>
+        </div>
+        <div class="sw-grid-2">
+          <div class="sw-section">
+            <div class="sw-label">2. 选择工作区布局</div>
+            <div class="sw-cards cols-2">
+              <button type="button" class="sw-card" data-sw-layout="ps"><strong>Photoshop 布局</strong><span>左工具 · 中画布 · 右图层</span></button>
+              <button type="button" class="sw-card" data-sw-layout="sai"><strong>SAI 2 布局</strong><span>左工具 · 左图层 · 中画布</span></button>
+            </div>
+          </div>
+          <div class="sw-section">
+            <div class="sw-label">3. 选择界面字体大小</div>
+            <div class="sw-cards cols-4">
+              <button type="button" class="sw-card compact" data-sw-font="sm"><strong>小</strong><span>紧凑</span></button>
+              <button type="button" class="sw-card compact" data-sw-font="md"><strong>中</strong><span>标准</span></button>
+              <button type="button" class="sw-card compact" data-sw-font="lg"><strong>大</strong><span>舒适</span></button>
+              <button type="button" class="sw-card compact" data-sw-font="xl"><strong>特大</strong><span>4K屏</span></button>
+            </div>
+          </div>
+        </div>
+        <div class="sw-grid-2">
+          <div class="sw-section">
+            <div class="sw-label">4. 默认工作预览画质</div>
+            <div class="sw-cards cols-2">
+              <button type="button" class="sw-card" data-sw-quality="2k"><strong>2K 极速缓存</strong><span>毫秒加载、拖拽丝滑</span></button>
+              <button type="button" class="sw-card" data-sw-quality="full"><strong>1:1 原像素</strong><span>终审级全分辨率直出</span></button>
+            </div>
+          </div>
+          <div class="sw-section">
+            <div class="sw-label">5. 导入原图最大像素上限（偏小绝不强行放大）</div>
+            <div class="sw-cards cols-4">
+              <button type="button" class="sw-card compact" data-sw-maxpx="2560"><strong>2K</strong><span>2560</span></button>
+              <button type="button" class="sw-card compact" data-sw-maxpx="3840"><strong>4K</strong><span>推荐</span></button>
+              <button type="button" class="sw-card compact" data-sw-maxpx="5440"><strong>5K</strong><span>旗舰</span></button>
+              <button type="button" class="sw-card compact" data-sw-maxpx="0"><strong>原图</strong><span>不限</span></button>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;padding-top:10px;border-top:1px solid var(--border)">
+          <span class="hint-text">随时可在「设置 → 外观与画布」或主页重新调整</span>
+          <button id="btnFinishSetupWizard" class="btn primary" style="height:38px;padding:0 22px;font-size:13.5px">完成设置并开始工作台 →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主页功能演示视频/交互引导弹窗 -->
+  <div id="guideVideoModal" class="modal-backdrop" hidden>
+    <div class="modal-dialog guide-video-dialog" role="dialog" aria-labelledby="guideVideoTitle">
+      <div class="modal-head">
+        <h3 id="guideVideoTitle">功能演示引导</h3>
+        <button id="btnCloseGuideVideo" class="btn">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div id="guideVideoStage" class="guide-video-stage"></div>
+        <div id="guideVideoDesc" class="hint-text" style="line-height:1.65;font-size:13px"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
+          <button id="btnGuideTryNow" class="btn primary">立刻进入画布实操体验 →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 小眼睛右键快捷菜单 -->
   <div id="eyeContextMenu" class="ctx-menu" role="menu" hidden></div>
 
-  <script type="module" src="/static/js/app.js?v=3.6"></script>
+  <script type="module" src="/static/js/app.js?v=3.8"></script>
 </body>
 </html>

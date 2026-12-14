@@ -12,6 +12,11 @@ export const API = {
     return r.json();
   },
 
+  async deleteProject(projectId) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    return r.json();
+  },
+
   async importPsd(formData) {
     const r = await fetch('/api/v1/projects/import-psd', { method: 'POST', body: formData });
     return r.json();
@@ -56,6 +61,15 @@ export const API = {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
+    });
+    return r.json();
+  },
+
+  async testApi(payload) {
+    const r = await fetch('/api/v1/settings/test-api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
     });
     return r.json();
   },

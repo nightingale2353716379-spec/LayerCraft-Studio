@@ -33,8 +33,12 @@ _API_BASE_DIR = _API_THIS_DIR.parent if _API_THIS_DIR.name == "_lc_core" else _A
 SETTINGS_PATH = _API_BASE_DIR / "user_settings.json"
 
 DEFAULT_USER_SETTINGS: dict[str, Any] = {
-    "theme": "light",               # light (柔白 Studio) | dark (专业暗灰) | sai (经典 SAI2)
+    "theme": "dark",                # light (柔白 Studio) | dark (专业暗灰) | sai (经典 SAI2)
+    "uiLayout": "ps",               # ps (Photoshop 布局) | sai (SAI2 布局)
+    "uiFontScale": "md",            # sm | md | lg | xl
     "quality": "2k",                # 2k | full
+    "maxImportPixels": 3840,        # 2560 (2K) | 3840 (4K推荐) | 5440 (5K) | 0 (不限制)
+    "onboardingDone": False,
     "checkerSize": 16,              # 8 | 16 | 24
     "pixelated": False,
     "wheelZoomToCursor": True,
@@ -255,7 +259,42 @@ def v1_projects():
     orig_path = proj_dir / "original.png"
 
     im = Image.open(file.stream).convert("RGBA")
-    cw, ch = im.size
+    orig_w, orig_h = im.size
+    saved_max = int(load_user_settings().get("maxImportPixels") or 0)
+    raw_max = request.form.get("max_import_pixels")
+    max_px = int(raw_max) if (raw_max is not None and str(raw_max).strip().isdigit()) else saved_max
+
+    long_side = max(orig_w, orig_h)
+    if max_px > 0 and long_side > max_px:
+        scale = max_px / float(long_side)
+        cw = max(1, int(round(orig_w * scale)))
+        ch = max(1, int(round(orig_h * scale)))
+        im = im.resize((cw, ch), Image.LANCZOS)
+        resolution_notice = {
+            "action": "downscaled",
+            "original_size": [orig_w, orig_h],
+            "final_size": [cw, ch],
+            "target_max_px": max_px,
+            "message": f"原图 {orig_w}×{orig_h} 超出设定上限 {max_px}px，已高质量等比缩放至 {cw}×{ch}",
+        }
+    elif max_px > 0 and long_side < max_px:
+        cw, ch = orig_w, orig_h
+        resolution_notice = {
+            "action": "below_target",
+            "original_size": [orig_w, orig_h],
+            "final_size": [cw, ch],
+            "target_max_px": max_px,
+            "message": f"提示：当前图片像素 {orig_w}×{orig_h} 低于你设定的目标上限 ({max_px}px)，已严格保留原像素未强行放大（建议换更高清原图）",
+        }
+    else:
+        cw, ch = orig_w, orig_h
+        resolution_notice = {
+            "action": "native",
+            "original_size": [orig_w, orig_h],
+            "final_size": [cw, ch],
+            "target_max_px": max_px,
+            "message": "",
+        }
     im.save(orig_path)
 
     now_t = time.strftime("%H:%M:%S")
@@ -317,7 +356,14 @@ def v1_projects():
     }
     (proj_dir / "contract.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
     publish_event("project_created", {"project_id": slug, "title": contract["title"]})
-    return jsonify({"ok": True, "project_id": slug, "canvas_width": cw, "canvas_height": ch, "contract": contract}), 201
+    return jsonify({
+        "ok": True,
+        "project_id": slug,
+        "canvas_width": cw,
+        "canvas_height": ch,
+        "resolution_notice": resolution_notice,
+        "contract": contract,
+    }), 201
 
 
 @v1_bp.route("/projects/import-psd", methods=["POST"])
@@ -480,9 +526,25 @@ def v1_import_psd():
     }), 201
 
 
-@v1_bp.route("/projects/<project_id>", methods=["GET"])
+@v1_bp.route("/projects/<project_id>", methods=["GET", "DELETE"])
 def v1_project_detail(project_id: str):
+    import shutil
     srv = _srv()
+    if request.method == "DELETE":
+        with srv._LOCK:
+            try:
+                data, cfg_path = srv.load_project(project_id)
+            except FileNotFoundError:
+                return jsonify({"ok": False, "error": f"Project not found: {project_id}"}), 404
+            proj_dir = cfg_path.parent.resolve()
+            outputs_root = srv.OUTPUTS_DIR.resolve()
+            # 严格路径防越界校验：绝不允许删除 OUTPUTS_DIR 之外的目录
+            if outputs_root not in proj_dir.parents:
+                return jsonify({"ok": False, "error": "安全拦截：禁止删除工程目录之外的路径"}), 403
+            shutil.rmtree(proj_dir, ignore_errors=False)
+        publish_event("project_deleted", {"project_id": project_id})
+        return jsonify({"ok": True, "deleted_project_id": project_id})
+
     try:
         data, _ = srv.load_project(project_id)
     except FileNotFoundError:
