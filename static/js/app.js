@@ -247,6 +247,8 @@ function updateHeaderStats() {
   $('statApproved').textContent = approved;
   $('statPending').textContent = pending;
   $('statRework').textContent = rework;
+  const existCnt = flat.filter((l) => l.exists).length;
+  if ($('scProgressPill')) $('scProgressPill').textContent = `已出图 ${existCnt} / ${total} 层`;
   $('canvasResTag').textContent = store.project ? `${store.project.canvas_width}×${store.project.canvas_height}` : '--';
   if ($('exportReadyBadge')) {
     const ready = total > 0 && pending === 0 && rework === 0 && approved === total;
@@ -1090,6 +1092,19 @@ function syncToolbarStates() {
   syncBigSw('icBtn3d', store.view3d, '已开启', '开启');
   syncBigSw('icBtnShake', store.liveShake, '晃动中', '启动');
   syncBigSw('icBtnOverlap', store.overlapHeatmap, '扫描中', '启动');
+
+  // 同步底栏「跨工作区全局画布快捷条」状态
+  $('btnBottomSideCompare')?.classList.toggle('active', !!store.sideCompare);
+  $('btnBottomWipe')?.classList.toggle('active', !store.sideCompare && store.viewMode === 'wipe');
+  $('btnBottomFlipX')?.classList.toggle('active', !!store.flipX);
+  const bgLblMap = { onion: '🎨 洋葱皮', wipe: '🎨 卷帘', black: '⬛ 纯黑底', white: '⬜ 纯白底', green: '🟩 亮绿底', checker: '🏁 棋盘格' };
+  const bgBtn = $('btnBottomBgCycle');
+  if (bgBtn) {
+    bgBtn.textContent = bgLblMap[store.viewMode] || '🎨 底色';
+    bgBtn.classList.toggle('active', ['black', 'white', 'green', 'checker'].includes(store.viewMode));
+  }
+  // 同步画布右上角「醒目退出浮标」（跨工作区随时可见一键退出！）
+  window.__lcSyncActiveModeExitBar?.();
   $('btnView3d')?.classList.toggle('active', !!store.view3d);
   $('btnDockFxAnim')?.classList.toggle('active', !!store.fxAnim.open || !!store.fxAnim.playing);
   $('btnFxAnimTop')?.classList.toggle('active', !!store.fxAnim.open || !!store.fxAnim.playing);
@@ -2236,6 +2251,7 @@ function syncView3dHud() {
     const b = $('icBtn3d').querySelector('.ic-sw-badge');
     if (b) b.textContent = store.view3d ? '已开启' : '开启';
   }
+  window.__lcSyncActiveModeExitBar?.();
   if ($('view3dGapSlider')) $('view3dGapSlider').value = String(store.view3dGap);
   if ($('view3dGapVal')) $('view3dGapVal').textContent = `${store.view3dGap}px`;
 }
@@ -5987,8 +6003,8 @@ function initWorkspaceAndSaiPanels() {
     setPanelCollapsed('layer', targetLayerCol, { save: false });
     setPanelCollapsed('inspector', targetInspCol, { save: false });
 
-    // 按工作区上下文自动切换防误触工具与专属行动栏
-    if (meta.id === 'inspect' || meta.id === 'export') {
+    // 按工作区上下文自动切换防误触工具与专属行动栏（拆层 / 巡检 / 交付切回抓手，彻底与精修区划清界限！）
+    if (meta.id === 'split' || meta.id === 'inspect' || meta.id === 'export') {
       if (['paint', 'clone', 'eraser', 'restore', 'blur', 'pen', 'wand'].includes(store.tool)) {
         setTool('hand');
       }
@@ -6068,11 +6084,92 @@ function initWorkspaceAndSaiPanels() {
   });
   $('btnRevAnnotate')?.addEventListener('click', () => setTool(store.tool === 'annotate' ? 'hand' : 'annotate'));
 
-  // 逐层巡检台大卡片控制台直连
-  document.querySelectorAll('[data-ic-vm]').forEach((b) => {
-    b.onclick = () => setViewMode(b.dataset.icVm);
+  // 逐层巡检台大卡片控制台直连（并排原画与卷帘自动互斥，避免同时亮绿！）
+  // AI 拆层工作区专属左侧大卡片控制台直连
+  $('scBtnAiPlan')?.addEventListener('click', () => {
+    const emptyGuideBtn = $('btnGuideAiPlan');
+    if (emptyGuideBtn && $('emptyProjectGuide') && !$('emptyProjectGuide').hidden) {
+      emptyGuideBtn.click();
+    } else {
+      $('btnOpenPlanner')?.click();
+    }
   });
-  $('icSideCompare')?.addEventListener('click', () => $('btnSideCompare')?.click());
+  $('scBtnTemplate')?.addEventListener('click', () => $('btnOpenPlanner')?.click());
+  $('scBtnNewLayer')?.addEventListener('click', () => $('btnNewLayer')?.click());
+  $('scBtnNewFolder')?.addEventListener('click', () => $('btnNewFolder')?.click());
+  $('scBtnRunAll')?.addEventListener('click', () => $('btnStartSplit')?.click());
+  $('scBtnRunSingle')?.addEventListener('click', () => {
+    if ($('btnTodoAiSingle') && $('todoLayerQuickPanel') && !$('todoLayerQuickPanel').hidden) {
+      $('btnTodoAiSingle').click();
+    } else {
+      $('btnStartSplit')?.click();
+    }
+  });
+  $('scBtnAutoSort')?.addEventListener('click', () => $('btnAutoSort')?.click());
+  $('scBtnUploadPng')?.addEventListener('click', () => $('btnUploadLayerPng')?.click());
+  $('scBtnAiChat')?.addEventListener('click', () => $('btnDockAiChat')?.click());
+  $('scBtnGoRetouchPen')?.addEventListener('click', () => {
+    applyWorkspaceMode('retouch', { persist: true });
+    setTool('pen');
+  });
+
+  document.querySelectorAll('[data-ic-vm]').forEach((b) => {
+    b.onclick = () => {
+      const vm = b.dataset.icVm;
+      if (vm === 'wipe') {
+        if (store.sideCompare) store.sideCompare = false;
+        setViewMode(store.viewMode === 'wipe' ? 'onion' : 'wipe');
+        return;
+      }
+      setViewMode(vm);
+    };
+  });
+  $('icSideCompare')?.addEventListener('click', () => {
+    if (!store.sideCompare && store.viewMode === 'wipe') store.viewMode = 'onion';
+    $('btnSideCompare')?.click();
+  });
+
+  // 底栏「跨工作区全局画布快捷条」直连（在 拆层 / 精修 / 巡检 / 验收 / 特效 任意区均可一键开关！）
+  $('btnBottomSideCompare')?.addEventListener('click', () => {
+    if (!store.sideCompare && store.viewMode === 'wipe') store.viewMode = 'onion';
+    $('btnSideCompare')?.click();
+  });
+  $('btnBottomWipe')?.addEventListener('click', () => {
+    if (store.sideCompare) store.sideCompare = false;
+    setViewMode(store.viewMode === 'wipe' ? 'onion' : 'wipe');
+  });
+  $('btnBottomBgCycle')?.addEventListener('click', () => {
+    const cycle = ['onion', 'black', 'white', 'green', 'checker'];
+    const idx = cycle.indexOf(store.viewMode);
+    setViewMode(cycle[(idx + 1) % cycle.length]);
+  });
+  $('btnBottomFlipX')?.addEventListener('click', () => $('btnFlipX')?.click());
+
+  // 画布右上角「全局特殊模式醒目退出浮标」渲染器
+  window.__lcSyncActiveModeExitBar = () => {
+    const bar = $('activeModeExitBar');
+    if (!bar) return;
+    const chips = [];
+    if (store.view3d) chips.push({ label: '🧊 3D 景深展开中', onExit: () => toggleView3d(false) });
+    if (store.sideCompare) chips.push({ label: '🌗 并排原画比对中', onExit: () => $('btnSideCompare')?.click() });
+    if (!store.sideCompare && store.viewMode === 'wipe') chips.push({ label: '↔ 卷帘对比中', onExit: () => setViewMode('onion') });
+    if (['black', 'white', 'green'].includes(store.viewMode)) {
+      const nm = store.viewMode === 'black' ? '纯黑盲审底' : (store.viewMode === 'white' ? '纯白盲审底' : '亮绿盲审底');
+      chips.push({ label: `🎨 ${nm}`, onExit: () => setViewMode('onion') });
+    }
+    if (store.liveShake) chips.push({ label: '🌊 微动穿帮巡检中', onExit: () => stopLiveShake() });
+    if (store.overlapHeatmap) chips.push({ label: '🔥 重复纹理透视镜', onExit: () => toggleOverlapHeatmap(false) });
+    if (store.soloId) chips.push({ label: `👁 独显 ${store.soloId}`, onExit: () => $('btnExitSolo')?.click() });
+    bar.hidden = chips.length === 0;
+    bar.innerHTML = '';
+    for (const c of chips) {
+      const el = document.createElement('div');
+      el.className = 'ame-chip';
+      el.innerHTML = `<span>${c.label}</span><button type="button" class="ame-chip-close">退出 ✕</button>`;
+      el.querySelector('button').onclick = c.onExit;
+      bar.appendChild(el);
+    }
+  };
   $('icOrigOpSlider')?.addEventListener('input', (e) => {
     const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
     store.origOpacity = pct / 100;

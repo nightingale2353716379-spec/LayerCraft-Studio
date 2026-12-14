@@ -298,6 +298,52 @@
 
   <!-- 主工作区（单行 48px 顶栏下方直达画布！按工作区自动切专属大卡片控制台） -->
   <main class="workspace">
+    <!-- AI 拆层工作区专属：大号清晰 AI 拆层流水线控制台（切到「🧩 拆层」自动取代绘画工具箱，与「🖌️ 精修」泾渭分明！） -->
+    <aside id="splitConsolePane" class="split-console-pane" aria-label="AI 拆层流水线控制台">
+      <div class="ic-head">
+        <strong>🧩 AI 拆层流水线</strong>
+        <span id="scProgressPill" class="ic-safe-pill">0 / 0 层</span>
+      </div>
+
+      <div class="ic-card-block">
+        <div class="ic-block-title">第 1 步 · 图层规划与契约</div>
+        <button id="scBtnAiPlan" type="button" class="sc-hero-btn primary">
+          <strong>✨ AI 后台智能分析并规划图层</strong>
+          <small>视觉模型看图自动划分前景 / 人物 / 五官 / 背景</small>
+        </button>
+        <button id="scBtnTemplate" type="button" class="ic-act-btn" style="width:100%">📋 选用预设拆层模板（免额度）</button>
+        <div class="ic-dual-row">
+          <button id="scBtnNewLayer" type="button" class="ic-act-btn">+ 新建待拆层</button>
+          <button id="scBtnNewFolder" type="button" class="ic-act-btn">+ 新建组</button>
+        </div>
+      </div>
+
+      <div class="ic-card-block">
+        <div class="ic-block-title">第 2 步 · 排队自动拆层执行</div>
+        <button id="scBtnRunAll" type="button" class="sc-hero-btn accent">
+          <strong>⚡ 一键排队拆全部待拆层</strong>
+          <small>后台队列顺序直出，实时刷新画布并自动自检</small>
+        </button>
+        <button id="scBtnRunSingle" type="button" class="ic-act-btn" style="width:100%">🎯 仅 AI 拆当前选中图层</button>
+        <div class="ic-dual-row">
+          <button id="scBtnAutoSort" type="button" class="ic-act-btn">⇅ AI 自动排序</button>
+          <button id="scBtnUploadPng" type="button" class="ic-act-btn">📤 传 PNG 填入</button>
+        </div>
+      </div>
+
+      <div class="ic-card-block">
+        <div class="ic-block-title">第 3 步 · AI 协作与切入精修</div>
+        <button id="scBtnAiChat" type="button" class="ic-big-switch">
+          <div>
+            <strong>💬 打开 AI 拆图对话助手</strong>
+            <small>发截图/提需求，定向调整拆层细节</small>
+          </div>
+          <span class="ic-sw-badge">对话</span>
+        </button>
+        <button id="scBtnGoRetouchPen" type="button" class="ic-act-btn" style="width:100%">✒️ 切去「精修区」用钢笔手抠</button>
+      </div>
+    </aside>
+
     <!-- 逐层巡检工作区专属：大号清晰质检控制台（切到「🔍 巡检」自动取代工具箱，零误触、无 11px 蚂蚁字！） -->
     <aside id="inspectConsolePane" class="inspect-console-pane" aria-label="逐层巡检大卡片控制台">
       <div class="ic-head">
@@ -621,7 +667,7 @@
           <button id="btnQcPassLayer" class="btn ok-btn">✅ 通过下一层</button>
           <button id="btnQcRejectLayer" class="btn bad-btn">❌ 打回重修</button>
           <button id="btnQcFinishExport" class="btn primary">通过并导出 PSD</button>
-          <button id="btnQcClose" class="btn">退出 ✕</button>
+          <button id="btnQcClose" class="btn btn-exit-mode">✕ 退出全检 (Esc)</button>
         </div>
         <div id="showcaseHud" class="float-pill showcase-hud" hidden>
           <button id="btnShowcasePlayPause" class="btn primary" title="播放 / 暂停 (Space 或 Shift+Space)">暂停</button>
@@ -670,7 +716,7 @@
 
           <button id="btnShowcaseReject" class="btn bad-btn" title="暂停并将当前巡检层标为打回返工">❌ 标返工</button>
           <button id="btnShowcaseRecord" class="btn" title="把当前分层展示 / 剥洋葱 / 双拍巡检直接录制成高清 WebM 视频下载">⏺ 录屏导出</button>
-          <button id="btnShowcaseRestore" class="btn" title="退出展示并恢复展示前的图层显隐状态">还原退出</button>
+          <button id="btnShowcaseRestore" class="btn btn-exit-mode" title="退出展示并恢复展示前的图层显隐状态">✕ 退出展示 (Esc)</button>
           <button id="btnShowcaseKeepClose" class="btn" title="关闭展示条并保留当前全显画面">保留全显 ✕</button>
         </div>
 
@@ -687,7 +733,7 @@
             <span id="shakeAmpVal" class="mono-val">±18px</span>
           </div>
           <span class="hint-text">观察边缘是否露黑缝、发根是否断头</span>
-          <button id="btnShakeClose" class="btn">停止复位 ✕</button>
+          <button id="btnShakeClose" class="btn btn-exit-mode">✕ 退出微动 (Esc)</button>
         </div>
 
         <!-- 相邻层重复纹理透视镜 HUD -->
@@ -701,7 +747,7 @@
           <span class="overlap-legend"><i class="lg-dot lg-occ"></i>青色=正常底层补全重叠</span>
           <span id="overlapStatsText" class="showcase-Layer-tag">计算中...</span>
           <button id="btnOverlapRecalc" class="btn">重算</button>
-          <button id="btnOverlapClose" class="btn">关闭 ✕</button>
+          <button id="btnOverlapClose" class="btn btn-exit-mode">✕ 退出透视镜 (Esc)</button>
         </div>
 
         <!-- 3D 景深爆炸展开 HUD -->
@@ -714,8 +760,8 @@
           </div>
           <button id="btnView3dReset" class="btn">复位视角</button>
           <button id="btnView3dPeel" class="btn primary-soft" title="在 3D 视图中同步播放反向剥洋葱">3D 剥洋葱演示</button>
-          <span class="hint-text">左键拖拽旋转 · 滚轮缩放 · 点击卡片选中 · 双击退出定位</span>
-          <button id="btnView3dClose" class="btn">退出 3D ✕</button>
+          <span class="hint-text">左键拖拽旋转 · 滚轮缩放 · 双击卡片定位</span>
+          <button id="btnView3dClose" class="btn btn-exit-mode">✕ 退出 3D (Esc)</button>
         </div>
         <div id="moveHud" class="float-pill" hidden>
           <span id="moveOffsetReadout" class="mono-val" style="padding:0 6px">dx 0px · dy 0px</span>
@@ -872,7 +918,7 @@
           </select>
           <button id="btnFxExportZip" class="btn primary" title="为当前层导出原生 RGBA 透明 PNG 序列帧 ZIP，直接拖进 AE / Spine / Wallpaper Engine">导出透明序列帧 ZIP</button>
           <button id="btnFxExportWebm" class="btn" title="导出带原生 Alpha 透明通道的 VP9 WebM 视频">导出透明 WebM</button>
-          <button id="btnFxClose" class="btn">关闭 ✕</button>
+          <button id="btnFxClose" class="btn btn-exit-mode">✕ 退出特效</button>
         </div>
 
         <div id="annoToolbar" class="float-pill" hidden>
@@ -892,6 +938,8 @@
           <button id="btnLiveSplitStop" type="button" class="btn bad-btn" style="height:24px;padding:0 9px;font-size:11.5px">停止</button>
         </div>
         <canvas id="studioCanvas"></canvas>
+        <!-- 全局特殊模式醒目退出浮标（跨工作区生效：开启并排原画/卷帘/3D/微动/重叠镜/盲审底色时永远醒目可一键退出） -->
+        <div id="activeModeExitBar" class="active-mode-exit-bar" hidden></div>
         <!-- SAI2 风格光标旁笔刷迷你浮窗（在画笔模式下右键画布或按 Q 弹出，调完自动收起） -->
         <div id="canvasBrushPop" class="canvas-brush-pop" hidden>
           <div class="cbp-head">
@@ -992,11 +1040,17 @@
 
       <div class="float-bottom">
         <div class="float-pill">
-          <span id="cursorReadout" class="mono-val" style="min-width:110px;text-align:left;padding:0 6px">X 0 · Y 0</span>
-          <span class="hint-text">Alt+眼睛独显 · 按住空格速览原画 · 滚轮光标缩放</span>
+          <span id="cursorReadout" class="mono-val" style="min-width:96px;text-align:left;padding:0 5px">X 0 · Y 0</span>
+        </div>
+        <!-- 跨工作区全局画布快捷条（在 拆层/精修/巡检/验收/特效 任意工作区均可一键开关并排原画、卷帘、盲审底色与镜像！） -->
+        <div id="globalViewQuickPill" class="float-pill global-view-quick-pill">
+          <button id="btnBottomSideCompare" type="button" class="btn gvq-btn" title="跨工作区一键开关左右并排原画比对（带同步准星）">🌗 并排原画</button>
+          <button id="btnBottomWipe" type="button" class="btn gvq-btn" title="跨工作区一键开关卷帘滑动对比">↔ 卷帘</button>
+          <button id="btnBottomBgCycle" type="button" class="btn gvq-btn" title="跨工作区一键快闪切换背景底色：洋葱皮 / 纯黑 / 纯白 / 亮绿 / 棋盘格 (G)">🎨 洋葱皮</button>
+          <button id="btnBottomFlipX" type="button" class="btn gvq-btn" title="水平镜像翻转画布 (F)">⇄ 镜像</button>
         </div>
         <div class="float-pill">
-          <span id="zoomReadout" class="mono-val" style="padding:0 6px">100%</span>
+          <span id="zoomReadout" class="mono-val" style="padding:0 5px">100%</span>
           <button id="btnZoomFit" class="btn">适配</button>
           <button id="btnZoom100" class="btn">100%</button>
           <button id="btnZoom250" class="btn">250%</button>

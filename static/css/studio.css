@@ -3789,6 +3789,57 @@ body.is-home-open .ut-editor-only { display: none !important; }
   font-weight: 600 !important;
 }
 
+/* --- AI 拆层工作区专属：左侧大号 AI 拆层流水线控制台（与「精修」泾渭分明！） --- */
+.split-console-pane {
+  display: none;
+  width: 282px;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border);
+  padding: 12px;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  order: 1;
+}
+body[data-ws="split"] .tool-dock {
+  display: none !important;
+}
+body[data-ws="split"] .split-console-pane {
+  display: flex;
+}
+body[data-ws="split"][data-layout="ps"] .workspace {
+  grid-template-columns: 282px minmax(220px, 1fr) auto auto auto;
+}
+body[data-ws="split"][data-layout="sai"] .workspace {
+  grid-template-columns: 282px auto minmax(220px, 1fr) auto auto;
+}
+.sc-hero-btn {
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  text-align: left;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+.sc-hero-btn:hover { transform: translateY(-1px); filter: brightness(1.06); }
+.sc-hero-btn strong { display: block; font-size: 13px; font-weight: 700; }
+.sc-hero-btn small { display: block; font-size: 11px; opacity: 0.85; margin-top: 2px; }
+.sc-hero-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.sc-hero-btn.accent {
+  background: linear-gradient(135deg, #2563eb, #0ea5e9);
+  border-color: #38bdf8;
+  color: #fff;
+}
+/* 修复图层栏不透明度滑块在窄宽度下右侧数值略微裁切问题 */
+.ctrl-row input[type="range"] { min-width: 0; flex: 1; }
+.ctrl-row .mono-val { flex-shrink: 0; min-width: 34px; text-align: right; }
+
 /* --- 逐层巡检工作区专属：左侧大号清晰质检控制台 --- */
 .inspect-console-pane {
   display: none;
@@ -4070,6 +4121,78 @@ body[data-ws="review"] #btnRework {
 .ps-hero-title { font-size: 20px !important; }
 .ps-cmd-textarea { min-height: 46px !important; height: 46px !important; }
 .ps-drop-box { width: 124px !important; min-height: 76px !important; }
+
+/* --- 醒目退出状态按钮（红底白字高对比，0.1 秒一眼锁定，不再灰扑扑找不到！） --- */
+.btn-exit-mode {
+  background: #dc2626 !important;
+  border-color: #ef4444 !important;
+  color: #ffffff !important;
+  font-weight: 700 !important;
+  padding: 0 12px !important;
+  box-shadow: 0 2px 10px rgba(220, 38, 38, 0.35);
+}
+.btn-exit-mode:hover {
+  background: #b91c1c !important;
+  border-color: #f87171 !important;
+  transform: translateY(-1px);
+}
+
+/* --- 画布右上角：全局活跃特殊模式醒目退出浮标（跨工作区随时一键退！） --- */
+.active-mode-exit-bar {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 35;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+.active-mode-exit-bar[hidden] { display: none !important; }
+.ame-chip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px 5px 11px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  font-weight: 700;
+  backdrop-filter: blur(8px);
+}
+.ame-chip-close {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ame-chip-close:hover { background: #ef4444; }
+
+/* --- 底栏跨工作区全局画布快捷条（并排原画 / 卷帘 / 盲审底色 / 镜像） --- */
+.global-view-quick-pill {
+  gap: 3px !important;
+}
+.gvq-btn {
+  height: 24px !important;
+  padding: 0 9px !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  border-radius: 7px !important;
+}
+.gvq-btn.active {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: #fff !important;
+}
 
 /* --- SAI2 风格实时导航器小窗 --- */
 .sai-nav-card {
