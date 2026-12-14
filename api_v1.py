@@ -910,7 +910,8 @@ def _call_ai_vision_planner(orig_path: Path, settings: dict) -> list[dict[str, A
     api_cfg = (settings or {}).get("api") or {}
     provider = (api_cfg.get("provider") or "custom_agent").strip()
     api_key = (api_cfg.get("apiKey") or "").strip()
-    model = (api_cfg.get("model") or "").strip()
+    # 优先使用「看图规划/对话模型」(planModel)，避免把纯生图模型拿去做 JSON 规划导致超时
+    model = (api_cfg.get("planModel") or api_cfg.get("model") or "").strip()
     endpoint = (api_cfg.get("endpoint") or "").strip().rstrip("/")
 
     if not api_key:
@@ -924,7 +925,10 @@ def _call_ai_vision_planner(orig_path: Path, settings: dict) -> list[dict[str, A
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
     sys_prompt = (
-        "你是资深 Live2D / Spine / 动态壁纸原画拆层总监。请分析这张插画，严格按「由前到后真剥洋葱」逻辑规划 12~20 个独立可动图层。"
+        "你是资深 Live2D / Spine / 动态壁纸原画拆层总监。请分析这张插画，严格按「由前到后真剥洋葱」逻辑规划 10~18 个互不重叠的独立可动图层。"
+        "关键铁律：1. 同一物体或特效（如速度线/冲击波/烟尘）只能归属 1 个图层，严禁拆成 2~3 个重叠重复层；"
+        "2. 角色面部必须包含完整肤色/白脸与五官（或明确拆出脸底+五官），严禁漏掉脸底；"
+        "3. 最底层必须保留 1 个完整背景底板层。"
         "仅输出合法 JSON（不要 markdown 代码块），格式为："
         '{"folders":[{"name":"组名","layers":[{"id":"L01","name":"L01_中文层名","motion":"动态用途","whitelist":"白名单","blacklist":"黑名单","blend_mode":"normal"}]}]}'
     )
@@ -1321,16 +1325,37 @@ _SPLIT_JOBS: dict[str, dict[str, Any]] = {}
 
 
 def _choose_key_color(layer: dict) -> str:
-    """根据部件材质/语义自动选择高对比纯色抠图底（浅白/皮肤/口罩/绷带/衬衫用纯宝蓝 #0033CC，其余用纯白 #FFFFFF）。"""
-    text = f"{layer.get('name', '')} {layer.get('whitelist', '')}".lower()
-    blue_keywords = ("白", "口罩", "绷带", "肤", "脸", "光头", "腿", "手", "臂", "衬衫", "水手服", "云", "雪", "眼白", "月", "光", "雾", "white", "skin", "mask", "hand", "arm", "leg")
+    """根据部件材质/语义自动选择抠图底色策略：
+    - 最底层纯背景/底板/天幕/空场景 -> opaque_bg（100% 不透明满幅去前景补全，绝不蓝幕抠蓝天！）
+    - screen/lighter 发光特效/冲击波/速度线/烟尘 -> pure_black（纯黑底提取发光/半透明白烟，零发灰！）
+    - 浅白/皮肤/面部/角色身体/四肢/衣物/云雪 -> royal_blue（纯宝蓝底，绝不把白脸/白身抠透明！）
+    - 其余深色/高饱和部件 -> pure_white
+    """
+    name_l = str(layer.get("name", "")).lower()
+    wl_l = str(layer.get("whitelist", "")).lower()
+    text = f"{name_l} {wl_l}"
+    bm = str(layer.get("blend_mode", "normal")).lower()
+
+    bg_keywords = ("背景", "底板", "天幕", "空场景", "远空", "天空底", "背景底", "backdrop", "background", "sky_bg")
+    if any(k in name_l for k in bg_keywords):
+        return "opaque_bg"
+
+    fx_keywords = ("冲击波", "速度线", "光效", "星光", "粒子", "火焰", "烟尘", "光晕", "光束", "流光", "特效", "glow", "spark", "smoke")
+    if bm in ("screen", "lighter") or any(k in name_l for k in fx_keywords):
+        return "pure_black"
+
+    blue_keywords = (
+        "白", "面", "脸", "头", "肤", "光头", "躯干", "身", "衣", "裙", "角色", "肢", "爪", "足", "腿", "手", "臂",
+        "耳", "尾", "兔", "猫", "犬", "口罩", "绷带", "衬衫", "水手服", "云", "雪", "眼白", "月", "光", "雾",
+        "white", "face", "head", "skin", "body", "mask", "hand", "arm", "leg",
+    )
     if any(k in text for k in blue_keywords):
         return "royal_blue"
     return "pure_white"
 
 
 def _unmix_isolated_part(gen_pil: Image.Image, orig_rgb: np.ndarray, key_mode: str) -> np.ndarray:
-    """将 1:1 纯白 (#FFFFFF) 或纯宝蓝 (#0033CC) 单件图做精确已知背景 Alpha 反解、亚像素对齐与未遮挡原画锁死。"""
+    """支持 opaque_bg（满幅不透明背景）/ pure_black（纯黑发光特效）/ royal_blue / pure_white 四种模式。"""
     import cv2
 
     H, W = orig_rgb.shape[:2]
@@ -1340,6 +1365,30 @@ def _unmix_isolated_part(gen_pil: Image.Image, orig_rgb: np.ndarray, key_mode: s
 
     gen_sq = np.asarray(gen_pil.convert("RGB").resize((sq_size, sq_size), Image.LANCZOS), dtype=np.float32)
     rgb = gen_sq[pad_t : pad_t + H, pad_l : pad_l + W]
+
+    if key_mode == "opaque_bg":
+        # 底层纯净背景：绝不做抠图去底！未遮挡匹配区域温和锁死原画质感，全画幅 100% 不透明 (alpha=255)
+        sim = np.linalg.norm(rgb - orig_rgb, axis=-1) < 38.0
+        lock_w = cv2.GaussianBlur(sim.astype(np.float32), (0, 0), 1.5)[..., None]
+        out_rgb = rgb * (1.0 - lock_w) + orig_rgb * lock_w
+        rgba_u8 = np.zeros((H, W, 4), dtype=np.uint8)
+        rgba_u8[..., :3] = np.clip(np.round(out_rgb), 0, 255).astype(np.uint8)
+        rgba_u8[..., 3] = 255
+        return rgba_u8
+
+    if key_mode == "pure_black":
+        # 纯黑底发光/白色冲击波/烟尘特效：按最大通道亮度平滑反解 Alpha，零灰底、零硬锯齿
+        mx = rgb.max(axis=-1)
+        alpha = np.clip((mx - 14.0) / 225.0, 0.0, 1.0) * 255.0
+        alpha = cv2.GaussianBlur(alpha.astype(np.float32), (0, 0), 0.45)
+        alpha[alpha < 8.0] = 0.0
+        a_n = np.maximum(alpha / 255.0, 0.08)[..., None]
+        # 反解去黑底变暗：C_fg = C_obs / alpha
+        out_rgb = np.clip(rgb / a_n, 0.0, 255.0)
+        rgba_u8 = np.zeros((H, W, 4), dtype=np.uint8)
+        rgba_u8[..., :3] = np.where(alpha[..., None] > 0.0, np.round(out_rgb), 0).astype(np.uint8)
+        rgba_u8[..., 3] = np.clip(np.round(alpha), 0, 255).astype(np.uint8)
+        return rgba_u8
 
     if key_mode == "royal_blue":
         b_col = np.median(rgb[10:80, 10:80].reshape(-1, 3), axis=0).astype(np.float32)
@@ -1542,16 +1591,36 @@ def _call_ai_split_single_layer(orig_path: Path, layer: dict, api_cfg: dict) -> 
     b64 = base64.b64encode(png_bytes).decode("ascii")
 
     key_mode = _choose_key_color(layer)
-    bg_desc = "100% flat solid royal blue (#0033CC)" if key_mode == "royal_blue" else "100% flat solid pure white (#FFFFFF)"
-    prompt = (
-        f"Exact 1:1 pixel-aligned Live2D layer isolation task. "
-        f"From the input anime illustration, isolate ONLY this single part: [{layer.get('name', layer.get('id'))}].\n"
-        f"- MUST KEEP (Whitelist): {layer.get('whitelist') or layer.get('name')}.\n"
-        f"- STRICTLY REMOVE (Blacklist): {layer.get('blacklist') or 'everything else in the image'}.\n"
-        f"- Replace ALL removed regions with a completely uniform {bg_desc} background, zero shadows, zero gradients, zero halo.\n"
-        f"- Keep the exact original position, scale, anime lineart, brushwork, and colors unchanged (NO redrawing, NO style drift). "
-        f"Only naturally complete hidden roots/edges cleanly where overlapped by upper parts."
-    )
+    rev_note = str(((layer.get("review") or {}).get("note")) or "").strip()
+    rev_clause = f"\n- USER REVISION / FIX INSTRUCTION (HIGHEST PRIORITY): {rev_note}\n" if rev_note else ""
+
+    if key_mode == "opaque_bg":
+        prompt = (
+            f"Exact 1:1 pixel-aligned clean background restoration task for [{layer.get('name', layer.get('id'))}].\n"
+            f"- MUST KEEP & COMPLETE (Whitelist): {layer.get('whitelist') or layer.get('name')}.\n"
+            f"- STRICTLY REMOVE (Blacklist): ALL foreground characters, weapons, speed lines, shockwaves, floating rocks, smoke overlays, and {layer.get('blacklist') or 'any foreground subjects'}.\n"
+            f"- Output a 100% FULL-BLEED OPAQUE clean background filling the entire original artwork frame (keep the white letterbox bars outside the original frame unchanged, fill the entire original artwork area edge-to-edge with seamless sky/clouds/ground — NO green/blue/black cutout holes, NO blurry character ghosts!).\n"
+            f"- Preserve the exact original camera framing, horizon line, colors, and anime brushwork.{rev_clause}"
+        )
+    elif key_mode == "pure_black":
+        prompt = (
+            f"Exact 1:1 pixel-aligned Live2D glowing/white FX isolation task for [{layer.get('name', layer.get('id'))}].\n"
+            f"- MUST KEEP (Whitelist): {layer.get('whitelist') or layer.get('name')}.\n"
+            f"- STRICTLY REMOVE (Blacklist): {layer.get('blacklist') or 'all characters, sky, ground, and unrelated elements'}.\n"
+            f"- Place ONLY the requested bright/white FX cleanly on a 100% flat pitch-black (#000000) background, zero grey fog, zero dark sky residue.\n"
+            f"- Keep exact original position, scale, and shape (NO redrawing, NO drift).{rev_clause}"
+        )
+    else:
+        bg_desc = "100% flat solid royal blue (#0033CC)" if key_mode == "royal_blue" else "100% flat solid pure white (#FFFFFF)"
+        prompt = (
+            f"Exact 1:1 pixel-aligned Live2D layer isolation task. "
+            f"From the input anime illustration, isolate ONLY this single part: [{layer.get('name', layer.get('id'))}].\n"
+            f"- MUST KEEP (Whitelist): {layer.get('whitelist') or layer.get('name')}.\n"
+            f"- STRICTLY REMOVE (Blacklist): {layer.get('blacklist') or 'everything else in the image'}.\n"
+            f"- Replace ALL removed regions with a completely uniform {bg_desc} background, zero shadows, zero gradients, zero halo.\n"
+            f"- Keep the exact original position, scale, anime lineart, brushwork, and colors unchanged (NO redrawing, NO style drift). "
+            f"Only naturally complete hidden roots/edges cleanly where overlapped by upper parts.{rev_clause}"
+        )
 
     if provider == "gemini":
         m_name = model or "gemini-2.5-flash-image-preview"
@@ -1772,7 +1841,7 @@ def v1_project_ai_chat(project_id: str):
     provider = (payload.get("api_provider") or saved_api.get("provider") or "gemini").strip().lower()
     api_key = (payload.get("api_key") or saved_api.get("apiKey") or "").strip()
     endpoint = (payload.get("api_endpoint") or saved_api.get("endpoint") or "").strip()
-    model = (payload.get("api_model") or saved_api.get("model") or "").strip()
+    model = (payload.get("api_model") or saved_api.get("planModel") or saved_api.get("model") or "").strip()
     if not api_key:
         return jsonify({
             "ok": False,

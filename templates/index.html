@@ -1167,8 +1167,12 @@
             </select>
           </div>
           <div class="form-row">
-            <div><label for="setApiModel">模型名称 (Model ID)</label><small>例如 gemini-nano-banana-3 / gpt-image-1</small></div>
+            <div><label for="setApiModel">生图拆层模型 (Image Model ID)</label><small>负责实际拆层与部件重绘，例如 gemini-nano-banana-3 / gpt-image-1</small></div>
             <input id="setApiModel" class="form-input" type="text" placeholder="gemini-nano-banana-3" />
+          </div>
+          <div class="form-row">
+            <div><label for="setApiPlanModel">看图规划 / 助手对话模型 (Vision Text Model)</label><small>负责第一步自动看图规划图层树与 AI 助手对话，例如 gemini-3.8-flash / gpt-4o-mini（留空则沿用上方模型）</small></div>
+            <input id="setApiPlanModel" class="form-input" type="text" placeholder="gemini-3.8-flash" />
           </div>
           <div class="form-row">
             <div><label for="setApiKey">API Key（本地保存，供 AI 看图规划拆层使用）</label><small>仅保存在本机 user_settings.json；填入你自己的 Gemini / OpenAI 兼容 Key 即可独立使用 AI 自动规划</small></div>
@@ -1637,6 +1641,6 @@
   <!-- 小眼睛右键快捷菜单 -->
   <div id="eyeContextMenu" class="ctx-menu" role="menu" hidden></div>
 
-  <script type="module" src="/static/js/app.js?v=5.5"></script>
+  <script type="module" src="/static/js/app.js?v=5.6"></script>
 </body>
 </html>

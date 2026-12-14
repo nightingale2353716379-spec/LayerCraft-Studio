@@ -2397,6 +2397,7 @@ function renderSettingsModal() {
 
   $('setApiProvider').value = cfg.api?.provider || 'custom_agent';
   $('setApiModel').value = cfg.api?.model || 'gemini-nano-banana-3';
+  if ($('setApiPlanModel')) $('setApiPlanModel').value = cfg.api?.planModel || '';
   if ($('setApiKey')) $('setApiKey').value = cfg.api?.apiKey || '';
   $('setApiEndpoint').value = cfg.api?.endpoint || '';
   $('setApiWebhook').value = cfg.api?.webhookUrl || '';
@@ -3212,6 +3213,7 @@ function bindUiEvents() {
       api: {
         provider,
         model: $('setApiModel').value.trim(),
+        planModel: ($('setApiPlanModel')?.value || '').trim(),
         apiKey,
         endpoint,
         webhookUrl: $('setApiWebhook').value.trim(),
