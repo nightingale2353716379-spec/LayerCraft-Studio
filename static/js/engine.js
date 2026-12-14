@@ -918,7 +918,9 @@ export class CanvasEngine {
     const hardStop = Math.max(0.01, Math.min(0.98, hardness));
     const bctx = this.brushCtx;
 
+    const aLock = !!extra.alphaLock;
     if (mode === 'erase') {
+      if (aLock) return;
       bctx.save();
       bctx.globalCompositeOperation = 'destination-out';
       const grad = bctx.createRadialGradient(px, py, pr * hardStop, px, py, pr);
@@ -938,7 +940,7 @@ export class CanvasEngine {
       const g = parseInt(hex.slice(2, 4), 16) || 255;
       const b = parseInt(hex.slice(4, 6), 16) || 255;
       bctx.save();
-      bctx.globalCompositeOperation = 'source-over';
+      bctx.globalCompositeOperation = aLock ? 'source-atop' : 'source-over';
       const grad = bctx.createRadialGradient(px, py, pr * hardStop, px, py, pr);
       grad.addColorStop(0, `rgba(${r},${g},${b},${strength})`);
       grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
@@ -985,7 +987,7 @@ export class CanvasEngine {
       const oh = (rh / bh) * srcBmp.height;
       sctx.drawImage(srcBmp, ox0, oy0, ow, oh, 0, 0, rw, rh);
       bctx.save();
-      bctx.globalCompositeOperation = 'source-over';
+      bctx.globalCompositeOperation = aLock ? 'source-atop' : 'source-over';
       bctx.drawImage(this.brushScratch, bx0, by0);
       bctx.restore();
       return;
@@ -1012,7 +1014,7 @@ export class CanvasEngine {
     sctx.drawImage(origBmp, ox0, oy0, ow, oh, 0, 0, rw, rh);
 
     bctx.save();
-    bctx.globalCompositeOperation = mode === 'restore_rgb' ? 'source-atop' : 'source-over';
+    bctx.globalCompositeOperation = (mode === 'restore_rgb' || aLock) ? 'source-atop' : 'source-over';
     bctx.drawImage(this.brushScratch, bx0, by0);
     bctx.restore();
   }
@@ -1032,7 +1034,7 @@ export class CanvasEngine {
   _renderStrokeOntoBuffer(st) {
     const pts = st.points || [];
     if (!pts.length) return;
-    const extra = { color: st.color, srcOffset: st.srcOffset, cloneSource: st.cloneSource };
+    const extra = { color: st.color, srcOffset: st.srcOffset, cloneSource: st.cloneSource, alphaLock: !!st.alphaLock };
     this._stampDabOntoBuffer(st.mode, pts[0][0], pts[0][1], st.size, st.hardness, st.strength, extra);
     for (let i = 1; i < pts.length; i++) {
       this._stampBrushSegment(st.mode, pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1], st.size, st.hardness, st.strength, extra);
@@ -1388,6 +1390,7 @@ export class CanvasEngine {
           color: store.brushColor,
           srcOffset,
           cloneSource: store.cloneSource,
+          alphaLock: !!store.alphaLock?.[node.id],
           points: [[art.x, art.y]],
         };
         store.isInteracting = true;
@@ -2226,11 +2229,31 @@ export class CanvasEngine {
   }
 
   /**
-   * SAI2 风格实时导航器缩略图渲染（直接复用离屏合成缓存 _compCanvas，零额外开销）
+   * SAI2 风格实时导航器缩略图渲染（ResizeObserver 缓存尺寸零强制回流 + 15fps 节流，60fps 画布零掉帧！）
    */
-  renderNavigator(navCanvas) {
-    if (!navCanvas || !store.project) return null;
-    const rect = navCanvas.getBoundingClientRect();
+  renderNavigator(navCanvas, force = false) {
+    if (!navCanvas || !store.project) return this._lastNavGeo || null;
+    if (this._navEl !== navCanvas) {
+      this._navEl = navCanvas;
+      this._navRect = { width: navCanvas.clientWidth || 240, height: navCanvas.clientHeight || 104 };
+      this._navRo?.disconnect();
+      if (typeof ResizeObserver !== 'undefined') {
+        this._navRo = new ResizeObserver((entries) => {
+          const r = entries[0]?.contentRect;
+          if (r && r.width > 10 && r.height > 10) {
+            this._navRect = { width: r.width, height: r.height };
+            this.renderNavigator(navCanvas, true);
+          }
+        });
+        this._navRo.observe(navCanvas);
+      }
+    }
+    const now = performance.now();
+    if (!force && this._lastNavDrawTs && (now - this._lastNavDrawTs) < 66) {
+      return this._lastNavGeo || null;
+    }
+    this._lastNavDrawTs = now;
+    const rect = this._navRect || { width: 240, height: 104 };
     if (rect.width < 20 || rect.height < 20) return null;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const pw = Math.round(rect.width * dpr);
@@ -2319,7 +2342,8 @@ export class CanvasEngine {
         nctx.strokeRect(rx, ry, rw, rh);
       }
     }
-    return { ox, oy, dw, dh, cw, ch, scale };
+    this._lastNavGeo = { ox, oy, dw, dh, cw, ch, scale };
+    return this._lastNavGeo;
   }
 
   /**

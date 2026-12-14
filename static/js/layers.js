@@ -35,6 +35,37 @@ const BLEND_LABEL = {
 
 let dragSourceId = null;
 let lastMetaClick = { id: null, ts: 0 };
+// Photoshop / SAI2 经典「按住眼睛垂直拖刷连开关」状态
+const eyeSwipe = {
+  active: false,
+  targetHide: false,
+  beforeHidden: null,
+  touched: new Set(),
+  callbacks: null,
+};
+window.addEventListener('pointerup', () => {
+  if (!eyeSwipe.active) return;
+  eyeSwipe.active = false;
+  const before = eyeSwipe.beforeHidden;
+  const after = new Set(store.hiddenNodes);
+  const cbs = eyeSwipe.callbacks;
+  const count = eyeSwipe.touched.size;
+  eyeSwipe.touched.clear();
+  eyeSwipe.beforeHidden = null;
+  eyeSwipe.callbacks = null;
+  if (count > 0 && before) {
+    saveProjectMemory();
+    cbs?.onTreeVisualChange?.();
+    if (count > 1) {
+      store.undoStack.push({
+        label: `批量${eyeSwipe.targetHide ? '隐藏' : '显示'} ${count} 个图层`,
+        undo: () => { store.hiddenNodes = new Set(before); saveProjectMemory(); cbs?.onTreeVisualChange?.(); },
+        redo: () => { store.hiddenNodes = new Set(after); saveProjectMemory(); cbs?.onTreeVisualChange?.(); },
+      });
+      cbs?.syncUndoButtons?.();
+    }
+  }
+});
 
 function openInlineRenameOnRow(containerEl, row, node, commitTreeMutation, callbacks) {
   if (!row || !node) return;
@@ -394,44 +425,75 @@ export function renderLayerTree(containerEl, callbacks) {
       row.dataset.nodeId = node.id;
       row.draggable = true;
 
-      // 眼睛按钮（左键显隐，右键弹出「显示所有图层」等快捷菜单，Alt+点击独显）
+      // 眼睛按钮（左键显隐 + 按住垂直拖刷连开关 + 右键快捷菜单 + Alt+点击独显）
       const eyeBtn = document.createElement('button');
       eyeBtn.className = `icon-eye ${isHidden ? 'off' : 'on'}`;
-      eyeBtn.title = '左键切换显隐 · 右键菜单（显示所有图层） · Alt+点击独显';
+      eyeBtn.title = '左键切换显隐 · 按住垂直拖刷连开关 · 右键菜单 · Alt+点击独显';
       eyeBtn.innerHTML = isHidden ? SVG_EYE_OFF : SVG_EYE_ON;
       eyeBtn.oncontextmenu = (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
         callbacks.onEyeContextMenu?.(ev, node);
       };
-      eyeBtn.onclick = (ev) => {
+      const applyEyeFast = (targetHide) => {
+        if (targetHide) store.hiddenNodes.add(node.id);
+        else {
+          store.hiddenNodes.delete(node.id);
+          if (node.is_original) {
+            if (store.viewMode !== 'onion') store.viewMode = 'onion';
+            if (store.origOpacity < 0.05) store.origOpacity = 1.0;
+          }
+        }
+        eyeBtn.className = `icon-eye ${targetHide ? 'off' : 'on'}`;
+        eyeBtn.innerHTML = targetHide ? SVG_EYE_OFF : SVG_EYE_ON;
+        row.classList.toggle('is-hidden', targetHide);
+        callbacks.onCanvasOnlyRefresh?.();
+      };
+      eyeBtn.onpointerdown = (ev) => {
+        if (ev.button !== 0 || ev.altKey) return;
         ev.stopPropagation();
         callbacks.onManualEyeAction?.();
+        const wasHidden = store.hiddenNodes.has(node.id);
+        eyeSwipe.active = true;
+        eyeSwipe.targetHide = !wasHidden;
+        eyeSwipe.beforeHidden = new Set(store.hiddenNodes);
+        eyeSwipe.touched = new Set([node.id]);
+        eyeSwipe.callbacks = callbacks;
+        applyEyeFast(!wasHidden);
+      };
+      eyeBtn.onpointerenter = () => {
+        if (!eyeSwipe.active || eyeSwipe.touched.has(node.id)) return;
+        eyeSwipe.touched.add(node.id);
+        applyEyeFast(eyeSwipe.targetHide);
+      };
+      eyeBtn.onclick = (ev) => {
+        ev.stopPropagation();
         if (ev.altKey) {
+          callbacks.onManualEyeAction?.();
           toggleSoloNode(node.id, callbacks);
           return;
         }
-        const wasHidden = store.hiddenNodes.has(node.id);
-        const toggle = (hide) => {
-          if (hide) store.hiddenNodes.add(node.id);
-          else {
-            store.hiddenNodes.delete(node.id);
-            // 点亮 L00 原画眼睛时，自动切回洋葱皮视图并确保可见，避免用户在棋盘格/黑底模式下点亮 L00 却看不见原画
-            if (node.is_original) {
-              if (store.viewMode !== 'onion') store.viewMode = 'onion';
-              if (store.origOpacity < 0.05) store.origOpacity = 1.0;
-            }
-          }
-          saveProjectMemory();
-          callbacks.onTreeVisualChange?.();
-        };
-        toggle(!wasHidden);
-        store.undoStack.push({
-          label: `${wasHidden ? '显示' : '隐藏'} ${node.name}`,
-          undo: () => toggle(wasHidden),
-          redo: () => toggle(!wasHidden),
-        });
-        callbacks.syncUndoButtons?.();
+        // 单击已在 pointerdown 完成即时切换，此处仅补单层 Undo 记录（多行拖刷由 pointerup 统一入栈）
+        if (eyeSwipe.touched.size <= 1 && !eyeSwipe.active) {
+          const nowHidden = store.hiddenNodes.has(node.id);
+          const prevHidden = !nowHidden;
+          store.undoStack.push({
+            label: `${prevHidden ? '显示' : '隐藏'} ${node.name}`,
+            undo: () => {
+              if (prevHidden) store.hiddenNodes.add(node.id);
+              else store.hiddenNodes.delete(node.id);
+              saveProjectMemory();
+              callbacks.onTreeVisualChange?.();
+            },
+            redo: () => {
+              if (nowHidden) store.hiddenNodes.add(node.id);
+              else store.hiddenNodes.delete(node.id);
+              saveProjectMemory();
+              callbacks.onTreeVisualChange?.();
+            },
+          });
+          callbacks.syncUndoButtons?.();
+        }
       };
       row.appendChild(eyeBtn);
 
@@ -469,8 +531,8 @@ export function renderLayerTree(containerEl, callbacks) {
       meta.className = 'layer-meta';
       const titleEl = document.createElement('div');
       titleEl.className = 'layer-title';
-      titleEl.textContent = node.name;
-      titleEl.title = `${node.name}（双击改名 · 选中按 F2 改名）`;
+      titleEl.textContent = (store.alphaLock?.[node.id] ? '🔒 ' : '') + node.name;
+      titleEl.title = `${node.name}（双击改名 · 选中按 F2 改名 · / 锁透明像素）`;
       const triggerRename = (ev) => {
         ev.preventDefault();
         ev.stopPropagation();

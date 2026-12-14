@@ -98,8 +98,11 @@ export const store = {
   selectedId: null,
 
   // 视图与交互状态
-  uiLayout: 'ps',         // 'ps' (PS 专业布局：左工具条+中纯净画布+右图层) | 'sai' (SAI 布局：左工具+左图层+中画布)
-  workspaceMode: 'retouch', // split | retouch | inspect | review | fx | export
+  uiLayout: 'ps',         // 'ps' (PS 专业布局：左工具条+中画布+右统一面板) | 'sai' (SAI 布局：左工具+左统一面板+中画布)
+  workspaceMode: 'work',  // split (拆层) | work (修检合一主战场) | fx (特效)
+  rightPanelTab: 'layers', // layers | inspector | ai
+  alphaLock: {},          // { [layerId]: true } 图层锁定透明像素 (/)
+  fullscreenCanvas: false, // Tab 一键隐藏所有侧栏纯画布模式
   viewMode: 'onion',      // onion | wipe | black | white | green | checker
   displayMode: 'stack',   // stack | single
   sideCompare: false,     // 左右同步并排原画比对（左：原画 L00 · 右：当前拆分层实时合成）

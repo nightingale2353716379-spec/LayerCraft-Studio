@@ -742,11 +742,14 @@ def api_apply_layer_brush(project_id: str, layer_id: str):
 
             m = np.clip(mask * strength, 0.0, 1.0)
             sub_rgba = layer_arr[by0:by1, bx0:bx1]
+            alpha_lock = bool(st.get("alphaLock"))
+            saved_alpha = sub_rgba[..., 3].copy() if alpha_lock else None
 
             if mode == "erase":
-                sub_rgba[..., 3] *= (1.0 - m)
-                sub_rgba[sub_rgba[..., 3] < 0.5, :3] = 0.0
-                sub_rgba[sub_rgba[..., 3] < 0.5, 3] = 0.0
+                if not alpha_lock:
+                    sub_rgba[..., 3] *= (1.0 - m)
+                    sub_rgba[sub_rgba[..., 3] < 0.5, :3] = 0.0
+                    sub_rgba[sub_rgba[..., 3] < 0.5, 3] = 0.0
             elif mode == "restore_rgb" and orig_rgb_f is not None:
                 o_sub = orig_rgb_f[by0:by1, bx0:bx1]
                 sub_rgba[..., :3] = sub_rgba[..., :3] * (1.0 - m[..., None]) + o_sub * m[..., None]
@@ -794,6 +797,9 @@ def api_apply_layer_brush(project_id: str, layer_id: str):
                 rgb_b = np.where(ab > 1e-4, np.clip(pm_b[..., :3] / np.maximum(ab, 1e-4), 0.0, 255.0), sub_rgba[..., :3])
                 sub_rgba[..., :3] = sub_rgba[..., :3] * (1.0 - m[..., None]) + rgb_b * m[..., None]
                 sub_rgba[..., 3] = sub_rgba[..., 3] * (1.0 - m) + pm_b[..., 3] * m
+
+            if alpha_lock and saved_alpha is not None:
+                sub_rgba[..., 3] = saved_alpha
 
         out_u8 = np.clip(np.round(layer_arr), 0, 255).astype(np.uint8)
         out_u8[out_u8[..., 3] == 0, :3] = 0

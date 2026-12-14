@@ -52,81 +52,81 @@ function showUpdateBanner(names = []) {
   el._t = setTimeout(() => el.classList.remove('show'), 5500);
 }
 
-const PANEL_DEFAULTS = { layerW: 276, inspectorW: 262 };
+const PANEL_DEFAULTS = { layerW: 276 };
+
+function switchRightTab(tab, { expand = true } = {}) {
+  const next = ['layers', 'inspector', 'ai'].includes(tab) ? tab : 'layers';
+  store.rightPanelTab = next;
+  if (expand) setPanelCollapsed('layer', false, { save: false });
+  document.querySelectorAll('#rightStudioTabs .rtab-btn').forEach((b) => {
+    const act = b.dataset.rtab === next;
+    b.classList.toggle('active', act);
+    b.setAttribute('aria-selected', act ? 'true' : 'false');
+  });
+  document.querySelectorAll('#layerPane .rtab-pane').forEach((p) => {
+    const act = p.dataset.rtabPane === next;
+    p.hidden = !act;
+    p.classList.toggle('active', act);
+  });
+  if (next === 'inspector') syncInspector(true);
+  if (next === 'ai') {
+    const m = settings.data?.api?.model || '自配 API';
+    if ($('aiChatModelTag')) $('aiChatModelTag').textContent = m;
+    setTimeout(() => $('aiChatInput')?.focus(), 60);
+  }
+  requestAnimationFrame(() => { engine?.resize?.(); engine?.requestRender?.(); });
+}
 
 function setPanelWidth(kind, px) {
   const ws = document.querySelector('.workspace');
   if (!ws) return;
-  if (kind === 'layer') {
-    const clamped = Math.max(190, Math.min(480, Math.round(px)));
-    ws.style.setProperty('--layer-pane-w', `${clamped}px`);
-    try { localStorage.setItem('lc_layer_pane_w', String(clamped)); } catch (e) {}
-  } else {
-    const clamped = Math.max(200, Math.min(440, Math.round(px)));
-    ws.style.setProperty('--inspector-pane-w', `${clamped}px`);
-    try { localStorage.setItem('lc_inspector_pane_w', String(clamped)); } catch (e) {}
-  }
+  const clamped = Math.max(220, Math.min(440, Math.round(px)));
+  ws.style.setProperty('--layer-pane-w', `${clamped}px`);
+  try { localStorage.setItem('lc_layer_pane_w', String(clamped)); } catch (e) {}
   engine?.resize?.();
 }
 
 function setPanelCollapsed(kind, collapsed, { save = true } = {}) {
-  const el = kind === 'layer' ? $('layerPane') : $('inspectorPane');
+  if (kind !== 'layer') {
+    if (!collapsed) switchRightTab('inspector', { expand: true });
+    return;
+  }
+  const el = $('layerPane');
   if (!el) return;
   el.classList.toggle('collapsed', !!collapsed);
-  if (kind === 'inspector') {
-    if (!collapsed) $('aiChatPane')?.classList.add('collapsed');
-    $('btnToggleInspector')?.classList.toggle('active', !collapsed);
-    $('btnQuickOpenInspector')?.classList.toggle('active', !collapsed);
-    $('btnHeroInspector')?.classList.toggle('active', !collapsed);
-    if (!collapsed) {
-      $('btnHeroAiChat')?.classList.remove('active');
-      $('btnDockAiChat')?.classList.remove('active');
-    }
-  }
   if (save) {
-    try { localStorage.setItem(kind === 'layer' ? 'lc_layer_collapsed' : 'lc_inspector_collapsed', collapsed ? '1' : '0'); } catch (e) {}
+    try { localStorage.setItem('lc_layer_collapsed', collapsed ? '1' : '0'); } catch (e) {}
   }
-  setTimeout(() => { engine?.resize?.(); engine?.requestRender?.(); }, 180);
+  setTimeout(() => { engine?.resize?.(); engine?.requestRender?.(); }, 160);
 }
 
 function initPanelResizers() {
-  // 恢复上次记住的宽度与折叠状态（首次进入默认收缩右侧属性栏，给画布留出最大视野，点右侧「属性验收」竖条秒开）
   try {
     const lw = Number(localStorage.getItem('lc_layer_pane_w'));
-    const iw = Number(localStorage.getItem('lc_inspector_pane_w'));
-    if (lw >= 190 && lw <= 480) setPanelWidth('layer', lw);
-    if (iw >= 200 && iw <= 440) setPanelWidth('inspector', iw);
+    if (lw >= 220 && lw <= 440) setPanelWidth('layer', lw);
     const lc = localStorage.getItem('lc_layer_collapsed');
-    const ic = localStorage.getItem('lc_inspector_collapsed');
     if (lc === '1') setPanelCollapsed('layer', true, { save: false });
-    if (ic === null || ic === '1') setPanelCollapsed('inspector', true, { save: false });
-    else setPanelCollapsed('inspector', false, { save: false });
   } catch (e) {}
 
-  const bindDrag = (handleId, kind) => {
-    const handle = $(handleId);
-    if (!handle) return;
+  const handle = $('layerPaneResizer');
+  if (handle) {
     handle.addEventListener('dblclick', () => {
-      setPanelWidth(kind, kind === 'layer' ? PANEL_DEFAULTS.layerW : PANEL_DEFAULTS.inspectorW);
-      showToast(`已恢复${kind === 'layer' ? '图层栏' : '属性栏'}默认宽度`);
+      setPanelWidth('layer', PANEL_DEFAULTS.layerW);
+      showToast('已恢复侧栏默认宽度');
     });
     handle.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
       ev.preventDefault();
-      const pane = kind === 'layer' ? $('layerPane') : $('inspectorPane');
+      const pane = $('layerPane');
       if (!pane || pane.classList.contains('collapsed')) return;
       const startX = ev.clientX;
       const startW = pane.getBoundingClientRect().width;
-      // PS 布局下图层栏在右侧（向左拖变宽），SAI 布局下图层栏在左侧（向右拖变宽）；属性栏始终在最右（向左拖变宽）
-      const sign = (kind === 'layer' && store.uiLayout === 'sai') ? 1 : -1;
+      const sign = store.uiLayout === 'sai' ? 1 : -1;
       handle.classList.add('dragging');
       document.body.classList.add('is-resizing-pane');
       handle.setPointerCapture(ev.pointerId);
 
-      const onMove = (mev) => {
-        const dx = mev.clientX - startX;
-        setPanelWidth(kind, startW + dx * sign);
-      };
+      const onMove = (mev) => setPanelWidth('layer', startW + (mev.clientX - startX) * sign);
       const onUp = () => {
         handle.classList.remove('dragging');
         document.body.classList.remove('is-resizing-pane');
@@ -140,28 +140,19 @@ function initPanelResizers() {
       handle.addEventListener('pointerup', onUp);
       handle.addEventListener('pointercancel', onUp);
     });
-  };
-  bindDrag('layerPaneResizer', 'layer');
-  bindDrag('inspectorResizer', 'inspector');
+  }
 
   if ($('btnCollapseLayerPane')) $('btnCollapseLayerPane').onclick = () => setPanelCollapsed('layer', true);
   if ($('btnExpandLayerRail')) $('btnExpandLayerRail').onclick = () => setPanelCollapsed('layer', false);
-  if ($('btnCollapseInspector')) $('btnCollapseInspector').onclick = () => setPanelCollapsed('inspector', true);
-  if ($('btnExpandInspectorRail')) $('btnExpandInspectorRail').onclick = () => setPanelCollapsed('inspector', false);
-  if ($('btnQuickOpenInspector')) {
-    $('btnQuickOpenInspector').onclick = () => {
-      const isCollapsed = $('inspectorPane')?.classList.contains('collapsed');
-      setPanelCollapsed('inspector', !isCollapsed);
-    };
-  }
+  document.querySelectorAll('#rightStudioTabs .rtab-btn').forEach((btn) => {
+    btn.onclick = () => switchRightTab(btn.dataset.rtab, { expand: true });
+  });
 }
 
 function applyUiLayout(layout) {
   const next = layout === 'sai' ? 'sai' : 'ps';
   store.uiLayout = next;
   document.body.dataset.layout = next;
-  $('btnLayoutPs')?.classList.toggle('active', next === 'ps');
-  $('btnLayoutSai')?.classList.toggle('active', next === 'sai');
   try { localStorage.setItem('lc_ui_layout', next); } catch (e) {}
   requestAnimationFrame(() => {
     engine?.resize?.();
@@ -195,18 +186,11 @@ function applySettingsToDom(cfg) {
   document.body.dataset.theme = cfg.theme || 'dark';
   const fs = cfg.uiFontScale || 'md';
   document.body.dataset.fontScale = fs;
-  if ($('uiScaleReadout')) $('uiScaleReadout').textContent = UI_SCALE_LABEL[fs] || '标准';
   if (cfg.uiLayout && cfg.uiLayout !== store.uiLayout) {
     applyUiLayout(cfg.uiLayout);
   }
   setTimeout(() => { engine?.resize?.(); engine?.requestRender?.(); }, 60);
   document.body.classList.toggle('reduced-motion', !!cfg.reducedMotion);
-  const b2k = $('btnQuality2k');
-  if (b2k) {
-    b2k.classList.toggle('active', cfg.quality !== 'full');
-    b2k.textContent = formatQualityBadgeLabel(cfg);
-  }
-  $('btnQualityFull')?.classList.toggle('active', cfg.quality === 'full');
   $('btnPixelated')?.classList.toggle('active', !!cfg.pixelated);
   if ($('newProjMaxPxSel') && cfg.maxImportPixels !== undefined) {
     const sel = $('newProjMaxPxSel');
@@ -227,7 +211,7 @@ function applySettingsToDom(cfg) {
       apiPillTxt.textContent = `${label} · 已就绪`;
     } else {
       apiPill.classList.remove('ready');
-      apiPillTxt.textContent = '离线精修模式';
+      apiPillTxt.textContent = '离线精修';
     }
   }
   const qcMenuBtn = $('menuToggleQcGate');
@@ -243,26 +227,23 @@ function updateHeaderStats() {
   const approved = flat.filter((l) => l.status === 'approved').length;
   const pending = flat.filter((l) => l.status === 'pending_review').length;
   const rework = flat.filter((l) => l.status === 'rework').length;
-  $('statTotal').textContent = total;
-  $('statApproved').textContent = approved;
-  $('statPending').textContent = pending;
-  $('statRework').textContent = rework;
-  if ($('rcStatPending')) $('rcStatPending').textContent = pending;
-  if ($('rcStatRework')) $('rcStatRework').textContent = rework;
-  if ($('rcStatApproved')) $('rcStatApproved').textContent = approved;
   const existCnt = flat.filter((l) => l.exists).length;
   if ($('scProgressPill')) $('scProgressPill').textContent = `已出图 ${existCnt} / ${total} 层`;
-  $('canvasResTag').textContent = store.project ? `${store.project.canvas_width}×${store.project.canvas_height}` : '--';
-  if ($('exportReadyBadge')) {
-    const ready = total > 0 && pending === 0 && rework === 0 && approved === total;
-    const summaryText = ready
-      ? `✅ 全部 ${approved}/${total} 层已通过验收，可直接商用交付`
-      : `通过 ${approved}/${total} 层 · 待审 ${pending} · 返工 ${rework}`;
-    $('exportReadyBadge').textContent = summaryText;
-    if ($('reviewStatsBadge')) $('reviewStatsBadge').textContent = summaryText;
-    if ($('exportWsReadyPill')) $('exportWsReadyPill').textContent = ready ? `✅ 门禁绿灯 (${approved}/${total})` : `通过 ${approved}/${total} · 待审 ${pending} · 返工 ${rework}`;
-    if ($('exportWsResTag')) $('exportWsResTag').textContent = store.project ? `${store.project.canvas_width}×${store.project.canvas_height} · ${total} 层` : '--';
-    if ($('exportWsSubtitle')) $('exportWsSubtitle').textContent = store.project ? `当前工程：${store.project.title || store.project.project_id}` : '尚未选择工程';
+  const ready = total > 0 && pending === 0 && rework === 0 && approved === total;
+  if ($('exportWsReadyPill')) {
+    $('exportWsReadyPill').textContent = ready
+      ? `门禁绿灯 (${approved}/${total})`
+      : `通过 ${approved}/${total} · 待审 ${pending} · 返工 ${rework}`;
+  }
+  if ($('exportWsResTag')) {
+    $('exportWsResTag').textContent = store.project
+      ? `${store.project.canvas_width}×${store.project.canvas_height} · ${total} 层`
+      : '--';
+  }
+  if ($('exportWsSubtitle')) {
+    $('exportWsSubtitle').textContent = store.project
+      ? `当前工程：${store.project.title || store.project.project_id}`
+      : '尚未选择工程';
   }
   const treeBox = $('exportWsTreeList');
   if (treeBox && store.project?.tree) {
@@ -270,7 +251,7 @@ function updateHeaderStats() {
     const walk = (nodes) => {
       for (const n of nodes) {
         if (n.kind === 'folder') {
-          lines.push(`<div class="exp-tree-folder">📁 ${n.name || n.id} (${n.blend_mode || 'normal'})</div>`);
+          lines.push(`<div class="exp-tree-folder">▸ ${n.name || n.id} (${n.blend_mode || 'normal'})</div>`);
           walk(n.children || []);
         } else if (!n.is_original) {
           const stCls = n.status === 'approved' ? 'st-ok' : (n.status === 'rework' ? 'st-bad' : 'st-warn');
@@ -1059,64 +1040,38 @@ async function runExtractSublayer() {
 }
 
 function syncToolbarStates() {
-  document.querySelectorAll('[data-view-mode]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.viewMode === store.viewMode);
-  });
   const vmSel = $('viewModeSelect');
   if (vmSel && vmSel.value !== store.viewMode) vmSel.value = store.viewMode;
   document.querySelectorAll('[data-tool]').forEach((b) => {
     b.classList.toggle('active', b.dataset.tool === store.tool);
   });
-  $('btnLayoutPs')?.classList.toggle('active', store.uiLayout !== 'sai');
-  $('btnLayoutSai')?.classList.toggle('active', store.uiLayout === 'sai');
   $('btnDisplayStack')?.classList.toggle('active', store.displayMode === 'stack');
   $('btnDisplaySingle')?.classList.toggle('active', store.displayMode === 'single');
   $('btnSideCompare')?.classList.toggle('active', !!store.sideCompare);
   $('btnShowcaseCompare')?.classList.toggle('active', !!store.sideCompare);
+  $('btnViewWipe')?.classList.toggle('active', !store.sideCompare && store.viewMode === 'wipe');
   $('btnLiveShake')?.classList.toggle('active', !!store.liveShake);
   $('btnOverlapHeatmap')?.classList.toggle('active', !!store.overlapHeatmap);
-  // 同步「🔍 逐层巡检台」大卡片控制台状态
-  document.querySelectorAll('[data-ic-vm]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.icVm === store.viewMode);
-  });
-  $('icSideCompare')?.classList.toggle('active', !!store.sideCompare);
-  $('icFlipX')?.classList.toggle('active', !!store.flipX);
-  $('icPixelated')?.classList.toggle('active', !!store.pixelated);
-  if ($('icRotReset')) $('icRotReset').textContent = `${Math.round(store.rotation || 0)}°`;
-  if ($('icOrigOpSlider')) $('icOrigOpSlider').value = String(Math.round((store.origOpacity ?? 0.45) * 100));
-  if ($('icOrigOpVal')) $('icOrigOpVal').textContent = `${Math.round((store.origOpacity ?? 0.45) * 100)}%`;
-  const syncBigSw = (id, active, onTxt, offTxt) => {
-    const el = $(id);
-    if (!el) return;
-    el.classList.toggle('active', !!active);
-    const badge = el.querySelector('.ic-sw-badge');
-    if (badge) badge.textContent = active ? onTxt : offTxt;
-  };
-  syncBigSw('icBtn3d', store.view3d, '已开启', '开启');
-  syncBigSw('icBtnShake', store.liveShake, '晃动中', '启动');
-  syncBigSw('icBtnOverlap', store.overlapHeatmap, '扫描中', '启动');
+  $('btnView3d')?.classList.toggle('active', !!store.view3d);
+  $('btnFlipX')?.classList.toggle('active', !!store.flipX);
+  $('btnPixelated')?.classList.toggle('active', !!settings.data.pixelated);
+  $('btnViewQcGate')?.classList.toggle('active', !!qcGate?.active);
+  $('btnViewAutoScan')?.classList.toggle('active', !!(store.qcIssues && store.qcIssues.length > 0));
+  $('btnAlphaLock')?.classList.toggle('active', Boolean(store.selectedId && store.alphaLock?.[store.selectedId]));
 
-  // 同步底栏「跨工作区全局画布快捷条」状态
-  $('btnBottomSideCompare')?.classList.toggle('active', !!store.sideCompare);
-  $('btnBottomWipe')?.classList.toggle('active', !store.sideCompare && store.viewMode === 'wipe');
-  $('btnBottomFlipX')?.classList.toggle('active', !!store.flipX);
-  const bgLblMap = { onion: '🎨 洋葱皮', wipe: '🎨 卷帘', black: '⬛ 纯黑底', white: '⬜ 纯白底', green: '🟩 亮绿底', checker: '🏁 棋盘格' };
-  const bgBtn = $('btnBottomBgCycle');
+  const bgNameMap = { onion: '底色: 洋葱', wipe: '底色: 卷帘', black: '底色: 纯黑', white: '底色: 纯白', green: '底色: 亮绿', checker: '底色: 棋盘' };
+  const bgBtn = $('btnViewBgCycle');
   if (bgBtn) {
-    bgBtn.textContent = bgLblMap[store.viewMode] || '🎨 底色';
+    bgBtn.textContent = bgNameMap[store.viewMode] || '底色: 洋葱';
     bgBtn.classList.toggle('active', ['black', 'white', 'green', 'checker'].includes(store.viewMode));
   }
-  // 同步画布右上角「醒目退出浮标」（跨工作区随时可见一键退出！）
+
   window.__lcSyncActiveModeExitBar?.();
-  $('btnView3d')?.classList.toggle('active', !!store.view3d);
-  $('btnDockFxAnim')?.classList.toggle('active', !!store.fxAnim.open || !!store.fxAnim.playing);
-  $('btnFxAnimTop')?.classList.toggle('active', !!store.fxAnim.open || !!store.fxAnim.playing);
-  $('btnFlipX')?.classList.toggle('active', store.flipX);
-  $('annoToolbar').hidden = store.tool !== 'annotate';
-  $('origOpacitySlider').value = String(Math.round(store.origOpacity * 100));
-  $('origOpacityVal').textContent = `${Math.round(store.origOpacity * 100)}%`;
-  $('zoomReadout').textContent = `${Math.round(store.zoom * 100)}%`;
-  $('rotReadout').textContent = `${Math.round(store.rotation)}°`;
+  if ($('annoToolbar')) $('annoToolbar').hidden = store.tool !== 'annotate';
+  if ($('origOpacitySlider')) $('origOpacitySlider').value = String(Math.round(store.origOpacity * 100));
+  if ($('origOpacityVal')) $('origOpacityVal').textContent = `${Math.round(store.origOpacity * 100)}%`;
+  if ($('zoomReadout')) $('zoomReadout').textContent = `${Math.round(store.zoom * 100)}%`;
+  if ($('rotReadout')) $('rotReadout').textContent = `${Math.round(store.rotation)}°`;
   syncMoveHud();
   syncBrushHud();
   syncSelectHud();
@@ -1133,15 +1088,15 @@ function syncBrushHud() {
   if (hud.hidden) return;
 
   const lblMap = {
-    paint: '画笔手绘 (N)',
-    clone: '仿制图章补图 (S)',
-    eraser: '精准橡皮擦 (E)',
-    restore: '原画刷回笔 (R)',
-    blur: '局部柔化模糊 (U)',
+    paint: '画笔 (B)',
+    clone: '图章 (S)',
+    eraser: '橡皮 (E)',
+    restore: '刷回 (R)',
+    blur: '模糊 (U)',
   };
   const lbl = $('brushModeLabel');
   if (lbl) {
-    lbl.textContent = lblMap[store.tool] || '画笔未保存';
+    lbl.textContent = lblMap[store.tool] || '画笔';
     lbl.classList.toggle('is-eraser', store.tool === 'eraser');
   }
 
@@ -1164,8 +1119,8 @@ function syncBrushHud() {
   if (cloneHint) {
     cloneHint.hidden = store.tool !== 'clone';
     cloneHint.textContent = store.cloneAnchor
-      ? `采样点 (${Math.round(store.cloneAnchor.x)}, ${Math.round(store.cloneAnchor.y)}) · Alt重设`
-      : '请先 Alt+点击画面设采样源点';
+      ? `采样 (${Math.round(store.cloneAnchor.x)}, ${Math.round(store.cloneAnchor.y)})`
+      : 'Alt+点击设采样点';
   }
 
   const subSel = $('brushRestoreModeSel');
@@ -1184,40 +1139,22 @@ function syncBrushHud() {
   }
   const stabVal = Math.max(0, Math.min(7, Number(store.brushStabilizer) || 0));
   if ($('brushStabSel')) $('brushStabSel').value = String(stabVal);
-  document.querySelectorAll('#brushQuickSizes .sz-pill, #cbpSizeGrid button').forEach((b) => {
+  document.querySelectorAll('#brushQuickSizes .sz-pill').forEach((b) => {
     b.classList.toggle('active', Number(b.dataset.bsz) === Math.round(store.brushSize));
   });
-  if ($('cbpSizeSlider')) {
-    $('cbpSizeSlider').value = String(store.brushSize);
-    if ($('cbpSizeVal')) $('cbpSizeVal').textContent = `${store.brushSize}px`;
-  }
-  if ($('cbpStrSlider')) {
-    const spct = Math.round((store.brushStrength ?? 1.0) * 100);
-    $('cbpStrSlider').value = String(spct);
-    if ($('cbpStrVal')) $('cbpStrVal').textContent = `${spct}%`;
-  }
-  if ($('cbpHardSlider')) {
-    const hpct = Math.round((store.brushHardness ?? 0.72) * 100);
-    $('cbpHardSlider').value = String(hpct);
-    if ($('cbpHardVal')) $('cbpHardVal').textContent = `${hpct}%`;
-  }
-  if ($('cbpStabSlider')) {
-    $('cbpStabSlider').value = String(stabVal);
-    if ($('cbpStabVal')) $('cbpStabVal').textContent = stabVal > 0 ? `S-${stabVal}` : '关';
-  }
 
   const badge = $('brushStrokeBadge');
   if (badge) {
     if (st.strokeCount > 0) {
-      const targetNode = findNode(store.project?.tree || [], st.layerId);
-      badge.textContent = `${targetNode?.id || st.layerId} · 待保存 ${st.strokeCount} 笔`;
-    } else if (store.tool === 'paint') {
-      badge.textContent = 'Alt+点击吸色 · [ / ] 调大小';
+      badge.textContent = `自动保存中 (${st.strokeCount}笔)...`;
+      badge.classList.add('saving');
     } else {
-      badge.textContent = '[ / ] 调大小 · Ctrl+Z 撤销';
+      const locked = Boolean(store.selectedId && store.alphaLock?.[store.selectedId]);
+      badge.textContent = locked ? '✓ 锁透明 · 落笔自动保存' : '✓ 落笔自动保存';
+      badge.classList.remove('saving');
     }
   }
-  $('btnBrushSave').disabled = st.strokeCount === 0;
+  if ($('btnBrushSave')) $('btnBrushSave').disabled = st.strokeCount === 0;
   $('btnBrushDiscard').disabled = st.strokeCount === 0;
 }
 
@@ -1311,14 +1248,12 @@ function toggleFxAnimHud(forceVal = null) {
 }
 
 function syncFxAnimHud() {
-  const hud = $('fxAnimHud');
-  if (!hud) return;
-  hud.hidden = !store.fxAnim.open;
-  if (hud.hidden) return;
-
   const btnPlay = $('btnFxPlayToggle');
   if (btnPlay) {
-    btnPlay.textContent = store.fxAnim.playing ? '⏸ 暂停预览' : '▶ 播放预览';
+    const strongEl = btnPlay.querySelector('strong');
+    const txt = store.fxAnim.playing ? '⏸ 暂停 60fps 特效预览' : '▶ 播放 60fps 特效预览';
+    if (strongEl) strongEl.textContent = txt;
+    else btnPlay.textContent = txt;
     btnPlay.classList.toggle('primary', !store.fxAnim.playing);
   }
 
@@ -1335,23 +1270,21 @@ function syncFxAnimHud() {
     if (sel) sel.disabled = true;
     if ($('btnFxExportZip')) $('btnFxExportZip').disabled = true;
     if ($('btnFxExportWebm')) $('btnFxExportWebm').disabled = true;
-    window.__lcSyncFxConsole?.();
     return;
   }
 
   const cfg = getOrInitFxConfig(node.id, node);
   if (chk) { chk.disabled = false; chk.checked = !!cfg.enabled; }
   if (sel) { sel.disabled = false; sel.value = cfg.preset || 'float_drift'; }
-  if (durEl) { durEl.value = String(cfg.duration ?? 3.5); $('fxDurVal').textContent = `${Number(cfg.duration ?? 3.5).toFixed(1)}s`; }
-  if (ampEl) { ampEl.value = String(cfg.amp ?? 1.0); $('fxAmpVal').textContent = `${Number(cfg.amp ?? 1.0).toFixed(1)}×`; }
+  if (durEl) { durEl.value = String(cfg.duration ?? 3.5); if ($('fxDurVal')) $('fxDurVal').textContent = `${Number(cfg.duration ?? 3.5).toFixed(1)}s`; }
+  if (ampEl) { ampEl.value = String(cfg.amp ?? 1.0); if ($('fxAmpVal')) $('fxAmpVal').textContent = `${Number(cfg.amp ?? 1.0).toFixed(1)}×`; }
   if (pulEl) {
     const pp = Math.round((cfg.pulse ?? 0.5) * 100);
     pulEl.value = String(pp);
-    $('fxPulseVal').textContent = `${pp}%`;
+    if ($('fxPulseVal')) $('fxPulseVal').textContent = `${pp}%`;
   }
   if ($('btnFxExportZip')) $('btnFxExportZip').disabled = false;
   if ($('btnFxExportWebm')) $('btnFxExportWebm').disabled = false;
-  window.__lcSyncFxConsole?.();
 }
 
 function autoEnableAllFxLayers() {
@@ -1456,6 +1389,10 @@ const treeCallbacks = {
     if (!node || !store.projectId) return;
     store.selectedId = node.id;
     window.__lcRetrySingleLayer?.(node.id, node.name);
+  },
+  onCanvasOnlyRefresh() {
+    if (store.view3d) syncView3dCards();
+    engine?.requestRender();
   },
   onTreeVisualChange() {
     renderLayerTree($('layerTree'), treeCallbacks);
@@ -2251,11 +2188,6 @@ function syncView3dHud() {
   if (hud) hud.hidden = !store.view3d;
   if (overlay) overlay.hidden = !store.view3d;
   $('btnView3d')?.classList.toggle('active', !!store.view3d);
-  if ($('icBtn3d')) {
-    $('icBtn3d').classList.toggle('active', !!store.view3d);
-    const b = $('icBtn3d').querySelector('.ic-sw-badge');
-    if (b) b.textContent = store.view3d ? '已开启' : '开启';
-  }
   window.__lcSyncActiveModeExitBar?.();
   if ($('view3dGapSlider')) $('view3dGapSlider').value = String(store.view3dGap);
   if ($('view3dGapVal')) $('view3dGapVal').textContent = `${store.view3dGap}px`;
@@ -2811,27 +2743,41 @@ function bindKeyboard() {
       return;
     }
 
-    // Q 键快速弹出/关闭 SAI2 风格光标旁迷你笔刷浮窗
-    if (!inInput && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'KeyQ' && $('settingsModal').hidden && $('homeScreen').hidden) {
+    // Tab 键：全屏纯净画布一键开关（隐藏左右所有面板，再按恢复）
+    if (!inInput && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'Tab' && $('settingsModal').hidden && $('homeScreen').hidden) {
       ev.preventDefault();
-      window.__lcToggleCanvasBrushPop?.();
+      store.fullscreenCanvas = !store.fullscreenCanvas;
+      document.body.classList.toggle('fullscreen-canvas', store.fullscreenCanvas);
+      window.__lcSyncActiveModeExitBar?.();
+      requestAnimationFrame(() => { engine?.resize?.(); engine?.requestRender?.(); });
+      showToast(store.fullscreenCanvas ? '已进入全屏纯画布模式（按 Tab 或 Esc 恢复面板）' : '已恢复工作区面板');
+      return;
+    }
+
+    // / 键：切换当前图层「锁透明像素」
+    if (!inInput && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'Slash' && $('settingsModal').hidden && $('homeScreen').hidden) {
+      ev.preventDefault();
+      window.__lcToggleAlphaLock?.();
       return;
     }
 
     if (ev.code === 'Escape') {
-      if ($('canvasBrushPop') && !$('canvasBrushPop').hidden) {
-        $('canvasBrushPop').hidden = true;
+      if ($('exportModal') && !$('exportModal').hidden) {
+        $('exportModal').hidden = true;
         return;
       }
-      if ($('wsArrangePopover') && !$('wsArrangePopover').hidden) {
-        $('wsArrangePopover').hidden = true;
+      if (store.fullscreenCanvas) {
+        store.fullscreenCanvas = false;
+        document.body.classList.remove('fullscreen-canvas');
+        window.__lcSyncActiveModeExitBar?.();
+        requestAnimationFrame(() => { engine?.resize?.(); engine?.requestRender?.(); });
         return;
       }
     }
 
-    // 新增 PS/SAI 绘图精修单键工具快捷键（N 画笔 / S 仿制图章补图 / U 模糊 / I 吸管 / C 调色）
+    // PS/SAI 绘图精修单键工具快捷键（B/N 画笔 / S 仿制图章 / U 模糊 / I 吸管 / C 调色）
     if (!inInput && !ev.ctrlKey && !ev.metaKey && !ev.altKey && $('settingsModal').hidden && $('newProjModal').hidden && $('plannerModal').hidden && $('newLayerModal').hidden && $('importPsdModal').hidden) {
-      if (ev.code === 'KeyN') { ev.preventDefault(); setTool('paint'); showToast('画笔手绘模式 (N)：Alt+点击画面吸色，[ / ] 调大小'); return; }
+      if (ev.code === 'KeyB' || ev.code === 'KeyN') { ev.preventDefault(); setTool('paint'); showToast('画笔 (B)：Alt+点击吸色，/ 锁透明防溢出，[ / ] 调大小'); return; }
       if (ev.code === 'KeyS') { ev.preventDefault(); setTool('clone'); showToast('仿制图章补图笔 (S)：先 Alt+点击画面设采样源点，再涂抹无缝修补'); return; }
       if (ev.code === 'KeyU') { ev.preventDefault(); setTool('blur'); showToast('局部柔化模糊笔 (U)：消除边缘硬线与接缝，[ / ] 调大小'); return; }
       if (ev.code === 'KeyI') { ev.preventDefault(); setTool('eyedropper'); showToast('吸管取色 (I)：点击画布任意像素拾取颜色'); return; }
@@ -2936,67 +2882,67 @@ function bindUiEvents() {
     showToast(`已切换工程：${e.target.selectedOptions[0]?.textContent || store.projectId}`);
   };
 
-  $('btnRefresh').onclick = () => { loadProject({ isRefresh: false }); showToast('已刷新工程'); };
   $('btnUndo').onclick = async () => { const l = await store.undoStack.undo(); if (l) showToast(`已撤销：${l}`); syncUndoButtons(); };
   $('btnRedo').onclick = async () => { const l = await store.undoStack.redo(); if (l) showToast(`已重做：${l}`); syncUndoButtons(); };
 
-  $('btnLayoutPs').onclick = () => { applyUiLayout('ps'); settings.update({ uiLayout: 'ps' }); showToast('已切换为 Photoshop 布局（已永久记住）'); };
-  $('btnLayoutSai').onclick = () => { applyUiLayout('sai'); settings.update({ uiLayout: 'sai' }); showToast('已切换为 SAI2 布局（已永久记住）'); };
-
-  $('btnQuality2k').onclick = () => {
-    const target = settings.data.quality === 'full' ? '2k' : settings.data.quality;
-    settings.update({ quality: target });
-    const rq = resolvePreviewQuality(settings.data);
-    engine.syncBitmaps(store.project, rq);
-    showToast(`已切至流畅预览 (${formatQualityBadgeLabel(settings.data)})`);
-  };
-  $('btnQualityFull').onclick = () => { settings.update({ quality: 'full' }); engine.syncBitmaps(store.project, 'full'); showToast('原始 1:1 像素模式'); };
-  $('btnThemeQuick').onclick = () => {
-    const order = ['light', 'dark', 'sai'];
+  const cycleStudioTheme = () => {
+    const order = ['dark', 'sai', 'light'];
     const labels = { light: '柔白 Studio 浅色', dark: '专业暗灰深色', sai: '经典 SAI 2 浅灰' };
     const next = order[(order.indexOf(settings.data.theme) + 1) % order.length];
     settings.update({ theme: next });
     showToast(`已切换主题：${labels[next]}`);
   };
 
-  $('btnExportZip').onclick = () => {
-    showToast('正在打包全部透明 PNG (ZIP)... 导出后可点右上角「📁 输出目录」快速查看');
+  const openOutputsDirectory = async () => {
+    const pid = (store.projectId && $('homeScreen')?.hidden) ? store.projectId : '';
+    const res = await API.openFolder(pid ? 'project' : 'outputs', pid);
+    showToast(res?.ok ? '已在资源管理器中打开输出目录' : `打开失败：${res?.error || ''}`);
+  };
+  const doExportZipNow = () => {
+    showToast('正在打包全部透明 PNG (ZIP)...');
     window.open(`/api/v1/projects/${encodeURIComponent(store.projectId)}/export/zip`, '_blank');
   };
   const doExportPsdNow = () => {
-    showToast('正在打包标准嵌套文件夹 PSD（同时存档于工程目录，可点右上角「📁 输出目录」打开）...');
+    showToast('正在打包标准嵌套文件夹 PSD...');
     window.open(`/api/v1/projects/${encodeURIComponent(store.projectId)}/export/psd`, '_blank');
   };
-  $('btnExportPsd').onclick = () => {
+  const triggerExportPsd = () => {
     const flat = flattenTree(store.project?.tree || []).filter((l) => !l.is_original && !l.default_hidden && l.exists);
     if (!flat.length) {
-      showToast('当前工程还没有任何已出图的拆分图层，请先点「规划拆层」或用钢笔 (P) 从原画抠出图层');
+      showToast('当前工程还没有任何已出图的拆分图层，请先去「拆层」规划或用钢笔 (P) 抠图');
       return;
     }
     const unapproved = flat.filter((l) => l.status !== 'approved').length;
     if (settings.data.preDeliveryGate !== false && unapproved > 0 && !qcGate.active) {
       const goQc = window.confirm(
         `当前还有 ${unapproved} / ${flat.length} 层未标记通过。\n\n` +
-        `【确定】立即启动「交付前 4 步全检」（分层展示 → 独显三底 → 隐藏查底 → 部件微移，本地零消耗）；\n` +
-        `【取消】跳过门禁直接导出 PSD。（可在「设置 → 操作」或顶部「质检」菜单随时关闭此提醒）`
+        `【确定】立即启动「交付前 4 步全检」（本地零消耗）；\n` +
+        `【取消】跳过门禁直接导出 PSD。`
       );
       if (goQc) {
+        if ($('exportModal')) $('exportModal').hidden = true;
         startQcGate('showcase');
         return;
       }
     }
     doExportPsdNow();
   };
-  if ($('btnOpenApiDocs')) $('btnOpenApiDocs').onclick = () => window.open('/api/v1/docs', '_blank');
+  const openExportModal = () => {
+    updateHeaderStats();
+    if ($('exportModal')) $('exportModal').hidden = false;
+  };
+  window.__lcTriggerExportPsd = triggerExportPsd;
+  window.__lcTriggerExportZip = doExportZipNow;
+  window.__lcOpenOutputsDir = openOutputsDirectory;
+  window.__lcCycleStudioTheme = cycleStudioTheme;
+  window.__lcOpenExportModal = openExportModal;
+
+  if ($('btnOpenExportModal')) $('btnOpenExportModal').onclick = openExportModal;
+  if ($('btnCloseExportModal')) $('btnCloseExportModal').onclick = () => { $('exportModal').hidden = true; };
+  if ($('exportModal')) $('exportModal').onclick = (e) => { if (e.target.id === 'exportModal') $('exportModal').hidden = true; };
+
   if ($('btnTopApiPill')) {
     $('btnTopApiPill').onclick = () => { openSettingsModal('api'); refreshStorageAndAbout(); };
-  }
-  if ($('btnTopOpenOutputs')) {
-    $('btnTopOpenOutputs').onclick = async () => {
-      const pid = (store.projectId && $('homeScreen')?.hidden) ? store.projectId : '';
-      const res = await API.openFolder(pid ? 'project' : 'outputs', pid);
-      showToast(res?.ok ? '已在资源管理器中打开目录' : `打开失败：${res?.error || ''}`);
-    };
   }
   $('btnOpenSettings').onclick = () => { openSettingsModal('appearance'); refreshStorageAndAbout(); };
   $('btnCloseSettings').onclick = closeSettingsModal;
@@ -3398,17 +3344,11 @@ function bindUiEvents() {
   const openImportPsdModal = () => { closeAllMenus(); $('importPsdModal').hidden = false; };
   $('btnHomeImportPsd').onclick = openImportPsdModal;
   $('homeCardImportPsd').onclick = openImportPsdModal;
-  $('btnImportPsdTop').onclick = openImportPsdModal;
   $('btnCloseImportPsd').onclick = () => { $('importPsdModal').hidden = true; };
   $('importPsdModal').onclick = (e) => { if (e.target.id === 'importPsdModal') $('importPsdModal').hidden = true; };
   $('btnHomeOpenQc').onclick = () => startQcGate('showcase');
   $('homeCardQcGate').onclick = () => startQcGate('showcase');
-  $('btnStartQcGateTop').onclick = () => {
-    if (qcGate.active) stopQcGate();
-    else startQcGate('showcase');
-  };
   $('btnHomeSettings').onclick = () => { openSettingsModal('appearance'); refreshStorageAndAbout(); };
-  if ($('btnHomeApi')) $('btnHomeApi').onclick = () => window.open('/api/v1/docs', '_blank');
 
   document.querySelectorAll('[data-home-filter]').forEach((b) => {
     b.onclick = () => {
@@ -3475,8 +3415,8 @@ function bindUiEvents() {
       switch (act) {
         case 'new_project': closeHomeScreen(); $('newProjModal').hidden = false; break;
         case 'import_psd': openImportPsdModal(); break;
-        case 'export_psd': $('btnExportPsd').click(); break;
-        case 'export_zip': $('btnExportZip').click(); break;
+        case 'export_psd': window.__lcTriggerExportPsd?.(); break;
+        case 'export_zip': window.__lcTriggerExportZip?.(); break;
         case 'go_home': openHomeScreen(); break;
         case 'undo': $('btnUndo').click(); break;
         case 'redo': $('btnRedo').click(); break;
@@ -3510,7 +3450,7 @@ function bindUiEvents() {
         case 'zoom_fit': closeHomeScreen(); engine.fitToViewport(48); break;
         case 'zoom_100': closeHomeScreen(); engine.setZoom(1.0); break;
         case 'flip_x': closeHomeScreen(); store.flipX = !store.flipX; syncToolbarStates(); engine.requestRender(); break;
-        case 'cycle_theme': $('btnThemeQuick').click(); break;
+        case 'cycle_theme': window.__lcCycleStudioTheme?.(); break;
         case 'open_api': window.open('/api/v1/docs', '_blank'); break;
         case 'open_keymaps': openSettingsModal('keybindings'); break;
       }
@@ -3790,22 +3730,11 @@ function bindUiEvents() {
     recordingActionId = btn.dataset.act;
     renderSettingsModal();
   };
-  // 顶部返回/前进导航 + 全局 UI 缩放调节 (A- / A+) + 主页返回画布按钮
   if ($('btnNavBack')) $('btnNavBack').onclick = () => navigateHistory(-1);
   if ($('btnNavForward')) $('btnNavForward').onclick = () => navigateHistory(1);
   if ($('btnHomeReturnTop')) {
     $('btnHomeReturnTop').onclick = () => $('btnHomeBackEditor')?.click();
   }
-  const stepUiScale = (delta) => {
-    const cur = settings.data?.uiFontScale || 'md';
-    const idx = Math.max(0, UI_SCALE_ORDER.indexOf(cur));
-    const next = UI_SCALE_ORDER[Math.max(0, Math.min(UI_SCALE_ORDER.length - 1, idx + delta))];
-    if (next === cur) return;
-    settings.update({ uiFontScale: next });
-    showToast(`全局界面 UI 大小已切换为「${UI_SCALE_LABEL[next]}」`);
-  };
-  if ($('btnUiScaleDown')) $('btnUiScaleDown').onclick = () => stepUiScale(-1);
-  if ($('btnUiScaleUp')) $('btnUiScaleUp').onclick = () => stepUiScale(1);
 
   $('btnSaveApiSettings').onclick = async () => {
     const provider = $('setApiProvider').value;
@@ -3962,22 +3891,16 @@ function bindUiEvents() {
   let aiChatPendingImages = [];
 
   function setAiChatOpen(open, opts = {}) {
-    const pane = $('aiChatPane');
-    if (!pane) return;
-    pane.classList.toggle('collapsed', !open);
     if (open) {
-      setPanelCollapsed('inspector', true, { save: false });
-      const m = settings.data?.api?.model || '自配 API';
-      if ($('aiChatModelTag')) $('aiChatModelTag').textContent = m;
+      switchRightTab('ai', { expand: true });
       if (opts.includeOriginal && $('aiChatIncOrig')) $('aiChatIncOrig').checked = true;
       if (opts.prefill && $('aiChatInput') && !$('aiChatInput').value.trim()) {
         $('aiChatInput').value = opts.prefill;
       }
       setTimeout(() => $('aiChatInput')?.focus(), 80);
+    } else if (store.rightPanelTab === 'ai') {
+      switchRightTab('layers', { expand: false });
     }
-    $('btnHeroAiChat')?.classList.toggle('active', !!open);
-    $('btnDockAiChat')?.classList.toggle('active', !!open);
-    setTimeout(() => { engine?.resize?.(); engine?.requestRender?.(); }, 80);
   }
   window.__lcOpenAiChat = setAiChatOpen;
 
@@ -4136,9 +4059,6 @@ function bindUiEvents() {
     }
   }
 
-  if ($('btnHeroAiChat')) $('btnHeroAiChat').onclick = () => setAiChatOpen($('aiChatPane')?.classList.contains('collapsed'));
-  if ($('btnDockAiChat')) $('btnDockAiChat').onclick = () => setAiChatOpen($('aiChatPane')?.classList.contains('collapsed'));
-  if ($('btnCloseAiChat')) $('btnCloseAiChat').onclick = () => setAiChatOpen(false);
   if ($('btnAiChatConfig')) $('btnAiChatConfig').onclick = () => openSettingsModal('api');
   if ($('btnAiChatClear')) {
     $('btnAiChatClear').onclick = () => {
@@ -4175,25 +4095,6 @@ function bindUiEvents() {
   document.querySelectorAll('[data-chat-quick]').forEach((b) => {
     b.onclick = () => sendAiChatMessage(b.dataset.chatQuick);
   });
-
-  if ($('btnHeroInspector')) {
-    $('btnHeroInspector').onclick = () => {
-      const isCollapsed = $('inspectorPane')?.classList.contains('collapsed');
-      setPanelCollapsed('inspector', !isCollapsed);
-    };
-  }
-  if ($('btnHeroQcGate')) {
-    $('btnHeroQcGate').onclick = () => {
-      if (qcGate.active) stopQcGate();
-      else startQcGate('showcase');
-    };
-  }
-  if ($('btnHeroShowcase')) {
-    $('btnHeroShowcase').onclick = () => $('btnStartShowcase')?.click();
-  }
-  if ($('btnHeroExportPsd')) {
-    $('btnHeroExportPsd').onclick = () => $('btnExportPsd')?.click();
-  }
 
   // 4 步交互式新手初始化向导（支持首次打开自动弹出！）
   let swStep = 1;
@@ -4726,25 +4627,43 @@ function bindUiEvents() {
     engine.clearBrushEdits();
     showToast('已放弃未保存的画笔涂抹');
   };
-  $('btnBrushSave').onclick = async () => {
-    const st = engine.getBrushState();
-    if (!st.layerId || st.strokeCount === 0) return;
-    const btn = $('btnBrushSave');
-    btn.disabled = true;
-    btn.textContent = '正在无损写入原图 PNG...';
+  // 画笔 900ms 防抖静默自动保存到 5K 原图 PNG（零打断画师心流，保留备份）
+  let brushAutoSaveTimer = null;
+  let brushSavingNow = false;
+  const flushBrushAutoSave = async ({ manual = false } = {}) => {
+    clearTimeout(brushAutoSaveTimer);
+    if (brushSavingNow) return;
+    const st = engine?.getBrushState?.();
+    if (!st || !st.layerId || st.strokeCount === 0) return;
+    brushSavingNow = true;
+    const badge = $('brushStrokeBadge');
+    if (badge) {
+      badge.textContent = '正在无损保存...';
+      badge.classList.add('saving');
+    }
     try {
+      const savedCount = st.strokeCount;
       const res = await API.applyBrush(store.projectId, st.layerId, st.strokes);
-      if (!res.ok) throw new Error(res.error || '保存失败');
+      if (!res.ok) throw new Error(res.error || '自动保存失败');
       engine.clearBrushEdits();
-      await loadProject({ isRefresh: false });
-      showToast(`已将 ${res.applied_strokes} 笔无损写入 4K/5K 原图 PNG（已自动备份旧版）`);
+      await loadProject({ isRefresh: true });
+      if (badge) {
+        badge.textContent = `✓ 已自动保存 (${savedCount}笔)`;
+        badge.classList.remove('saving');
+      }
+      if (manual) showToast(`已无损写入 ${res.applied_strokes} 笔到原图 PNG`);
     } catch (err) {
-      showToast(`写入失败：${err.message}`);
+      showToast(`画笔保存失败：${err.message}`);
     } finally {
-      btn.textContent = '保存到 PNG';
+      brushSavingNow = false;
       syncBrushHud();
     }
   };
+  window.__lcScheduleBrushAutoSave = () => {
+    clearTimeout(brushAutoSaveTimer);
+    brushAutoSaveTimer = setTimeout(() => flushBrushAutoSave({ manual: false }), 900);
+  };
+  $('btnBrushSave').onclick = () => flushBrushAutoSave({ manual: true });
 
   // 非破坏图层调色栏 (C)
   const bindColorSlider = (id, key, suffix = '') => {
@@ -4801,10 +4720,7 @@ function bindUiEvents() {
     };
   }
 
-  // 阶段三：特效动画工坊控制条绑定
-  if ($('btnDockFxAnim')) $('btnDockFxAnim').onclick = () => toggleFxAnimHud();
-  if ($('btnFxAnimTop')) $('btnFxAnimTop').onclick = () => toggleFxAnimHud();
-  if ($('btnFxClose')) $('btnFxClose').onclick = () => toggleFxAnimHud(false);
+  // 阶段三：特效动画工坊控制条绑定（直接绑定 #fxConsolePane 原生 ID，零隐藏中转）
   if ($('btnFxPlayToggle')) {
     $('btnFxPlayToggle').onclick = () => {
       const hasEnabled = Object.values(store.fxAnim.configs || {}).some((c) => c && c.enabled);
@@ -4895,13 +4811,18 @@ function bindUiEvents() {
     if (res.ok) showToast('已保存标注叠底图，可直接让助手按圈选位置处理');
   };
 
-  // 右侧质检验收面板展开/收缩
-  $('btnToggleInspector').onclick = () => {
-    const isCollapsed = $('inspectorPane').classList.contains('collapsed');
-    setPanelCollapsed('inspector', !isCollapsed);
-  };
+  // 图层验收与快捷底条（无需切页即可直接通过/返工/去白边）
   $('btnApprove').onclick = () => submitReview('approved');
   $('btnRework').onclick = () => submitReview('rework');
+  if ($('btnQuickApprove')) $('btnQuickApprove').onclick = () => submitReview('approved');
+  if ($('btnQuickRework')) {
+    $('btnQuickRework').onclick = () => {
+      submitReview('rework');
+      switchRightTab('inspector', { expand: true });
+      setTimeout(() => $('reviewNoteInput')?.focus(), 80);
+    };
+  }
+  if ($('btnQuickAa')) $('btnQuickAa').onclick = () => $('btnAntialiasLayer')?.click();
   $('btnSaveNote').onclick = () => {
     const node = findNode(store.project?.tree || [], store.selectedId);
     if (node) submitReview(node.status || 'pending_review');
@@ -5616,6 +5537,7 @@ async function init() {
       });
       syncUndoButtons();
       syncBrushHud();
+      window.__lcScheduleBrushAutoSave?.();
     },
     onBitmapLoaded() {
       if (store.overlapHeatmap) scheduleOverlapRecompute();
@@ -5836,87 +5758,23 @@ async function init() {
 }
 
 // ============================================================================
-// Langbai × SAI2 多工作区模式切换 + 排列顶栏 + 实时导航器 + 笔刷浮窗 + 系统监控条
+// LayerCraft Studio v0.2.0 · 3 核心工作区 + 眼平视口条 + 锁透明 + 导出弹窗 + 导航器 + 系统监控
 // ============================================================================
 const WS_DEFINITIONS = [
-  {
-    id: 'split',
-    icon: '🧩',
-    label: 'AI 拆层',
-    hint: 'AI 拆层区 · 规划图层契约、批量排队拆层、AI 助手与单层版本快照',
-    defaults: { layerCollapsed: false, inspectorCollapsed: true },
-  },
-  {
-    id: 'retouch',
-    icon: '🖌️',
-    label: '精修抠图',
-    hint: '精修区 · 纯正 PS/SAI 画板，按 Q 或画笔模式下右键弹出笔刷微调浮窗',
-    defaults: { layerCollapsed: false, inspectorCollapsed: true },
-  },
-  {
-    id: 'inspect',
-    icon: '🔍',
-    label: '逐层巡检',
-    hint: '逐层巡检区（防误触）· 专注三底盲审、并排原画、剥洋葱、微动与 3D 景深展开',
-    defaults: { layerCollapsed: false, inspectorCollapsed: true },
-  },
-  {
-    id: 'review',
-    icon: '✅',
-    label: '验收返工',
-    hint: '验收返工区 · 自动展开右侧验收面板，一键跑 4 步全检与自动找茬',
-    defaults: { layerCollapsed: false, inspectorCollapsed: false },
-  },
-  {
-    id: 'fx',
-    icon: '✨',
-    label: '特效动效',
-    hint: '特效动效区 · 60fps 粒子/花瓣/光团实时预演 + 导出透明 PNG 序列帧 / WebM',
-    defaults: { layerCollapsed: false, inspectorCollapsed: true },
-  },
-  {
-    id: 'export',
-    icon: '📦',
-    label: '交付打包',
-    hint: '交付打包区 · 核对验收通过率，一键导出商用嵌套 PSD / PNG ZIP / 录屏',
-    defaults: { layerCollapsed: false, inspectorCollapsed: true },
-  },
+  { id: 'split', label: '拆层' },
+  { id: 'work', label: '修检' },
+  { id: 'fx', label: '特效' },
 ];
 
+function normalizeWorkspaceId(raw) {
+  if (raw === 'split' || raw === 'fx') return raw;
+  return 'work';
+}
+
 function initWorkspaceAndSaiPanels() {
-  const DEFAULT_TAB_IDS = WS_DEFINITIONS.map((w) => w.id);
-
-  // 1. 顶部工作区标签渲染与「排列顶栏」自定义
-  const getActiveTabOrder = () => {
-    const raw = settings.data.workspaceTabs;
-    if (!Array.isArray(raw) || raw.length === 0) return [...DEFAULT_TAB_IDS];
-    const valid = raw.filter((id) => DEFAULT_TAB_IDS.includes(id));
-    return valid.length ? valid : [...DEFAULT_TAB_IDS];
-  };
-
   const renderWorkspaceTabs = () => {
     const track = $('wsTabsTrack');
     if (!track) return;
-    const activeIds = getActiveTabOrder();
-    const btnMap = new Map();
-    track.querySelectorAll('.ws-tab').forEach((b) => btnMap.set(b.dataset.wsTab, b));
-    // 先把可见的按用户顺序排好，隐藏的放后面并加 hidden
-    for (const id of activeIds) {
-      const b = btnMap.get(id);
-      if (b) {
-        b.hidden = false;
-        track.appendChild(b);
-      }
-    }
-    for (const id of DEFAULT_TAB_IDS) {
-      if (!activeIds.includes(id)) {
-        const b = btnMap.get(id);
-        if (b) {
-          b.hidden = true;
-          track.appendChild(b);
-        }
-      }
-    }
     track.querySelectorAll('.ws-tab').forEach((b) => {
       const isAct = b.dataset.wsTab === store.workspaceMode;
       b.classList.toggle('active', isAct);
@@ -5924,173 +5782,92 @@ function initWorkspaceAndSaiPanels() {
     });
   };
 
-  const renderWsArrangeList = () => {
-    const box = $('wsArrangeList');
-    if (!box) return;
-    const activeIds = getActiveTabOrder();
-    const hiddenIds = DEFAULT_TAB_IDS.filter((id) => !activeIds.includes(id));
-    const orderedAll = [...activeIds, ...hiddenIds];
-    box.innerHTML = '';
-    orderedAll.forEach((id, idx) => {
-      const meta = WS_DEFINITIONS.find((w) => w.id === id);
-      if (!meta) return;
-      const checked = activeIds.includes(id);
-      const row = document.createElement('div');
-      row.className = 'ws-arr-item';
-      row.innerHTML = `
-        <label>
-          <input type="checkbox" ${checked ? 'checked' : ''} />
-          <span>${meta.icon} ${meta.label}</span>
-        </label>
-        <div class="ws-arr-arrows">
-          <button type="button" data-dir="-1" title="前移">↑</button>
-          <button type="button" data-dir="1" title="后移">↓</button>
-        </div>
-      `;
-      row.querySelector('input').onchange = (e) => {
-        let next = getActiveTabOrder();
-        if (e.target.checked) {
-          if (!next.includes(id)) next.push(id);
-        } else {
-          if (next.length <= 1) {
-            e.target.checked = true;
-            showToast('至少保留 1 个工作区标签');
-            return;
-          }
-          next = next.filter((x) => x !== id);
-        }
-        settings.update({ workspaceTabs: next });
-        renderWorkspaceTabs();
-        renderWsArrangeList();
-        if (!next.includes(store.workspaceMode)) applyWorkspaceMode(next[0], { persist: true });
-      };
-      row.querySelectorAll('.ws-arr-arrows button').forEach((btn) => {
-        btn.onclick = () => {
-          const dir = Number(btn.dataset.dir);
-          const next = getActiveTabOrder();
-          const curIdx = next.indexOf(id);
-          if (curIdx < 0) return;
-          const swapIdx = curIdx + dir;
-          if (swapIdx < 0 || swapIdx >= next.length) return;
-          [next[curIdx], next[swapIdx]] = [next[swapIdx], next[curIdx]];
-          settings.update({ workspaceTabs: next });
-          renderWorkspaceTabs();
-          renderWsArrangeList();
-        };
-      });
-      box.appendChild(row);
-    });
-  };
-
-  const applyWorkspaceMode = (mode, { persist = true, silent = false } = {}) => {
-    const meta = WS_DEFINITIONS.find((w) => w.id === mode) || WS_DEFINITIONS[1];
+  const applyWorkspaceMode = (rawMode, { persist = true, silent = false } = {}) => {
+    const id = normalizeWorkspaceId(rawMode);
+    const meta = WS_DEFINITIONS.find((w) => w.id === id) || WS_DEFINITIONS[1];
     const prevMode = store.workspaceMode;
-
-    // 记忆离开前的面板折叠状态
-    if (prevMode && prevMode !== meta.id && persist) {
-      const wsLayouts = { ...(settings.data.wsLayouts || {}) };
-      wsLayouts[prevMode] = {
-        layerCollapsed: $('layerPane')?.classList.contains('collapsed') || false,
-        inspectorCollapsed: $('inspectorPane')?.classList.contains('collapsed') || false,
-      };
-      settings.update({ wsLayouts });
-    }
 
     store.workspaceMode = meta.id;
     document.body.dataset.ws = meta.id;
-    if ($('wsModeHint')) $('wsModeHint').textContent = meta.hint;
     renderWorkspaceTabs();
 
-    // 恢复目标工作区记忆的面板折叠状态（或启用最佳默认）
-    const saved = settings.data.wsLayouts?.[meta.id];
-    const targetLayerCol = saved ? !!saved.layerCollapsed : !!meta.defaults.layerCollapsed;
-    const targetInspCol = saved ? !!saved.inspectorCollapsed : !!meta.defaults.inspectorCollapsed;
-    setPanelCollapsed('layer', targetLayerCol, { save: false });
-    setPanelCollapsed('inspector', targetInspCol, { save: false });
-
-    // 按工作区上下文自动切换防误触工具与专属行动栏（拆层 / 巡检 / 交付切回抓手，彻底与精修区划清界限！）
-    if (meta.id === 'split' || meta.id === 'inspect' || meta.id === 'export') {
-      if (['paint', 'clone', 'eraser', 'restore', 'blur', 'pen', 'wand'].includes(store.tool)) {
-        setTool('hand');
-      }
+    if (meta.id === 'split' && ['paint', 'clone', 'eraser', 'restore', 'blur', 'pen', 'wand', 'color'].includes(store.tool)) {
+      setTool('hand');
     }
-    if ($('exportDeckHud')) $('exportDeckHud').hidden = true;
-    if ($('exportWorkspaceOverlay')) $('exportWorkspaceOverlay').hidden = meta.id !== 'export';
-    if ($('reviewDeckHud')) $('reviewDeckHud').hidden = meta.id !== 'review';
     if (meta.id === 'fx') {
       toggleFxAnimHud(true);
-    } else if ($('fxAnimHud') && !$('fxAnimHud').hidden && prevMode === 'fx') {
+    } else if (prevMode === 'fx' && store.fxAnim?.open) {
       toggleFxAnimHud(false);
     }
-    if (meta.id === 'review') {
-      syncInspector(true);
-    }
-    if (meta.id === 'export') {
-      updateHeaderStats();
-    }
+
     if (persist) settings.update({ workspaceMode: meta.id });
 
     requestAnimationFrame(() => {
       engine?.resize?.();
       engine?.requestRender?.();
     });
-    if (!silent) showToast(`已切换至「${meta.icon} ${meta.label}」工作区`);
+    if (!silent) showToast(`已切换至「${meta.label}」工作区`);
   };
 
   $('wsTabsTrack')?.querySelectorAll('.ws-tab').forEach((btn) => {
     btn.onclick = () => applyWorkspaceMode(btn.dataset.wsTab, { persist: true });
   });
-  $('btnArrangeWsTabs')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const pop = $('wsArrangePopover');
-    if (!pop) return;
-    const nextHidden = !pop.hidden;
-    pop.hidden = nextHidden;
-    if (!nextHidden) renderWsArrangeList();
-  });
-  $('btnResetWsTabs')?.addEventListener('click', () => {
-    settings.update({ workspaceTabs: [...DEFAULT_TAB_IDS] });
-    renderWorkspaceTabs();
-    renderWsArrangeList();
-    showToast('已恢复默认工作区顶栏顺序');
-  });
-  window.addEventListener('pointerdown', (e) => {
-    const pop = $('wsArrangePopover');
-    if (pop && !pop.hidden && !e.target.closest('.ws-arrange-wrap')) pop.hidden = true;
-  });
   window.__lcSwitchWorkspaceByIndex = (idx) => {
-    const activeIds = getActiveTabOrder();
-    if (idx >= 0 && idx < activeIds.length) {
-      applyWorkspaceMode(activeIds[idx], { persist: true });
+    if (idx >= 0 && idx < WS_DEFINITIONS.length) {
+      applyWorkspaceMode(WS_DEFINITIONS[idx].id, { persist: true });
     }
   };
 
-  // 交付打包台按钮直连（顶条 + 达芬奇式大卡片出货台）
-  $('btnDeckExportPsd')?.addEventListener('click', () => $('btnExportPsd')?.click());
-  $('btnDeckExportZip')?.addEventListener('click', () => $('btnExportZip')?.click());
-  $('btnDeckQcGate')?.addEventListener('click', () => startQcGate('showcase'));
-  $('btnDeckRecord3d')?.addEventListener('click', () => startShowcase({ mode: 'stack' }));
-  $('btnDeckOpenOut')?.addEventListener('click', () => $('btnTopOpenOutputs')?.click());
-  $('btnExpBigPsd')?.addEventListener('click', () => $('btnExportPsd')?.click());
-  $('btnExpBigZip')?.addEventListener('click', () => $('btnExportZip')?.click());
-  $('btnExpBigQc')?.addEventListener('click', () => { applyWorkspaceMode('review', { persist: true, silent: true }); startQcGate('showcase'); });
-  $('btnExpBigRecord')?.addEventListener('click', () => { applyWorkspaceMode('inspect', { persist: true, silent: true }); startShowcase({ mode: 'stack' }); });
-  $('btnExpBigOpenDir')?.addEventListener('click', () => $('btnTopOpenOutputs')?.click());
-  $('btnExpBackCanvas')?.addEventListener('click', () => applyWorkspaceMode('retouch', { persist: true }));
-
-  // 验收终审行动条直连
-  $('btnRevQcGate')?.addEventListener('click', () => startQcGate('showcase'));
-  $('btnRevAutoScan')?.addEventListener('click', () => $('btnQcAutoScan')?.click());
-  $('btnRevSideCmp')?.addEventListener('click', () => $('btnSideCompare')?.click());
-  $('btnRevBgFlash')?.addEventListener('click', () => {
-    const cycle = ['black', 'white', 'green', 'checker', 'onion'];
+  // 1. 眼平视口检视与质检行动条 (#canvasViewStrip) 绑定
+  $('btnViewBgCycle')?.addEventListener('click', () => {
+    const cycle = ['onion', 'black', 'white', 'green', 'checker'];
     const idx = cycle.indexOf(store.viewMode);
     setViewMode(cycle[(idx + 1) % cycle.length]);
   });
-  $('btnRevAnnotate')?.addEventListener('click', () => setTool(store.tool === 'annotate' ? 'hand' : 'annotate'));
+  $('btnViewWipe')?.addEventListener('click', () => {
+    if (store.sideCompare) store.sideCompare = false;
+    setViewMode(store.viewMode === 'wipe' ? 'onion' : 'wipe');
+  });
+  $('btnViewAutoScan')?.addEventListener('click', () => {
+    runQcAutoScan();
+  });
+  $('btnViewQcGate')?.addEventListener('click', () => {
+    if (qcGate.active) stopQcGate();
+    else startQcGate('showcase');
+  });
 
-  // 逐层巡检台大卡片控制台直连（并排原画与卷帘自动互斥，避免同时亮绿！）
-  // AI 拆层工作区专属左侧大卡片控制台直连
+  // 2. 真实锁透明像素 (#btnAlphaLock + / 快捷键)
+  const toggleAlphaLock = () => {
+    const node = findNode(store.project?.tree || [], store.selectedId);
+    if (!node || node.kind === 'folder' || node.is_original) {
+      showToast('请先选中一个拆分图层再切换锁透明');
+      return;
+    }
+    const next = !store.alphaLock?.[node.id];
+    store.alphaLock[node.id] = next;
+    renderLayerTree($('layerTree'), treeCallbacks);
+    syncToolbarStates();
+    showToast(next ? `已锁定「${node.name}」透明像素 (/)` : `已解除「${node.name}」透明锁定`);
+  };
+  window.__lcToggleAlphaLock = toggleAlphaLock;
+  $('btnAlphaLock')?.addEventListener('click', toggleAlphaLock);
+
+  // 3. 统一导出弹窗 (#exportModal) 按钮绑定
+  $('btnExpBigPsd')?.addEventListener('click', () => window.__lcTriggerExportPsd?.());
+  $('btnExpBigZip')?.addEventListener('click', () => window.__lcTriggerExportZip?.());
+  $('btnExpBigQc')?.addEventListener('click', () => {
+    if ($('exportModal')) $('exportModal').hidden = true;
+    applyWorkspaceMode('work', { persist: true, silent: true });
+    startQcGate('showcase');
+  });
+  $('btnExpBigRecord')?.addEventListener('click', () => {
+    if ($('exportModal')) $('exportModal').hidden = true;
+    applyWorkspaceMode('work', { persist: true, silent: true });
+    startShowcase({ mode: 'stack' });
+  });
+  $('btnExpBigOpenDir')?.addEventListener('click', () => window.__lcOpenOutputsDir?.());
+
+  // 4. 拆层工作区左侧台 (#splitConsolePane) 按钮绑定
   $('scBtnAiPlan')?.addEventListener('click', () => {
     const emptyGuideBtn = $('btnGuideAiPlan');
     if (emptyGuideBtn && $('emptyProjectGuide') && !$('emptyProjectGuide').hidden) {
@@ -6099,10 +5876,6 @@ function initWorkspaceAndSaiPanels() {
       $('btnOpenPlanner')?.click();
     }
   });
-  $('scBtnTemplate')?.addEventListener('click', () => $('btnOpenPlanner')?.click());
-  $('scBtnNewLayer')?.addEventListener('click', () => $('btnNewLayer')?.click());
-  $('scBtnNewFolder')?.addEventListener('click', () => $('btnNewFolder')?.click());
-  $('scBtnRunAll')?.addEventListener('click', () => $('btnStartSplit')?.click());
   $('scBtnRunSingle')?.addEventListener('click', () => {
     if ($('btnTodoAiSingle') && $('todoLayerQuickPanel') && !$('todoLayerQuickPanel').hidden) {
       $('btnTodoAiSingle').click();
@@ -6110,92 +5883,51 @@ function initWorkspaceAndSaiPanels() {
       $('btnStartSplit')?.click();
     }
   });
-  $('scBtnAutoSort')?.addEventListener('click', () => $('btnAutoSort')?.click());
   $('scBtnUploadPng')?.addEventListener('click', () => $('btnUploadLayerPng')?.click());
-  $('scBtnAiChat')?.addEventListener('click', () => $('btnDockAiChat')?.click());
+  $('scBtnAiChat')?.addEventListener('click', () => switchRightTab('ai', { expand: true }));
   $('scBtnGoRetouchPen')?.addEventListener('click', () => {
-    applyWorkspaceMode('retouch', { persist: true });
+    applyWorkspaceMode('work', { persist: true });
     setTool('pen');
   });
 
-  document.querySelectorAll('[data-ic-vm]').forEach((b) => {
-    b.onclick = () => {
-      const vm = b.dataset.icVm;
-      if (vm === 'wipe') {
-        if (store.sideCompare) store.sideCompare = false;
-        setViewMode(store.viewMode === 'wipe' ? 'onion' : 'wipe');
-        return;
-      }
-      setViewMode(vm);
-    };
-  });
-  $('icSideCompare')?.addEventListener('click', () => {
-    if (!store.sideCompare && store.viewMode === 'wipe') store.viewMode = 'onion';
-    $('btnSideCompare')?.click();
-  });
-
-  // 底栏「跨工作区全局画布快捷条」直连（在 拆层 / 精修 / 巡检 / 验收 / 特效 任意区均可一键开关！）
-  $('btnBottomSideCompare')?.addEventListener('click', () => {
-    if (!store.sideCompare && store.viewMode === 'wipe') store.viewMode = 'onion';
-    $('btnSideCompare')?.click();
-  });
-  $('btnBottomWipe')?.addEventListener('click', () => {
-    if (store.sideCompare) store.sideCompare = false;
-    setViewMode(store.viewMode === 'wipe' ? 'onion' : 'wipe');
-  });
-  $('btnBottomBgCycle')?.addEventListener('click', () => {
-    const cycle = ['onion', 'black', 'white', 'green', 'checker'];
-    const idx = cycle.indexOf(store.viewMode);
-    setViewMode(cycle[(idx + 1) % cycle.length]);
-  });
-  $('btnBottomFlipX')?.addEventListener('click', () => $('btnFlipX')?.click());
-
-  // 画布右上角「全局特殊模式醒目退出浮标」渲染器
+  // 5. 暗房安全型特殊视图退出浮标 (#activeModeExitBar)
   window.__lcSyncActiveModeExitBar = () => {
     const bar = $('activeModeExitBar');
     if (!bar) return;
     const chips = [];
-    if (store.view3d) chips.push({ label: '🧊 3D 景深展开中', onExit: () => toggleView3d(false) });
-    if (store.sideCompare) chips.push({ label: '🌗 并排原画比对中', onExit: () => $('btnSideCompare')?.click() });
-    if (!store.sideCompare && store.viewMode === 'wipe') chips.push({ label: '↔ 卷帘对比中', onExit: () => setViewMode('onion') });
+    if (store.fullscreenCanvas) {
+      chips.push({
+        label: '全屏纯画布',
+        onExit: () => {
+          store.fullscreenCanvas = false;
+          document.body.classList.remove('fullscreen-canvas');
+          window.__lcSyncActiveModeExitBar?.();
+          requestAnimationFrame(() => { engine?.resize?.(); engine?.requestRender?.(); });
+        },
+      });
+    }
+    if (store.view3d) chips.push({ label: '3D 景深展开', onExit: () => toggleView3d(false) });
+    if (store.sideCompare) chips.push({ label: '并排原画比对', onExit: () => $('btnSideCompare')?.click() });
+    if (!store.sideCompare && store.viewMode === 'wipe') chips.push({ label: '卷帘对比', onExit: () => setViewMode('onion') });
     if (['black', 'white', 'green'].includes(store.viewMode)) {
       const nm = store.viewMode === 'black' ? '纯黑盲审底' : (store.viewMode === 'white' ? '纯白盲审底' : '亮绿盲审底');
-      chips.push({ label: `🎨 ${nm}`, onExit: () => setViewMode('onion') });
+      chips.push({ label: nm, onExit: () => setViewMode('onion') });
     }
-    if (store.liveShake) chips.push({ label: '🌊 微动穿帮巡检中', onExit: () => stopLiveShake() });
-    if (store.overlapHeatmap) chips.push({ label: '🔥 重复纹理透视镜', onExit: () => toggleOverlapHeatmap(false) });
-    if (store.soloId) chips.push({ label: `👁 独显 ${store.soloId}`, onExit: () => $('btnExitSolo')?.click() });
+    if (store.liveShake) chips.push({ label: '微动巡检', onExit: () => stopLiveShake() });
+    if (store.overlapHeatmap) chips.push({ label: '重叠透视镜', onExit: () => toggleOverlapHeatmap(false) });
+    if (store.soloTargetId) chips.push({ label: `独显 ${store.soloTargetId}`, onExit: () => $('btnExitSolo')?.click() });
     bar.hidden = chips.length === 0;
     bar.innerHTML = '';
     for (const c of chips) {
       const el = document.createElement('div');
       el.className = 'ame-chip';
-      el.innerHTML = `<span>${c.label}</span><button type="button" class="ame-chip-close">退出 ✕</button>`;
+      el.innerHTML = `<span>${c.label}</span><button type="button" class="ame-chip-close">✕ 退出</button>`;
       el.querySelector('button').onclick = c.onExit;
       bar.appendChild(el);
     }
   };
-  $('icOrigOpSlider')?.addEventListener('input', (e) => {
-    const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
-    store.origOpacity = pct / 100;
-    if ($('origOpacitySlider')) $('origOpacitySlider').value = String(pct);
-    if ($('origOpacityVal')) $('origOpacityVal').textContent = `${pct}%`;
-    if ($('icOrigOpVal')) $('icOrigOpVal').textContent = `${pct}%`;
-    engine?.requestRender();
-  });
-  $('icFlipX')?.addEventListener('click', () => $('btnFlipX')?.click());
-  $('icRotLeft')?.addEventListener('click', () => $('btnRotLeft')?.click());
-  $('icRotReset')?.addEventListener('click', () => $('rotReadout')?.click());
-  $('icRotRight')?.addEventListener('click', () => $('btnRotRight')?.click());
-  $('icPixelated')?.addEventListener('click', () => $('btnPixelated')?.click());
-  $('icBtn3d')?.addEventListener('click', () => { toggleView3d(); syncToolbarStates(); });
-  $('icBtnShake')?.addEventListener('click', () => { toggleLiveShake(); syncToolbarStates(); });
-  $('icBtnOverlap')?.addEventListener('click', () => { toggleOverlapHeatmap(); syncToolbarStates(); });
-  $('icBtnShowStack')?.addEventListener('click', () => startShowcase({ mode: 'stack' }));
-  $('icBtnShowPeel')?.addEventListener('click', () => startShowcase({ mode: 'peel' }));
-  $('icBtnShowPatrol')?.addEventListener('click', () => startShowcase({ mode: 'patrol' }));
 
-  // 2. SAI2 风格实时导航器小窗
+  // 6. SAI2 实时导航器小窗
   const navCard = $('saiNavigatorCard');
   const navCanvas = $('navMiniCanvas');
   let lastNavGeo = null;
@@ -6264,7 +5996,7 @@ function initWorkspaceAndSaiPanels() {
     lastNavGeo = engine?.renderNavigator?.(navCanvas) || null;
   };
 
-  // 3. SAI2 手抖修正 + 快捷笔刷尺寸矩阵 + 光标旁迷你笔刷浮窗
+  // 7. 手抖修正 + 快捷笔刷尺寸按钮组
   store.brushStabilizer = Math.max(0, Math.min(7, Number(settings.data.brushStabilizer) || 0));
   const setBrushStabilizer = (val) => {
     const v = Math.max(0, Math.min(7, Number(val) || 0));
@@ -6274,9 +6006,9 @@ function initWorkspaceAndSaiPanels() {
   };
   $('brushStabSel')?.addEventListener('change', (e) => {
     setBrushStabilizer(e.target.value);
-    showToast(store.brushStabilizer > 0 ? `已开启 SAI 手抖修正 S-${store.brushStabilizer}` : '已关闭手抖修正');
+    showToast(store.brushStabilizer > 0 ? `已开启手抖修正 S-${store.brushStabilizer}` : '已关闭手抖修正');
   });
-  document.querySelectorAll('#brushQuickSizes .sz-pill, #cbpSizeGrid button').forEach((btn) => {
+  document.querySelectorAll('#brushQuickSizes .sz-pill').forEach((btn) => {
     btn.onclick = () => {
       const sz = Math.max(2, Math.min(360, Number(btn.dataset.bsz) || 24));
       store.brushSize = sz;
@@ -6285,66 +6017,67 @@ function initWorkspaceAndSaiPanels() {
     };
   });
 
-  const cbp = $('canvasBrushPop');
-  $('cbpSizeSlider')?.addEventListener('input', (e) => {
-    store.brushSize = Math.max(4, Math.min(360, Number(e.target.value) || 42));
-    syncBrushHud();
-    engine?.requestRender();
-  });
-  $('cbpStrSlider')?.addEventListener('input', (e) => {
-    store.brushStrength = Math.max(0.1, Math.min(1, (Number(e.target.value) || 100) / 100));
-    syncBrushHud();
-  });
-  $('cbpHardSlider')?.addEventListener('input', (e) => {
-    store.brushHardness = Math.max(0, Math.min(1, (Number(e.target.value) || 72) / 100));
-    syncBrushHud();
-  });
-  $('cbpStabSlider')?.addEventListener('input', (e) => setBrushStabilizer(e.target.value));
+  // 8. 固定停靠左侧控制台拖拽调宽 & 一键折叠（零悬浮窗口）
+  const initFixedConsolePane = (paneId, lsKey) => {
+    const pane = $(paneId);
+    if (!pane) return;
+    const state = { width: 272, collapsed: false };
+    try {
+      const raw = JSON.parse(localStorage.getItem(lsKey) || '{}');
+      if (raw.width >= 210 && raw.width <= 440) state.width = raw.width;
+      if (typeof raw.collapsed === 'boolean') state.collapsed = raw.collapsed;
+    } catch (e) {}
+    const saveState = () => { try { localStorage.setItem(lsKey, JSON.stringify(state)); } catch (e) {} };
+    const apply = () => {
+      pane.style.setProperty('--console-w', `${state.width}px`);
+      pane.classList.toggle('collapsed', !!state.collapsed);
+      requestAnimationFrame(() => { engine?.resize?.(); engine?.requestRender?.(); });
+    };
+    apply();
 
-  const openCanvasBrushPopAt = (clientX, clientY) => {
-    const vp = $('canvasViewport');
-    if (!cbp || !vp) return;
-    if (!['paint', 'clone', 'eraser', 'restore', 'blur'].includes(store.tool)) {
-      setTool('eraser');
+    const resizer = pane.querySelector('[data-console-resize]');
+    if (resizer) {
+      resizer.addEventListener('dblclick', () => {
+        state.width = 272;
+        saveState();
+        apply();
+      });
+      resizer.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 || state.collapsed) return;
+        ev.preventDefault();
+        const startX = ev.clientX;
+        const startW = state.width;
+        resizer.classList.add('dragging');
+        resizer.setPointerCapture?.(ev.pointerId);
+        const onMove = (mev) => {
+          state.width = Math.max(210, Math.min(440, Math.round(startW + (mev.clientX - startX))));
+          pane.style.setProperty('--console-w', `${state.width}px`);
+        };
+        const onUp = () => {
+          resizer.classList.remove('dragging');
+          resizer.removeEventListener('pointermove', onMove);
+          resizer.removeEventListener('pointerup', onUp);
+          resizer.removeEventListener('pointercancel', onUp);
+          saveState();
+          engine?.resize?.();
+          engine?.requestRender?.();
+        };
+        resizer.addEventListener('pointermove', onMove);
+        resizer.addEventListener('pointerup', onUp);
+        resizer.addEventListener('pointercancel', onUp);
+      });
     }
-    syncBrushHud();
-    const rect = vp.getBoundingClientRect();
-    const popW = 228;
-    const popH = 196;
-    let left = (clientX - rect.left) + 14;
-    let top = (clientY - rect.top) - 24;
-    if (left + popW > rect.width - 8) left = Math.max(8, (clientX - rect.left) - popW - 14);
-    if (top + popH > rect.height - 8) top = Math.max(8, rect.height - popH - 8);
-    if (top < 8) top = 8;
-    cbp.style.left = `${Math.round(left)}px`;
-    cbp.style.top = `${Math.round(top)}px`;
-    cbp.hidden = false;
+    pane.querySelector('[data-console-collapse]')?.addEventListener('click', () => {
+      state.collapsed = true; saveState(); apply();
+    });
+    pane.querySelector('[data-console-expand]')?.addEventListener('click', () => {
+      state.collapsed = false; saveState(); apply();
+    });
   };
-  window.__lcToggleCanvasBrushPop = () => {
-    if (!cbp) return;
-    if (!cbp.hidden) {
-      cbp.hidden = true;
-      return;
-    }
-    const vp = $('canvasViewport');
-    const rect = vp?.getBoundingClientRect();
-    const cx = engine?.lastCursorScreen && rect ? rect.left + engine.lastCursorScreen.x : (rect ? rect.left + rect.width * 0.5 : 320);
-    const cy = engine?.lastCursorScreen && rect ? rect.top + engine.lastCursorScreen.y : (rect ? rect.top + rect.height * 0.45 : 240);
-    openCanvasBrushPopAt(cx, cy);
-  };
-  $('studioCanvas')?.addEventListener('contextmenu', (ev) => {
-    if (['paint', 'clone', 'eraser', 'restore', 'blur'].includes(store.tool)) {
-      ev.preventDefault();
-      openCanvasBrushPopAt(ev.clientX, ev.clientY);
-    }
-  });
-  window.addEventListener('pointerdown', (ev) => {
-    if (cbp && !cbp.hidden && !ev.target.closest('#canvasBrushPop')) {
-      cbp.hidden = true;
-    }
-  });
+  initFixedConsolePane('splitConsolePane', 'lc_split_console_v2');
+  initFixedConsolePane('fxConsolePane', 'lc_fx_console_v2');
 
-  // 4. SAI2 底栏实时内存 + 暂存盘占用监控条（每 6 秒轻量轮询）
+  // 9. 底栏实时内存与暂存盘监控
   const applyBarState = (el, pct) => {
     if (!el) return;
     el.style.width = `${Math.max(2, Math.min(100, pct))}%`;
@@ -6368,224 +6101,12 @@ function initWorkspaceAndSaiPanels() {
       }
     } catch (e) {}
   };
-  $('sysMetricsPill')?.addEventListener('click', () => {
-    openSettingsModal('storage');
-  });
+  $('sysMetricsPill')?.addEventListener('click', () => openSettingsModal('storage'));
   pollSystemMetrics();
   setInterval(pollSystemMetrics, 6000);
 
-  // 初始化恢复上次工作区模式（静默不弹 toast）
-  const initDockableConsolePane = (paneId, bodyFloatCls, lsKey) => {
-    const pane = $(paneId);
-    if (!pane) return;
-    const state = { width: 282, floating: false, x: 24, y: 68, collapsed: false };
-    try {
-      const raw = JSON.parse(localStorage.getItem(lsKey) || '{}');
-      if (raw.width >= 210 && raw.width <= 480) state.width = raw.width;
-      if (typeof raw.floating === 'boolean') state.floating = raw.floating;
-      if (typeof raw.x === 'number') state.x = raw.x;
-      if (typeof raw.y === 'number') state.y = raw.y;
-      if (typeof raw.collapsed === 'boolean') state.collapsed = raw.collapsed;
-    } catch (e) {}
-
-    const saveState = () => {
-      try { localStorage.setItem(lsKey, JSON.stringify(state)); } catch (e) {}
-    };
-    const clampPos = () => {
-      const maxX = Math.max(12, window.innerWidth - state.width - 12);
-      const maxY = Math.max(54, window.innerHeight - 140);
-      state.x = Math.max(8, Math.min(maxX, state.x));
-      state.y = Math.max(52, Math.min(maxY, state.y));
-    };
-    const apply = () => {
-      pane.style.setProperty('--console-w', `${state.width}px`);
-      pane.classList.toggle('collapsed', !!state.collapsed && !state.floating);
-      pane.classList.toggle('is-floating', !!state.floating);
-      document.body.classList.toggle(bodyFloatCls, !!state.floating);
-      if (state.floating) {
-        clampPos();
-        pane.style.left = `${Math.round(state.x)}px`;
-        pane.style.top = `${Math.round(state.y)}px`;
-      } else {
-        pane.style.left = '';
-        pane.style.top = '';
-      }
-      const floatBtn = pane.querySelector('[data-console-float]');
-      if (floatBtn) {
-        floatBtn.textContent = state.floating ? '📌' : '❐';
-        floatBtn.title = state.floating ? '停靠回左侧边栏' : '弹出为可自由拖拽的悬浮小窗';
-      }
-      requestAnimationFrame(() => {
-        engine?.resize?.();
-        engine?.requestRender?.();
-      });
-    };
-    apply();
-
-    // 右边缘拖拽调整宽度（停靠与悬浮态均支持，双击恢复默认 282px）
-    const resizer = pane.querySelector('[data-console-resize]');
-    if (resizer) {
-      resizer.addEventListener('dblclick', () => {
-        state.width = 282;
-        saveState();
-        apply();
-        showToast('已恢复默认控制台宽度');
-      });
-      resizer.addEventListener('pointerdown', (ev) => {
-        if (ev.button !== 0 || state.collapsed) return;
-        ev.preventDefault();
-        const startX = ev.clientX;
-        const startW = state.width;
-        resizer.classList.add('dragging');
-        resizer.setPointerCapture?.(ev.pointerId);
-        const onMove = (mev) => {
-          state.width = Math.max(210, Math.min(480, Math.round(startW + (mev.clientX - startX))));
-          pane.style.setProperty('--console-w', `${state.width}px`);
-        };
-        const onUp = () => {
-          resizer.classList.remove('dragging');
-          resizer.removeEventListener('pointermove', onMove);
-          resizer.removeEventListener('pointerup', onUp);
-          resizer.removeEventListener('pointercancel', onUp);
-          saveState();
-          engine?.resize?.();
-          engine?.requestRender?.();
-        };
-        resizer.addEventListener('pointermove', onMove);
-        resizer.addEventListener('pointerup', onUp);
-        resizer.addEventListener('pointercancel', onUp);
-      });
-    }
-
-    // 标题栏拖拽移动位置（从停靠态往右拖出即自动变悬浮小窗；拖回最左侧自动吸附停靠！）
-    const dragHead = pane.querySelector('[data-console-drag]');
-    if (dragHead) {
-      dragHead.addEventListener('pointerdown', (ev) => {
-        if (ev.button !== 0 || ev.target.closest('button')) return;
-        ev.preventDefault();
-        const rect = pane.getBoundingClientRect();
-        const startClientX = ev.clientX;
-        const startClientY = ev.clientY;
-        const offX = ev.clientX - rect.left;
-        const offY = ev.clientY - rect.top;
-        let detached = state.floating;
-        dragHead.setPointerCapture?.(ev.pointerId);
-
-        const onMove = (mev) => {
-          const dist = Math.hypot(mev.clientX - startClientX, mev.clientY - startClientY);
-          if (!detached && dist > 14) {
-            detached = true;
-            state.floating = true;
-            state.collapsed = false;
-            state.x = mev.clientX - offX;
-            state.y = mev.clientY - offY;
-            apply();
-          }
-          if (detached) {
-            state.x = mev.clientX - offX;
-            state.y = mev.clientY - offY;
-            clampPos();
-            pane.style.left = `${Math.round(state.x)}px`;
-            pane.style.top = `${Math.round(state.y)}px`;
-          }
-        };
-        const onUp = (uev) => {
-          dragHead.removeEventListener('pointermove', onMove);
-          dragHead.removeEventListener('pointerup', onUp);
-          dragHead.removeEventListener('pointercancel', onUp);
-          if (detached && uev.clientX - offX <= 22) {
-            state.floating = false;
-            apply();
-            showToast('已自动吸附停靠回左侧边栏');
-          }
-          saveState();
-        };
-        dragHead.addEventListener('pointermove', onMove);
-        dragHead.addEventListener('pointerup', onUp);
-        dragHead.addEventListener('pointercancel', onUp);
-      });
-    }
-
-    // 一键悬浮/停靠 & 一键收缩/展开
-    pane.querySelector('[data-console-float]')?.addEventListener('click', () => {
-      state.floating = !state.floating;
-      if (state.floating) {
-        state.collapsed = false;
-        if (state.x < 24) state.x = 28;
-        if (state.y < 60) state.y = 66;
-      }
-      saveState();
-      apply();
-    });
-    pane.querySelector('[data-console-collapse]')?.addEventListener('click', () => {
-      state.floating = false;
-      state.collapsed = true;
-      saveState();
-      apply();
-    });
-    pane.querySelector('[data-console-expand]')?.addEventListener('click', () => {
-      state.collapsed = false;
-      saveState();
-      apply();
-    });
-  };
-  initDockableConsolePane('splitConsolePane', 'split-is-floating', 'lc_split_console_v1');
-  initDockableConsolePane('inspectConsolePane', 'inspect-is-floating', 'lc_inspect_console_v1');
-  initDockableConsolePane('reviewConsolePane', 'review-is-floating', 'lc_review_console_v1');
-  initDockableConsolePane('fxConsolePane', 'fx-is-floating', 'lc_fx_console_v1');
-
-  // 验收终审台大卡片按钮直连
-  document.querySelectorAll('[data-rc-filter]').forEach((b) => {
-    b.onclick = () => {
-      const f = b.dataset.rcFilter;
-      document.querySelector(`.filter-chips .chip[data-filter="${f}"]`)?.click();
-      showToast(`已筛选「${b.querySelector('span')?.textContent || f}」图层`);
-    };
-  });
-  $('rcBtnQcGate')?.addEventListener('click', () => startQcGate('showcase'));
-  $('rcBtnAutoScan')?.addEventListener('click', () => $('btnQcAutoScan')?.click());
-  $('rcBtnSideCmp')?.addEventListener('click', () => $('btnBottomSideCompare')?.click());
-  $('rcBtnBgFlash')?.addEventListener('click', () => $('btnBottomBgCycle')?.click());
-  $('rcBtnAnnotate')?.addEventListener('click', () => setTool(store.tool === 'annotate' ? 'hand' : 'annotate'));
-  $('rcBtnApprove')?.addEventListener('click', () => $('btnApprove')?.click());
-  $('rcBtnRework')?.addEventListener('click', () => $('btnRework')?.click());
-
-  // 特效动效工坊大卡片控制台直连（与原 fxAnimHud 控件双向实时同步）
-  const syncFxConsoleFromHud = () => {
-    if ($('fcPlayLabel')) $('fcPlayLabel').textContent = store.fxAnim?.playing ? '⏸ 暂停 60fps 特效预览' : '▶ 播放 60fps 特效预览';
-    if ($('fcEnableChk') && $('fxLayerEnableChk')) $('fcEnableChk').checked = $('fxLayerEnableChk').checked;
-    if ($('fcPresetSel') && $('fxPresetSel')) $('fcPresetSel').value = $('fxPresetSel').value;
-    if ($('fcDurSlider') && $('fxDurSlider')) { $('fcDurSlider').value = $('fxDurSlider').value; if ($('fcDurVal')) $('fcDurVal').textContent = $('fxDurVal')?.textContent || '3.5s'; }
-    if ($('fcAmpSlider') && $('fxAmpSlider')) { $('fcAmpSlider').value = $('fxAmpSlider').value; if ($('fcAmpVal')) $('fcAmpVal').textContent = $('fxAmpVal')?.textContent || '1.0×'; }
-    if ($('fcPulseSlider') && $('fxPulseSlider')) { $('fcPulseSlider').value = $('fxPulseSlider').value; if ($('fcPulseVal')) $('fcPulseVal').textContent = $('fxPulseVal')?.textContent || '60%'; }
-  };
-  $('fcBtnPlayToggle')?.addEventListener('click', () => { $('btnFxPlayToggle')?.click(); setTimeout(syncFxConsoleFromHud, 40); });
-  $('fcBtnAutoAll')?.addEventListener('click', () => { $('btnFxAutoPresetAll')?.click(); setTimeout(syncFxConsoleFromHud, 60); });
-  $('fcEnableChk')?.addEventListener('change', (e) => {
-    if ($('fxLayerEnableChk')) { $('fxLayerEnableChk').checked = e.target.checked; $('fxLayerEnableChk').dispatchEvent(new Event('change')); }
-  });
-  $('fcPresetSel')?.addEventListener('change', (e) => {
-    if ($('fxPresetSel')) { $('fxPresetSel').value = e.target.value; $('fxPresetSel').dispatchEvent(new Event('change')); }
-  });
-  $('fcDurSlider')?.addEventListener('input', (e) => {
-    if ($('fxDurSlider')) { $('fxDurSlider').value = e.target.value; $('fxDurSlider').dispatchEvent(new Event('input')); }
-    if ($('fcDurVal')) $('fcDurVal').textContent = `${Number(e.target.value).toFixed(1)}s`;
-  });
-  $('fcAmpSlider')?.addEventListener('input', (e) => {
-    if ($('fxAmpSlider')) { $('fxAmpSlider').value = e.target.value; $('fxAmpSlider').dispatchEvent(new Event('input')); }
-    if ($('fcAmpVal')) $('fcAmpVal').textContent = `${Number(e.target.value).toFixed(1)}×`;
-  });
-  $('fcPulseSlider')?.addEventListener('input', (e) => {
-    if ($('fxPulseSlider')) { $('fxPulseSlider').value = e.target.value; $('fxPulseSlider').dispatchEvent(new Event('input')); }
-    if ($('fcPulseVal')) $('fcPulseVal').textContent = `${e.target.value}%`;
-  });
-  $('fcResSel')?.addEventListener('change', (e) => { if ($('fxExportResSel')) $('fxExportResSel').value = e.target.value; });
-  $('fcFpsSel')?.addEventListener('change', (e) => { if ($('fxExportFpsSel')) $('fxExportFpsSel').value = e.target.value; });
-  $('fcBtnExportZip')?.addEventListener('click', () => $('btnFxExportZip')?.click());
-  $('fcBtnExportWebm')?.addEventListener('click', () => $('btnFxExportWebm')?.click());
-  window.__lcSyncFxConsole = syncFxConsoleFromHud;
-
-  const savedWs = settings.data.workspaceMode || 'retouch';
+  // 初始化恢复上次工作区（自动将旧版 6 工作区映射至 work）
+  const savedWs = normalizeWorkspaceId(settings.data.workspaceMode || 'work');
   applyWorkspaceMode(savedWs, { persist: false, silent: true });
 }
 

@@ -50,7 +50,7 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
     "pixelated": False,
     "wheelZoomToCursor": True,
     "invertWheelZoom": False,
-    "spaceAction": "peek_orig",     # peek_orig | pan
+    "spaceAction": "pan",            # pan (PS/SAI默认临时抓手) | peek_orig
     "nudgeStep": 1,
     "nudgeFastStep": 10,
     "showTransformHud": True,
@@ -65,16 +65,26 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
     },
     "apiProfiles": [],               # 多套 API 方案预设 [{id, name, provider, model, planModel, apiKey, endpoint, webhookUrl}]
     "activeApiProfileId": "",
-    "workspaceMode": "retouch",      # split | retouch | inspect | review | fx | export
-    "workspaceTabs": ["split", "retouch", "inspect", "review", "fx", "export"],
+    "workspaceMode": "work",         # split (拆层) | work (修检合一主战场) | fx (特效)
+    "workspaceTabs": ["split", "work", "fx"],
     "wsLayouts": {},                 # 各工作区记忆的面板折叠与导航器状态
     "brushStabilizer": 0,            # SAI 风格手抖修正 0..7
-    "showNavigator": True,           # SAI 风格左上角实时导航器小窗
+    "showNavigator": True,           # SAI 风格实时导航器小窗
     "keymapPreset": "sai2",         # sai2 | photoshop | csp | custom
     "keybindings": {
         "tool_hand": "KeyH",
-        "tool_move": "KeyT",
-        "tool_annotate": "KeyB",
+        "tool_move": "KeyV",
+        "tool_pen": "KeyP",
+        "tool_wand": "KeyW",
+        "tool_paint": "KeyB",
+        "tool_eraser": "KeyE",
+        "tool_restore": "KeyR",
+        "tool_clone": "KeyS",
+        "tool_blur": "KeyU",
+        "tool_eyedropper": "KeyI",
+        "tool_color": "KeyC",
+        "tool_annotate": "KeyA",
+        "alpha_lock": "Slash",
         "flip_x": "KeyF",
         "zoom_fit": "Digit0",
         "zoom_100": "Equal",
@@ -2941,7 +2951,7 @@ def v1_download_fx_export(project_id: str, filename: str):
 # ============================================================================
 # 自动更新系统（GitHub Releases 检测 + 保留用户工程/配置的静默热更新）
 # ============================================================================
-APP_VERSION = "0.1.2-beta"
+APP_VERSION = "0.2.0-beta"
 GITHUB_REPO = "nightingale2353716379-spec/LayerCraft-Studio"
 _UPDATE_LOCK = threading.RLock()
 _UPDATE_STATE: dict[str, Any] = {
