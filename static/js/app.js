@@ -215,6 +215,21 @@ function applySettingsToDom(cfg) {
       sel.value = vStr;
     }
   }
+  const apiPill = $('btnTopApiPill');
+  const apiPillTxt = $('topApiPillText');
+  if (apiPill && apiPillTxt) {
+    const hasKey = Boolean((cfg.api?.apiKey || '').trim());
+    const profs = Array.isArray(cfg.apiProfiles) ? cfg.apiProfiles : [];
+    const activeProf = profs.find((p) => p.id === cfg.activeApiProfileId);
+    if (hasKey) {
+      apiPill.classList.add('ready');
+      const label = activeProf?.name || (cfg.api?.provider === 'openai' ? 'OpenAI / 中转' : (cfg.api?.provider === 'gemini' ? 'Gemini / 中转' : 'API'));
+      apiPillTxt.textContent = `${label} · 已就绪`;
+    } else {
+      apiPill.classList.remove('ready');
+      apiPillTxt.textContent = '离线精修模式';
+    }
+  }
   const qcMenuBtn = $('menuToggleQcGate');
   if (qcMenuBtn) {
     qcMenuBtn.textContent = cfg.preDeliveryGate !== false ? '交付前检查门禁：已开启 ✓' : '交付前检查门禁：已关闭';
@@ -229,6 +244,10 @@ function updateHeaderStats() {
   $('statPending').textContent = flat.filter((l) => l.status === 'pending_review').length;
   $('statRework').textContent = flat.filter((l) => l.status === 'rework').length;
   $('canvasResTag').textContent = store.project ? `${store.project.canvas_width}×${store.project.canvas_height}` : '--';
+  try {
+    const title = store.project?.title;
+    document.title = title ? `LayerCraft Studio - ${title}` : 'LayerCraft Studio';
+  } catch (e) {}
 }
 
 function syncUndoButtons() {
@@ -471,13 +490,42 @@ function renderHomeGrid() {
       <div class="proj-cover">
         <img src="${p.cover_url || `/api/project/${encodeURIComponent(p.id)}/cover`}" alt="${p.title}" loading="lazy" />
         <span class="proj-type-tag">${tag}</span>
-        <button type="button" class="proj-del-btn" title="删除此工程及磁盘上的拆分图层">删除</button>
+        <div class="proj-card-actions">
+          <button type="button" class="proj-act-btn proj-rename-btn" title="重命名此工程">重命名</button>
+          <button type="button" class="proj-act-btn proj-open-btn" title="在资源管理器中打开此工程文件夹">📂</button>
+          <button type="button" class="proj-act-btn danger proj-del-btn" title="删除此工程及磁盘上的拆分图层">删除</button>
+        </div>
       </div>
       <div class="proj-card-body">
         <div class="proj-card-title" title="${p.title}">${p.title}</div>
         <div class="proj-card-meta"><span>${resTxt}</span><span>通过 ${p.approved_count ?? 0}/${p.layer_count ?? 0}</span></div>
       </div>
     `;
+    const renameBtn = card.querySelector('.proj-rename-btn');
+    if (renameBtn) {
+      renameBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const nextName = window.prompt('输入新的工程显示名称：', p.title);
+        if (!nextName || !nextName.trim() || nextName.trim() === p.title) return;
+        try {
+          const res = await API.renameProject(p.id, nextName.trim());
+          if (!res.ok) throw new Error(res.error || '重命名失败');
+          await loadProjectsList(store.projectId);
+          renderHomeGrid();
+          showToast(`已重命名工程为：${res.title}`);
+        } catch (err) {
+          showToast(`重命名失败：${err.message}`);
+        }
+      };
+    }
+    const openDirBtn = card.querySelector('.proj-open-btn');
+    if (openDirBtn) {
+      openDirBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const res = await API.openFolder('project', p.id);
+        showToast(res?.ok ? `已打开工程目录：${p.title}` : `打开失败：${res?.error || ''}`);
+      };
+    }
     const delBtn = card.querySelector('.proj-del-btn');
     if (delBtn) {
       delBtn.onclick = async (ev) => {
@@ -2435,7 +2483,29 @@ function renderSettingsModal() {
   $('setShowcaseSpeed').value = String(cfg.showcaseIntervalMs || 700);
   if ($('setPreDeliveryGate')) $('setPreDeliveryGate').checked = cfg.preDeliveryGate !== false;
   if ($('setAutoCheckUpdate')) $('setAutoCheckUpdate').checked = cfg.autoCheckUpdate !== false;
+  if ($('setUpdateMirrorSelect')) {
+    const mm = cfg.updateMirror || 'auto';
+    $('setUpdateMirrorSelect').value = mm;
+    if ($('setUpdateMirrorCustom')) {
+      $('setUpdateMirrorCustom').value = cfg.updateMirrorCustom || '';
+      $('setUpdateMirrorCustom').hidden = mm !== 'custom';
+    }
+  }
   $('setKeymapPreset').value = cfg.keymapPreset;
+
+  // 渲染多套 API 预设方案下拉框
+  if ($('setApiProfileSelect')) {
+    const sel = $('setApiProfileSelect');
+    const profs = Array.isArray(cfg.apiProfiles) ? cfg.apiProfiles : [];
+    sel.innerHTML = '<option value="">当前配置（未保存为预设）</option>';
+    for (const p of profs) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = `${p.name} (${p.provider || 'api'} · ${p.model || '-'})`;
+      sel.appendChild(opt);
+    }
+    sel.value = profs.some((p) => p.id === cfg.activeApiProfileId) ? cfg.activeApiProfileId : '';
+  }
 
   $('setApiProvider').value = cfg.api?.provider || 'custom_agent';
   $('setApiModel').value = cfg.api?.model || 'gemini-nano-banana-3';
@@ -2744,9 +2814,12 @@ function bindUiEvents() {
     showToast(`已切换主题：${labels[next]}`);
   };
 
-  $('btnExportZip').onclick = () => window.open(`/api/v1/projects/${encodeURIComponent(store.projectId)}/export/zip`, '_blank');
+  $('btnExportZip').onclick = () => {
+    showToast('正在打包全部透明 PNG (ZIP)... 导出后可点右上角「📁 输出目录」快速查看');
+    window.open(`/api/v1/projects/${encodeURIComponent(store.projectId)}/export/zip`, '_blank');
+  };
   const doExportPsdNow = () => {
-    showToast('正在打包标准嵌套文件夹 PSD...');
+    showToast('正在打包标准嵌套文件夹 PSD（同时存档于工程目录，可点右上角「📁 输出目录」打开）...');
     window.open(`/api/v1/projects/${encodeURIComponent(store.projectId)}/export/psd`, '_blank');
   };
   $('btnExportPsd').onclick = () => {
@@ -2769,21 +2842,58 @@ function bindUiEvents() {
     }
     doExportPsdNow();
   };
-  $('btnOpenApiDocs').onclick = () => window.open('/api/v1/docs', '_blank');
+  if ($('btnOpenApiDocs')) $('btnOpenApiDocs').onclick = () => window.open('/api/v1/docs', '_blank');
+  if ($('btnTopApiPill')) {
+    $('btnTopApiPill').onclick = () => { openSettingsModal('api'); refreshStorageAndAbout(); };
+  }
+  if ($('btnTopOpenOutputs')) {
+    $('btnTopOpenOutputs').onclick = async () => {
+      const pid = (store.projectId && $('homeScreen')?.hidden) ? store.projectId : '';
+      const res = await API.openFolder(pid ? 'project' : 'outputs', pid);
+      showToast(res?.ok ? '已在资源管理器中打开目录' : `打开失败：${res?.error || ''}`);
+    };
+  }
   $('btnOpenSettings').onclick = () => { openSettingsModal('appearance'); refreshStorageAndAbout(); };
   $('btnCloseSettings').onclick = closeSettingsModal;
   if ($('btnCloseSettingsFoot')) $('btnCloseSettingsFoot').onclick = closeSettingsModal;
   $('settingsModal').onclick = (e) => { if (e.target.id === 'settingsModal') closeSettingsModal(); };
 
-  // 设置面板实时搜索 + 数据与存储 + 关于我们
+  // 设置面板实时搜索 + 暂存盘/数据存储 + 多套 API 预设 + 国内更新源 + 关于我们
   async function refreshStorageAndAbout() {
     try {
       const info = await API.getStorageInfo();
       if (!info?.ok) return;
-      if ($('setOutputsPathBox')) $('setOutputsPathBox').textContent = info.outputs_dir || '-';
+      if ($('setOutputsPathBox')) $('setOutputsPathBox').textContent = `当前生效路径：${info.outputs_dir || '-'}`;
+      if ($('setOutputsDirInput')) $('setOutputsDirInput').value = info.custom_outputs_dir || '';
+      if ($('setScratchDirInput')) $('setScratchDirInput').value = info.custom_scratch_dir || '';
       if ($('setConfigPathBox')) $('setConfigPathBox').textContent = info.settings_path || '-';
       if ($('setCacheStatsDesc')) {
-        $('setCacheStatsDesc').textContent = `当前占用 ${info.cache_size_mb} MB（共 ${info.cache_files} 个预览缓存文件，清理不影响原图与工程）`;
+        $('setCacheStatsDesc').textContent = `当前暂存盘：${info.scratch_dir || '-'} · 已占用 ${info.cache_size_mb} MB（${info.cache_files} 个缓存文件）`;
+      }
+      if ($('scratchDrivesGrid')) {
+        const grid = $('scratchDrivesGrid');
+        grid.innerHTML = '';
+        const curScr = String(info.scratch_dir || '').toUpperCase();
+        for (const d of (info.drives || [])) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          const isCur = curScr.startsWith(String(d.drive || '').toUpperCase());
+          btn.className = `drive-chip${isCur ? ' active' : ''}`;
+          btn.innerHTML = `<strong>${d.label} (${d.drive})</strong><small>可用 ${d.free_gb} GB / 共 ${d.total_gb} GB</small>`;
+          btn.onclick = async () => {
+            const targetPath = `${d.drive}LayerCraft_Scratch`;
+            if ($('setScratchDirInput')) $('setScratchDirInput').value = targetPath;
+            const res = await API.saveStorageSettings({ scratchDir: targetPath });
+            if (res?.ok) {
+              settings.update({ storage: { ...(settings.data.storage || {}), scratchDir: targetPath } });
+              showToast(`✅ 暂存盘已切换至 ${targetPath}`);
+              refreshStorageAndAbout();
+            } else {
+              showToast(`切换失败：${res?.error || ''}`);
+            }
+          };
+          grid.appendChild(btn);
+        }
       }
       if ($('aboutVerPill')) $('aboutVerPill').textContent = `v${info.version}`;
       if ($('aboutRuntimeMeta')) {
@@ -2795,6 +2905,153 @@ function bindUiEvents() {
       }
       window.__lcStorageDiag = info;
     } catch (e) {}
+  }
+  const applyStoragePatch = async (patch, okMsg) => {
+    try {
+      const res = await API.saveStorageSettings(patch);
+      if (!res?.ok) throw new Error(res?.error || '保存失败');
+      await settings.update({ storage: { ...(settings.data.storage || {}), ...patch } });
+      showToast(okMsg);
+      refreshStorageAndAbout();
+      if ('outputsDir' in patch) {
+        await loadProjectsList();
+        renderHomeGrid();
+      }
+    } catch (err) {
+      showToast(`存储设置失败：${err.message}`);
+    }
+  };
+  if ($('btnBrowseScratchDir')) {
+    $('btnBrowseScratchDir').onclick = async () => {
+      const res = await API.pickFolder('选择 LayerCraft Studio 暂存盘目录（建议选择空间大的非系统盘）');
+      if (res?.ok && res.path) {
+        if ($('setScratchDirInput')) $('setScratchDirInput').value = res.path;
+        await applyStoragePatch({ scratchDir: res.path }, `✅ 暂存盘已设为：${res.path}`);
+      }
+    };
+  }
+  if ($('btnApplyScratchDir')) {
+    $('btnApplyScratchDir').onclick = () => applyStoragePatch({ scratchDir: ($('setScratchDirInput')?.value || '').trim() }, '✅ 暂存盘路径已保存生效');
+  }
+  if ($('btnResetScratchDir')) {
+    $('btnResetScratchDir').onclick = () => {
+      if ($('setScratchDirInput')) $('setScratchDirInput').value = '';
+      applyStoragePatch({ scratchDir: '' }, '已恢复默认暂存盘目录');
+    };
+  }
+  if ($('btnOpenScratchDir')) {
+    $('btnOpenScratchDir').onclick = async () => {
+      const res = await API.openFolder('scratch');
+      showToast(res?.ok ? '已在资源管理器中打开暂存盘目录' : `打开失败：${res?.error || ''}`);
+    };
+  }
+  if ($('btnBrowseOutputsDir')) {
+    $('btnBrowseOutputsDir').onclick = async () => {
+      const res = await API.pickFolder('选择工程与导出文件存放目录 (outputs)');
+      if (res?.ok && res.path) {
+        if ($('setOutputsDirInput')) $('setOutputsDirInput').value = res.path;
+        await applyStoragePatch({ outputsDir: res.path }, `✅ 工程目录已切换至：${res.path}`);
+      }
+    };
+  }
+  if ($('btnApplyOutputsDir')) {
+    $('btnApplyOutputsDir').onclick = () => applyStoragePatch({ outputsDir: ($('setOutputsDirInput')?.value || '').trim() }, '✅ 工程存储目录已保存生效');
+  }
+  if ($('btnResetOutputsDir')) {
+    $('btnResetOutputsDir').onclick = () => {
+      if ($('setOutputsDirInput')) $('setOutputsDirInput').value = '';
+      applyStoragePatch({ outputsDir: '' }, '已恢复默认工程输出目录');
+    };
+  }
+
+  // 多套 API 预设方案切换 / 新增 / 更新 / 删除
+  const readApiFormValues = () => ({
+    provider: $('setApiProvider')?.value || 'custom_agent',
+    model: ($('setApiModel')?.value || '').trim(),
+    planModel: ($('setApiPlanModel')?.value || '').trim(),
+    apiKey: ($('setApiKey')?.value || '').trim(),
+    endpoint: ($('setApiEndpoint')?.value || '').trim(),
+    webhookUrl: ($('setApiWebhook')?.value || '').trim(),
+    autoWatchRework: true,
+  });
+  if ($('setApiProfileSelect')) {
+    $('setApiProfileSelect').onchange = async (e) => {
+      const id = e.target.value;
+      if (!id) return;
+      const prof = (settings.data.apiProfiles || []).find((p) => p.id === id);
+      if (!prof) return;
+      await settings.update({
+        activeApiProfileId: prof.id,
+        api: {
+          provider: prof.provider || 'gemini',
+          model: prof.model || '',
+          planModel: prof.planModel || '',
+          apiKey: prof.apiKey || '',
+          endpoint: prof.endpoint || '',
+          webhookUrl: prof.webhookUrl || '',
+          autoWatchRework: true,
+        },
+      });
+      renderSettingsModal();
+      showToast(`✅ 已切换至 API 方案：${prof.name}`);
+    };
+  }
+  if ($('btnApiProfileAdd')) {
+    $('btnApiProfileAdd').onclick = async () => {
+      const vals = readApiFormValues();
+      const name = window.prompt('为当前 API 配置起个方案名称（如「主力中转站」「Google 官方」）：', `${vals.provider} 方案`);
+      if (!name || !name.trim()) return;
+      const id = `prof_${Date.now()}`;
+      const nextList = [...(settings.data.apiProfiles || []), { id, name: name.trim(), ...vals }];
+      await settings.update({ apiProfiles: nextList, activeApiProfileId: id, api: vals });
+      renderSettingsModal();
+      showToast(`✅ 已保存并启用新 API 方案：${name.trim()}`);
+    };
+  }
+  if ($('btnApiProfileUpdate')) {
+    $('btnApiProfileUpdate').onclick = async () => {
+      const id = $('setApiProfileSelect')?.value;
+      if (!id) {
+        showToast('请先在下拉框选中一个已有方案，或点「+ 保存为新方案」');
+        return;
+      }
+      const vals = readApiFormValues();
+      const nextList = (settings.data.apiProfiles || []).map((p) => (p.id === id ? { ...p, ...vals } : p));
+      await settings.update({ apiProfiles: nextList, activeApiProfileId: id, api: vals });
+      renderSettingsModal();
+      showToast('✅ 已更新当前选中的 API 方案');
+    };
+  }
+  if ($('btnApiProfileDelete')) {
+    $('btnApiProfileDelete').onclick = async () => {
+      const id = $('setApiProfileSelect')?.value;
+      if (!id) {
+        showToast('当前未选中可删除的预设方案');
+        return;
+      }
+      const target = (settings.data.apiProfiles || []).find((p) => p.id === id);
+      if (!window.confirm(`确定删除 API 预设方案「${target?.name || id}」吗？`)) return;
+      const nextList = (settings.data.apiProfiles || []).filter((p) => p.id !== id);
+      await settings.update({ apiProfiles: nextList, activeApiProfileId: '' });
+      renderSettingsModal();
+      showToast('已删除该 API 预设方案');
+    };
+  }
+
+  // 国内更新下载源切换
+  if ($('setUpdateMirrorSelect')) {
+    $('setUpdateMirrorSelect').onchange = (e) => {
+      const mm = e.target.value;
+      if ($('setUpdateMirrorCustom')) $('setUpdateMirrorCustom').hidden = mm !== 'custom';
+      settings.update({ updateMirror: mm });
+      showToast('已保存应用内更新下载源设置');
+    };
+  }
+  if ($('setUpdateMirrorCustom')) {
+    $('setUpdateMirrorCustom').onchange = (e) => {
+      settings.update({ updateMirrorCustom: (e.target.value || '').trim() });
+      showToast('已保存自定义加速镜像前缀');
+    };
   }
   if ($('settingsSearchInput')) {
     $('settingsSearchInput').oninput = (e) => {
@@ -3004,8 +3261,8 @@ function bindUiEvents() {
     if (qcGate.active) stopQcGate();
     else startQcGate('showcase');
   };
-  $('btnHomeSettings').onclick = () => openSettingsModal('appearance');
-  $('btnHomeApi').onclick = () => window.open('/api/v1/docs', '_blank');
+  $('btnHomeSettings').onclick = () => { openSettingsModal('appearance'); refreshStorageAndAbout(); };
+  if ($('btnHomeApi')) $('btnHomeApi').onclick = () => window.open('/api/v1/docs', '_blank');
 
   document.querySelectorAll('[data-home-filter]').forEach((b) => {
     b.onclick = () => {

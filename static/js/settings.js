@@ -139,6 +139,14 @@ export const DEFAULT_SETTINGS = {
   reducedMotion: false,
   preDeliveryGate: true,
   autoCheckUpdate: true,
+  updateMirror: 'auto',
+  updateMirrorCustom: '',
+  storage: {
+    outputsDir: '',
+    scratchDir: '',
+  },
+  apiProfiles: [],
+  activeApiProfileId: '',
   keymapPreset: 'sai2',
   keybindings: { ...KEYMAP_PRESETS.sai2.bindings },
   api: {

@@ -43,18 +43,45 @@ else:
     RESOURCE_DIR = BASE_DIR
 _env_outputs = os.environ.get("LAYERCRAFT_OUTPUTS_DIR", "").strip()
 if _env_outputs:
-    OUTPUTS_DIR = Path(_env_outputs)
+    DEFAULT_OUTPUTS_DIR = Path(_env_outputs)
 elif not getattr(sys, "frozen", False) and (BASE_DIR.parent / "outputs").exists():
-    OUTPUTS_DIR = BASE_DIR.parent / "outputs"
+    DEFAULT_OUTPUTS_DIR = BASE_DIR.parent / "outputs"
 else:
-    OUTPUTS_DIR = BASE_DIR / "outputs"
-OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    DEFAULT_OUTPUTS_DIR = BASE_DIR / "outputs"
+DEFAULT_CACHE_DIR = BASE_DIR / ".preview_cache"
+
+OUTPUTS_DIR = DEFAULT_OUTPUTS_DIR
+CACHE_DIR = DEFAULT_CACHE_DIR
 ROOT_DIR = OUTPUTS_DIR.parent
 TEMPLATES_PROJ_DIR = BASE_DIR / "template_projects"
 if not TEMPLATES_PROJ_DIR.exists() and (RESOURCE_DIR / "template_projects").exists():
     TEMPLATES_PROJ_DIR = RESOURCE_DIR / "template_projects"
-CACHE_DIR = BASE_DIR / ".preview_cache"
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def apply_storage_settings(outputs_dir_str: str = "", scratch_dir_str: str = "") -> tuple[Path, Path]:
+    """根据用户设置动态切换工程存储目录与暂存盘（预览缓存目录），留空则恢复默认位置。"""
+    global OUTPUTS_DIR, CACHE_DIR, ROOT_DIR
+    out_p = Path(outputs_dir_str.strip()) if (outputs_dir_str or "").strip() else DEFAULT_OUTPUTS_DIR
+    cache_p = Path(scratch_dir_str.strip()) if (scratch_dir_str or "").strip() else DEFAULT_CACHE_DIR
+    out_p.mkdir(parents=True, exist_ok=True)
+    cache_p.mkdir(parents=True, exist_ok=True)
+    OUTPUTS_DIR = out_p
+    CACHE_DIR = cache_p
+    ROOT_DIR = OUTPUTS_DIR.parent
+    return OUTPUTS_DIR, CACHE_DIR
+
+
+def _init_storage_from_user_settings() -> None:
+    try:
+        from api_v1 import load_user_settings
+        st = (load_user_settings() or {}).get("storage") or {}
+        apply_storage_settings(str(st.get("outputsDir") or ""), str(st.get("scratchDir") or ""))
+    except Exception:
+        OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+_init_storage_from_user_settings()
 
 
 def ensure_official_templates_seeded() -> None:

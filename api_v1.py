@@ -57,6 +57,14 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
     "reducedMotion": False,
     "preDeliveryGate": True,
     "autoCheckUpdate": True,
+    "updateMirror": "auto",          # auto (直连优先失败切国内镜像) | direct | ghfast | ghproxy | custom
+    "updateMirrorCustom": "",
+    "storage": {
+        "outputsDir": "",            # 留空默认使用软件目录下 outputs/
+        "scratchDir": "",            # 暂存盘（预览缓存与临时文件目录），留空默认 .preview_cache/
+    },
+    "apiProfiles": [],               # 多套 API 方案预设 [{id, name, provider, model, planModel, apiKey, endpoint, webhookUrl}]
+    "activeApiProfileId": "",
     "keymapPreset": "sai2",         # sai2 | photoshop | csp | custom
     "keybindings": {
         "tool_hand": "KeyH",
@@ -157,6 +165,10 @@ def _read_settings_unlocked() -> dict[str, Any]:
         merged = _deep_merge(DEFAULT_USER_SETTINGS, saved if isinstance(saved, dict) else {})
         if isinstance(merged.get("api"), dict) and merged["api"].get("apiKey"):
             merged["api"]["apiKey"] = _decrypt_secret(str(merged["api"]["apiKey"]))
+        if isinstance(merged.get("apiProfiles"), list):
+            for prof in merged["apiProfiles"]:
+                if isinstance(prof, dict) and prof.get("apiKey"):
+                    prof["apiKey"] = _decrypt_secret(str(prof["apiKey"]))
         return merged
     except Exception:
         return json.loads(json.dumps(DEFAULT_USER_SETTINGS))
@@ -174,6 +186,10 @@ def save_user_settings(patch: dict[str, Any]) -> dict[str, Any]:
         to_write = json.loads(json.dumps(merged))
         if isinstance(to_write.get("api"), dict) and to_write["api"].get("apiKey"):
             to_write["api"]["apiKey"] = _encrypt_secret(str(to_write["api"]["apiKey"]))
+        if isinstance(to_write.get("apiProfiles"), list):
+            for prof in to_write["apiProfiles"]:
+                if isinstance(prof, dict) and prof.get("apiKey"):
+                    prof["apiKey"] = _encrypt_secret(str(prof["apiKey"]))
         tmp_path = SETTINGS_PATH.with_suffix(".json.tmp")
         tmp_path.write_text(json.dumps(to_write, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp_path, SETTINGS_PATH)
@@ -1513,24 +1529,40 @@ def _normalize_openai_base(endpoint: str) -> str:
     return f"{ep}/v1"
 
 
-def _urlopen_json(req, timeout: int = 120) -> dict:
+def _urlopen_json(req, timeout: int = 120, max_retries: int = 3) -> dict:
     import urllib.error
     import urllib.request
     # 注入标准客户端请求头，防止 Cloudflare WAF (1010) 拦截 Python 默认 urllib User-Agent！
     if not req.has_header("User-agent"):
-        req.add_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LayerCraftStudio/5.3")
+        req.add_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LayerCraftStudio/5.9")
     if not req.has_header("Accept"):
         req.add_header("Accept", "application/json, text/plain, */*")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        body = ""
+
+    backoff_delays = (3.0, 7.0, 14.0)
+    last_err: Exception | None = None
+    for attempt in range(max_retries + 1):
         try:
-            body = e.read().decode("utf-8", errors="ignore")[:320]
-        except Exception:
-            pass
-        raise RuntimeError(f"HTTP {e.code} {e.reason}: {body or '请检查 API Key、模型名与中转地址'}") from e
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode("utf-8", errors="ignore")[:320]
+            except Exception:
+                pass
+            # 对 429 限流 / 502 / 503 / 504 临时过载自动退避重试，极大提升批量排队拆层成功率
+            if e.code in (429, 502, 503, 504) and attempt < max_retries:
+                time.sleep(backoff_delays[min(attempt, len(backoff_delays) - 1)])
+                last_err = RuntimeError(f"HTTP {e.code} {e.reason}: {body or '服务繁忙/限流'}")
+                continue
+            raise RuntimeError(f"HTTP {e.code} {e.reason}: {body or '请检查 API Key、模型名与中转地址'}") from e
+        except (urllib.error.URLError, TimeoutError, ConnectionResetError, OSError) as e:
+            if attempt < max_retries:
+                time.sleep(backoff_delays[min(attempt, len(backoff_delays) - 1)])
+                last_err = e
+                continue
+            raise RuntimeError(f"网络请求失败：{e}") from e
+    raise RuntimeError(str(last_err or "API 请求多次重试后仍失败"))
 
 
 def _extract_image_from_chat_completion(raw: dict) -> Image.Image | None:
@@ -3033,6 +3065,26 @@ def v1_apply_update():
     app_dir = _API_BASE_DIR
     is_frozen = bool(getattr(sys, "frozen", False))
     cur_exe = Path(sys.executable).resolve()
+    cfg_now = load_user_settings()
+    mirror_mode = str(cfg_now.get("updateMirror") or "auto").strip().lower()
+    mirror_custom = str(cfg_now.get("updateMirrorCustom") or "").strip()
+
+    def _build_download_candidates(raw_url: str) -> list[tuple[str, str]]:
+        """根据用户选择的国内加速源策略构造下载候选列表 [(源标签, URL)]。"""
+        ghfast = ("国内加速源 ghfast", f"https://ghfast.top/{raw_url}")
+        ghproxy = ("国内加速源 gh-proxy", f"https://gh-proxy.com/{raw_url}")
+        direct = ("GitHub 官方直连", raw_url)
+        if mirror_mode == "direct":
+            return [direct]
+        if mirror_mode == "ghfast":
+            return [ghfast, ghproxy, direct]
+        if mirror_mode == "ghproxy":
+            return [ghproxy, ghfast, direct]
+        if mirror_mode == "custom" and mirror_custom:
+            pref = mirror_custom if mirror_custom.endswith("/") else (mirror_custom + "/")
+            return [("自定义加速源", f"{pref}{raw_url}"), ghfast, direct]
+        # auto: 优先尝试直连，若超时/断流自动无缝切换国内加速源
+        return [direct, ghfast, ghproxy]
 
     def _worker():
         upd_root = app_dir / "_update_tmp"
@@ -3042,27 +3094,44 @@ def v1_apply_update():
             upd_root.mkdir(parents=True, exist_ok=True)
             zip_dst = upd_root / "release.zip"
 
-            req = urllib.request.Request(
-                download_url,
-                headers={"User-Agent": f"LayerCraft-Studio/{APP_VERSION}"},
-            )
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                total = int(resp.headers.get("Content-Length") or 0)
-                done = 0
-                with open(zip_dst, "wb") as fp:
-                    while True:
-                        chunk = resp.read(256 * 1024)
-                        if not chunk:
-                            break
-                        fp.write(chunk)
-                        done += len(chunk)
-                        if total > 0:
-                            pct = min(82, max(3, int(done * 82 / total)))
-                            mb_done = done / (1024 * 1024)
-                            mb_tot = total / (1024 * 1024)
-                            with _UPDATE_LOCK:
-                                _UPDATE_STATE["progress"] = pct
-                                _UPDATE_STATE["message"] = f"正在下载更新包 ({mb_done:.1f} / {mb_tot:.1f} MB)..."
+            candidates = _build_download_candidates(download_url)
+            downloaded_ok = False
+            last_dl_err = ""
+            for src_label, cand_url in candidates:
+                try:
+                    with _UPDATE_LOCK:
+                        _UPDATE_STATE["message"] = f"正在通过 {src_label} 连接下载..."
+                    req = urllib.request.Request(
+                        cand_url,
+                        headers={"User-Agent": f"LayerCraft-Studio/{APP_VERSION}"},
+                    )
+                    with urllib.request.urlopen(req, timeout=22) as resp:
+                        total = int(resp.headers.get("Content-Length") or 0)
+                        done = 0
+                        with open(zip_dst, "wb") as fp:
+                            while True:
+                                chunk = resp.read(256 * 1024)
+                                if not chunk:
+                                    break
+                                fp.write(chunk)
+                                done += len(chunk)
+                                if total > 0:
+                                    pct = min(82, max(3, int(done * 82 / total)))
+                                    mb_done = done / (1024 * 1024)
+                                    mb_tot = total / (1024 * 1024)
+                                    with _UPDATE_LOCK:
+                                        _UPDATE_STATE["progress"] = pct
+                                        _UPDATE_STATE["message"] = f"[{src_label}] 正在下载 ({mb_done:.1f} / {mb_tot:.1f} MB)..."
+                        if total > 0 and done < total * 0.98:
+                            raise RuntimeError(f"下载未完整 ({done}/{total} bytes)")
+                        downloaded_ok = True
+                        break
+                except Exception as dl_exc:
+                    last_dl_err = f"{src_label}: {dl_exc}"
+                    continue
+
+            if not downloaded_ok:
+                raise RuntimeError(f"全部下载源均失败，请检查网络或切换镜像源（{last_dl_err}）")
 
             with _UPDATE_LOCK:
                 _UPDATE_STATE["status"] = "extracting"
@@ -3127,10 +3196,59 @@ def v1_apply_update():
     return jsonify({"ok": True, "status": "downloading"})
 
 
-@v1_bp.route("/system/storage", methods=["GET"])
+def _list_local_drives() -> list[dict[str, Any]]:
+    """扫描本机可用磁盘盘符与剩余空间（类似 PS 暂存盘面板），方便用户一键挑选空闲大盘做暂存盘。"""
+    drives: list[dict[str, Any]] = []
+    if os.name == "nt":
+        import string
+        for letter in string.ascii_uppercase:
+            root = Path(f"{letter}:\\")
+            if not root.exists():
+                continue
+            try:
+                du = shutil.disk_usage(root)
+                drives.append({
+                    "drive": f"{letter}:\\",
+                    "label": f"{letter} 盘",
+                    "free_gb": round(du.free / (1024 ** 3), 1),
+                    "total_gb": round(du.total / (1024 ** 3), 1),
+                })
+            except OSError:
+                continue
+    else:
+        try:
+            du = shutil.disk_usage("/")
+            drives.append({
+                "drive": "/",
+                "label": "根目录 /",
+                "free_gb": round(du.free / (1024 ** 3), 1),
+                "total_gb": round(du.total / (1024 ** 3), 1),
+            })
+        except OSError:
+            pass
+    return drives
+
+
+@v1_bp.route("/system/storage", methods=["GET", "POST"])
 def v1_system_storage():
-    """返回工程输出目录、配置文件路径与预览缓存占用，用于设置面板「数据与存储」和「关于我们」。"""
+    """读取或修改工程输出目录与暂存盘（预览缓存目录），并返回本机各盘符剩余空间。"""
     srv = _srv()
+    if request.method == "POST":
+        payload = request.get_json(force=True) or {}
+        out_str = str(payload.get("outputsDir") if "outputsDir" in payload else ((load_user_settings().get("storage") or {}).get("outputsDir") or "")).strip()
+        scr_str = str(payload.get("scratchDir") if "scratchDir" in payload else ((load_user_settings().get("storage") or {}).get("scratchDir") or "")).strip()
+        try:
+            new_out, new_scr = srv.apply_storage_settings(out_str, scr_str)
+            # 验证新目录确实可写
+            probe = new_scr / ".lc_write_probe"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            save_user_settings({"storage": {"outputsDir": out_str, "scratchDir": scr_str}})
+            srv.ensure_official_templates_seeded()
+            publish_event("project_created", {"reason": "storage_changed"})
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"目录不可写或路径无效：{exc}"}), 400
+
     cache_bytes = 0
     cache_files = 0
     if srv.CACHE_DIR.exists():
@@ -3141,18 +3259,105 @@ def v1_system_storage():
                     cache_bytes += p.stat().st_size
                 except OSError:
                     pass
+    st_cfg = (load_user_settings().get("storage") or {})
     return jsonify({
         "ok": True,
         "version": APP_VERSION,
         "is_frozen": bool(getattr(sys, "frozen", False)),
         "outputs_dir": str(srv.OUTPUTS_DIR),
+        "scratch_dir": str(srv.CACHE_DIR),
+        "custom_outputs_dir": str(st_cfg.get("outputsDir") or ""),
+        "custom_scratch_dir": str(st_cfg.get("scratchDir") or ""),
+        "default_outputs_dir": str(srv.DEFAULT_OUTPUTS_DIR),
+        "default_scratch_dir": str(srv.DEFAULT_CACHE_DIR),
         "settings_path": str(SETTINGS_PATH),
         "cache_dir": str(srv.CACHE_DIR),
         "cache_files": cache_files,
         "cache_size_mb": round(cache_bytes / (1024 * 1024), 2),
+        "drives": _list_local_drives(),
         "python_version": sys.version.split()[0],
         "platform": sys.platform,
     })
+
+
+@v1_bp.route("/system/pick-folder", methods=["POST"])
+def v1_pick_folder():
+    """弹出系统原生文件夹选择器（Windows PowerShell FolderBrowserDialog），供用户挑选暂存盘或工程目录。"""
+    import subprocess
+    payload = request.get_json(force=True) or {}
+    title = str(payload.get("title") or "选择文件夹").replace("'", "")
+    if os.name != "nt":
+        return jsonify({"ok": False, "error": "仅 Windows 桌面环境支持原生文件夹弹窗"}), 400
+    ps_script = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        f"$f.Description = '{title}'; "
+        "$f.ShowNewFolderButton = $true; "
+        "if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($f.SelectedPath) }"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        chosen = (proc.stdout or "").strip()
+        return jsonify({"ok": True, "path": chosen, "cancelled": not bool(chosen)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@v1_bp.route("/system/open-folder", methods=["POST"])
+def v1_open_specific_folder():
+    """在系统文件管理器中安全打开 outputs / scratch / 指定工程目录。"""
+    import subprocess
+    srv = _srv()
+    payload = request.get_json(force=True) or {}
+    kind = str(payload.get("kind") or "outputs").strip().lower()
+    project_id = str(payload.get("project_id") or "").strip()
+    if kind == "scratch":
+        target = srv.CACHE_DIR
+    elif kind == "project" and project_id:
+        try:
+            _, cfg_path = srv.load_project(project_id)
+            target = cfg_path.parent
+        except FileNotFoundError:
+            return jsonify({"ok": False, "error": "工程不存在"}), 404
+    else:
+        target = srv.OUTPUTS_DIR
+    target.mkdir(parents=True, exist_ok=True)
+    try:
+        if os.name == "nt":
+            os.startfile(str(target))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(target)])
+        else:
+            subprocess.Popen(["xdg-open", str(target)])
+        return jsonify({"ok": True, "path": str(target)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@v1_bp.route("/projects/<project_id>/rename", methods=["POST"])
+def v1_rename_project(project_id: str):
+    """快速重命名工程显示标题（主页卡片悬停重命名）。"""
+    srv = _srv()
+    payload = request.get_json(force=True) or {}
+    new_title = str(payload.get("title") or "").strip()
+    if not new_title:
+        return jsonify({"ok": False, "error": "工程名称不能为空"}), 400
+    with srv._LOCK:
+        try:
+            data, cfg_path = srv.load_project(project_id)
+        except FileNotFoundError:
+            return jsonify({"ok": False, "error": "工程不存在"}), 404
+        data["title"] = new_title[:80]
+        data["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    publish_event("project_created", {"project_id": project_id, "reason": "project_renamed"})
+    return jsonify({"ok": True, "project_id": project_id, "title": data["title"]})
 
 
 @v1_bp.route("/system/open-outputs", methods=["POST"])

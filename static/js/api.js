@@ -312,8 +312,43 @@ export const API = {
     return r.json();
   },
 
+  async saveStorageSettings(payload) {
+    const r = await fetch('/api/v1/system/storage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return r.json();
+  },
+
+  async pickFolder(title = '选择文件夹') {
+    const r = await fetch('/api/v1/system/pick-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    });
+    return r.json();
+  },
+
+  async openFolder(kind = 'outputs', projectId = '') {
+    const r = await fetch('/api/v1/system/open-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, project_id: projectId }),
+    });
+    return r.json();
+  },
+
   async openOutputsDir() {
-    const r = await fetch('/api/v1/system/open-outputs', { method: 'POST' });
+    return this.openFolder('outputs');
+  },
+
+  async renameProject(projectId, title) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    });
     return r.json();
   },
 

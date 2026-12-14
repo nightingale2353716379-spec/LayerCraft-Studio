@@ -3372,3 +3372,83 @@ body[data-theme="sai"] .app-upd-ico {
   color: var(--text-1);
   word-break: break-all;
 }
+.scratch-drives-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+.drive-chip {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1.5px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-1);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.drive-chip:hover { border-color: var(--accent); }
+.drive-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.drive-chip strong { font-size: 12.5px; }
+.drive-chip small { font-size: 11px; color: var(--text-3); }
+.proj-card-actions {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  display: flex;
+  gap: 4px;
+  z-index: 4;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.proj-card:hover .proj-card-actions,
+.proj-card-actions:focus-within { opacity: 1; }
+.proj-act-btn {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: rgba(15, 23, 42, 0.84);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.proj-act-btn:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.proj-act-btn.danger { border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; }
+.proj-act-btn.danger:hover { background: #dc2626; border-color: #dc2626; color: #fff; }
+.api-status-pill {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.api-status-pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+.api-status-pill.ready {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+}
+.api-status-pill.ready .dot { background: #10b981; }
+body[data-theme="light"] .api-status-pill.ready,
+body[data-theme="sai"] .api-status-pill.ready { color: #059669; }
