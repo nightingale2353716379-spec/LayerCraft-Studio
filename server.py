@@ -696,6 +696,10 @@ def api_apply_layer_brush(project_id: str, layer_id: str):
             except Exception:
                 return np.array([255.0, 255.0, 255.0], dtype=np.float32)
 
+        # 若存在活跃蚂蚁线选区，栅格化选区遮罩严格保护选区外像素（PS 灵魂选区作画！）
+        sel_payload = payload.get("selection") or None
+        sel_mask_full = _build_selection_mask_from_payload(sel_payload, lw, lh) if isinstance(sel_payload, dict) else None
+
         for st in strokes:
             mode = st.get("mode", "erase")
             if mode not in ("erase", "restore_full", "restore_rgb", "paint", "clone", "blur"):
@@ -754,6 +758,8 @@ def api_apply_layer_brush(project_id: str, layer_id: str):
                 np.maximum(mask[y0_m:y1_m, x0_m:x1_m], kernel[ky0:ky1, kx0:kx1], out=mask[y0_m:y1_m, x0_m:x1_m])
 
             m = np.clip(mask * strength, 0.0, 1.0)
+            if sel_mask_full is not None:
+                m = m * sel_mask_full[by0:by1, bx0:bx1]
             sub_rgba = layer_arr[by0:by1, bx0:bx1]
             alpha_lock = bool(st.get("alphaLock"))
             saved_alpha = sub_rgba[..., 3].copy() if alpha_lock else None
@@ -1568,6 +1574,106 @@ def api_extract_sublayer(project_id: str, layer_id: str):
     })
 
 
+def _build_selection_mask_from_payload(payload: dict | None, cw: int, ch: int) -> np.ndarray | None:
+    """将前端发来的选区载荷（mask_data_url + bezier_paths + invert + feather_px + antialias）栅格化为 [0,1] 浮点遮罩。"""
+    if not isinstance(payload, dict):
+        return None
+    bezier_paths = payload.get("bezier_paths") or []
+    mask_data_url = payload.get("mask_data_url") or ""
+    if not bezier_paths and not mask_data_url.startswith("data:image/png;base64,"):
+        return None
+    import cv2
+    invert = bool(payload.get("invert", False))
+    feather_px = float(np.clip(payload.get("feather_px", 0.0), 0.0, 20.0))
+    antialias = bool(payload.get("antialias", True))
+
+    sel_mask = np.zeros((ch, cw), dtype=np.float32)
+    if mask_data_url.startswith("data:image/png;base64,"):
+        raw = base64.b64decode(mask_data_url.split(",", 1)[1])
+        m_im = Image.open(io.BytesIO(raw)).convert("L")
+        if m_im.size != (cw, ch):
+            m_im = m_im.resize((cw, ch), Image.LANCZOS)
+        sel_mask = np.maximum(sel_mask, np.asarray(m_im, dtype=np.float32) / 255.0)
+    if bezier_paths:
+        sel_mask = np.maximum(sel_mask, _rasterize_bezier_paths(bezier_paths, cw, ch))
+    if invert:
+        sel_mask = 1.0 - sel_mask
+    if feather_px >= 0.35:
+        sel_mask = cv2.GaussianBlur(sel_mask, (0, 0), float(feather_px))
+    elif antialias:
+        sel_mask = cv2.GaussianBlur(sel_mask, (0, 0), 0.5)
+    return np.clip(sel_mask, 0.0, 1.0)
+
+
+@app.route("/api/project/<project_id>/layer/<layer_id>/fill-selection", methods=["POST"])
+@app.route("/api/v1/projects/<project_id>/layers/<layer_id>/fill-selection", methods=["POST"])
+def api_fill_selection_pixels(project_id: str, layer_id: str):
+    """PS 经典 Alt+Delete 逻辑：用当前前景色填充活跃选区（遵守锁透明像素），自动留存前后快照支持 Ctrl+Z/Y。"""
+    payload = request.get_json(force=True) or {}
+    color_hex = str(payload.get("color") or "#ffffff").strip().lstrip("#")
+    if len(color_hex) == 3:
+        color_hex = "".join(c * 2 for c in color_hex)
+    try:
+        rgb = np.array([int(color_hex[0:2], 16), int(color_hex[2:4], 16), int(color_hex[4:6], 16)], dtype=np.float32)
+    except Exception:
+        rgb = np.array([255.0, 255.0, 255.0], dtype=np.float32)
+    alpha_lock = bool(payload.get("alpha_lock", False))
+    fill_opacity = float(np.clip(payload.get("opacity", 1.0), 0.05, 1.0))
+
+    with _LOCK:
+        data, _ = load_project(project_id)
+        tree = ensure_tree(data)
+        node = find_node_in_tree(tree, layer_id)
+        if node is None or node.get("kind") == "folder" or node.get("is_original"):
+            return jsonify({"ok": False, "error": "请选择普通拆分图层（原画参考 L00 不可填充）"}), 400
+        layers_dir = Path(data["layers_dir"])
+        fpath = layers_dir / node.get("filename", "")
+        if not fpath.exists():
+            return jsonify({"ok": False, "error": "图层 PNG 不存在"}), 404
+
+        cw = int(data.get("canvas_width", 1920))
+        ch = int(data.get("canvas_height", 1080))
+        sel_mask = _build_selection_mask_from_payload(payload, cw, ch)
+        if sel_mask is None:
+            return jsonify({"ok": False, "error": "当前没有活跃选区"}), 400
+
+        src_im = Image.open(fpath).convert("RGBA")
+        if src_im.size != (cw, ch):
+            src_im = src_im.resize((cw, ch), Image.LANCZOS)
+        src_arr = np.array(src_im, dtype=np.float32)
+        m = np.clip(sel_mask * fill_opacity, 0.0, 1.0)
+        snap_before = _snapshot_layer(layers_dir, layer_id, fpath, tag="before_fill_sel", note="填充选区前备份")
+
+        if alpha_lock:
+            # 锁透明像素：只替换已有像素颜色，保持原 Alpha 轮廓不变
+            has_a = src_arr[..., 3] > 0.5
+            m_eff = m * has_a.astype(np.float32)
+            src_arr[..., :3] = src_arr[..., :3] * (1.0 - m_eff[..., None]) + rgb[None, None, :] * m_eff[..., None]
+        else:
+            a0 = src_arr[..., 3] / 255.0
+            a_out = m + a0 * (1.0 - m)
+            safe = np.maximum(a_out, 1e-5)
+            src_arr[..., :3] = (rgb[None, None, :] * m[..., None] + src_arr[..., :3] * (a0 * (1.0 - m))[..., None]) / safe[..., None]
+            src_arr[..., 3] = a_out * 255.0
+
+        out_u8 = np.clip(np.round(src_arr), 0, 255).astype(np.uint8)
+        out_u8[out_u8[..., 3] == 0, :3] = 0
+        tmp = fpath.with_suffix(".fillsel.tmp.png")
+        Image.fromarray(out_u8, "RGBA").save(tmp, compress_level=1)
+        os.replace(tmp, fpath)
+        mtime = fpath.stat().st_mtime
+        snap_after = _snapshot_layer(layers_dir, layer_id, fpath, tag="after_fill_sel", note="填充选区后状态")
+
+    publish_event("layer_updated", {"project_id": project_id, "layer_id": layer_id, "reason": "brush_baked", "mtime": mtime})
+    return jsonify({
+        "ok": True,
+        "layer_id": layer_id,
+        "before_version_id": snap_before.get("version_id") if snap_before else None,
+        "after_version_id": snap_after.get("version_id") if snap_after else None,
+        "mtime": mtime,
+    })
+
+
 @app.route("/api/project/<project_id>/layer/<layer_id>/clear-selection", methods=["POST"])
 @app.route("/api/v1/projects/<project_id>/layers/<layer_id>/clear-selection", methods=["POST"])
 def api_clear_selection_pixels(project_id: str, layer_id: str):
@@ -1888,7 +1994,7 @@ def api_project_checkpoints(project_id: str):
             max_keep = int(payload.get("max_checkpoints") or 40)
             default_lbl = "定时自动保存" if tag == "autosave" else "手动保存点 (Ctrl+S)"
             label = str(payload.get("label") or "").strip() or default_lbl
-            # 手动保存点时给尚未落入版本库的普通图层留存兜底快照，确保将来可完整还原像素
+            # 检查每个普通图层当前 PNG 是否与最新历史快照完全一致；若发生过任意变动则补打快照，保证自动保存 100% 精确还原像素！
             layers_dir = Path(data["layers_dir"])
             tree = ensure_tree(data)
             override_vers: dict[str, str] = {}
@@ -1901,7 +2007,18 @@ def api_project_checkpoints(project_id: str):
                     continue
                 hdir = layers_dir / ".history" / re.sub(r"[^A-Za-z0-9_\-]", "_", lid)
                 idx_p = hdir / "index.json"
-                if not idx_p.exists():
+                need_snap = True
+                if idx_p.exists():
+                    try:
+                        hist = json.loads(idx_p.read_text(encoding="utf-8"))
+                        if hist and isinstance(hist, list):
+                            latest_snap_p = hdir / str(hist[0].get("filename", ""))
+                            if latest_snap_p.exists() and latest_snap_p.stat().st_size == fpath.stat().st_size:
+                                if latest_snap_p.read_bytes() == fpath.read_bytes():
+                                    need_snap = False
+                    except Exception:
+                        need_snap = True
+                if need_snap:
                     snap = _snapshot_layer(layers_dir, lid, fpath, tag="checkpoint", note=label)
                     if snap:
                         override_vers[lid] = snap["version_id"]

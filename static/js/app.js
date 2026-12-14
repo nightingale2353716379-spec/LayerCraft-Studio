@@ -949,18 +949,20 @@ function syncSelectHud() {
     hasWand: false, hasWorkingPath: false, hasActiveSelection: false,
     canClose: false, canMakeSelection: false, canExtract: false,
   };
-  const isSelTool = store.tool === 'pen' || store.tool === 'wand' || store.tool === 'marquee';
+  const isSelTool = store.tool === 'pen' || store.tool === 'wand' || store.tool === 'marquee' || store.tool === 'lasso';
   hud.hidden = !(isSelTool || sum.canExtract || sum.openPts > 0);
   if (hud.hidden) return;
 
-  const isPen = store.tool === 'pen' || (store.tool !== 'wand' && store.tool !== 'marquee' && sum.hasWorkingPath);
+  const isPen = store.tool === 'pen' || (store.tool !== 'wand' && store.tool !== 'marquee' && store.tool !== 'lasso' && sum.hasWorkingPath);
   $('selModeTag').textContent = store.tool === 'pen'
     ? '钢笔路径 (P)'
     : store.tool === 'marquee'
       ? '矩形选框 (M)'
-      : store.tool === 'wand'
-        ? '魔棒选区 (W)'
-        : '当前选区';
+      : store.tool === 'lasso'
+        ? '自由套索 (L)'
+        : store.tool === 'wand'
+          ? '魔棒选区 (W)'
+          : '当前选区';
   $('selPenBox').hidden = !isPen;
   $('selWandBox').hidden = store.tool !== 'wand';
   $('wandTolSlider').value = String(store.wandTolerance);
@@ -1129,6 +1131,64 @@ function _getEffectiveSelectedIds() {
     const other = findNode(tree, otherId);
     return _isDescendantNode(other, id);
   }));
+}
+
+async function fillActiveSelectionPixels() {
+  const node = findNode(store.project?.tree || [], store.selectedId);
+  if (!node || node.kind === 'folder' || node.is_original || !node.exists) {
+    showToast('请先选中一个普通已出图图层，再按 Alt+Delete 填充前景色');
+    return;
+  }
+  const sum = engine?.getSelectionSummary?.();
+  if (!sum?.hasActiveSelection) {
+    showToast('当前没有活跃选区（可用钢笔/套索/矩形框选后再按 Alt+Delete 填充）');
+    return;
+  }
+  const projectIdSnap = store.projectId;
+  const layerIdSnap = node.id;
+  const layerNameSnap = node.name;
+  const colorHex = store.brushColor || '#ffffff';
+  window.__lcSuppressRefresh?.(3200);
+  try {
+    const payload = engine.getSelectionPayload();
+    const res = await API.fillSelectionPixels(projectIdSnap, layerIdSnap, {
+      ...payload,
+      color: colorHex,
+      alpha_lock: !!store.alphaLockLayers?.has?.(layerIdSnap),
+      opacity: 1.0,
+      invert: !!store.selInvert,
+      feather_px: Number(store.selFeather ?? 0),
+      antialias: !!store.selAntialias,
+    });
+    if (!res.ok) throw new Error(res.error || '填充选区失败');
+    await loadProject({ isRefresh: false });
+    await engine.reloadLayerBitmap(store.project, layerIdSnap, resolvePreviewQuality(settings.data));
+    engine.requestRender();
+
+    store.undoStack.push({
+      label: `填充选区 ${layerNameSnap} (${colorHex})`,
+      undo: async () => {
+        if (!res.before_version_id) return;
+        window.__lcSuppressRefresh?.(2600);
+        await API.rollbackLayer(projectIdSnap, layerIdSnap, res.before_version_id);
+        await loadProject({ isRefresh: false });
+        await engine.reloadLayerBitmap(store.project, layerIdSnap, resolvePreviewQuality(settings.data));
+        engine.requestRender();
+      },
+      redo: async () => {
+        if (!res.after_version_id) return;
+        window.__lcSuppressRefresh?.(2600);
+        await API.rollbackLayer(projectIdSnap, layerIdSnap, res.after_version_id);
+        await loadProject({ isRefresh: false });
+        await engine.reloadLayerBitmap(store.project, layerIdSnap, resolvePreviewQuality(settings.data));
+        engine.requestRender();
+      },
+    });
+    syncUndoButtons();
+    showToast(`已用前景色 ${colorHex} 填充「${layerNameSnap}」选区 (Alt+Del · Ctrl+Z 可撤销)`);
+  } catch (err) {
+    showToast(`填充选区失败：${err.message}`);
+  }
 }
 
 async function clearActiveSelectionPixels() {
@@ -3304,6 +3364,20 @@ function bindKeyboard() {
         showToast('矩形选框工具 (M)：拖拽建立选区 · 单击空白取消选区 · Shift加选 · Alt减选');
         return;
       }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'KeyL' && noPopup) {
+        ev.preventDefault();
+        setTool('lasso');
+        showToast('自由套索工具 (L)：手绘圈选区域 · 单击空白取消选区 · Shift加选 · Alt减选');
+        return;
+      }
+      // PS Alt+Delete / Alt+Backspace：用当前前景色填充活跃选区！
+      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && (ev.code === 'Delete' || ev.code === 'Backspace') && noPopup) {
+        if (selSum.hasActiveSelection) {
+          ev.preventDefault();
+          await fillActiveSelectionPixels();
+          return;
+        }
+      }
     }
 
     // 钢笔路径退锚点 & 普通 Enter 闭合路径
@@ -5289,8 +5363,13 @@ function bindUiEvents() {
 
   // 画布右键 PS 钢笔 / 选区快捷菜单
   $('studioCanvas')?.addEventListener('contextmenu', (ev) => {
+    if (engine?._suppressNextContextMenu) {
+      engine._suppressNextContextMenu = false;
+      ev.preventDefault();
+      return;
+    }
     const sum = engine?.getSelectionSummary?.() || {};
-    const inSelCtx = ['pen', 'marquee', 'wand'].includes(store.tool) || sum.hasWorkingPath || sum.hasActiveSelection;
+    const inSelCtx = ['pen', 'marquee', 'lasso', 'wand'].includes(store.tool) || sum.hasWorkingPath || sum.hasActiveSelection;
     if (!inSelCtx) return;
     ev.preventDefault();
     const menu = $('penContextMenu');
@@ -5326,6 +5405,21 @@ function bindUiEvents() {
       addItem('通过剪切的图层（剪切到新层）', () => runExtractSublayer('cut'), { kbd: 'Ctrl+⇧+J' });
       if (sum.hasActiveSelection) {
         addItem('清空选区内像素（挖空透明）', () => clearActiveSelectionPixels(), { kbd: 'Del' });
+        addItem(`前景色填充选区 (${store.brushColor || '#ffffff'})`, () => fillActiveSelectionPixels(), { kbd: 'Alt+Del' });
+        addSep();
+        addItem('修改选区：扩展 +2px', () => {
+          if (engine.modifySelectionMorph(2)) showToast('选区已向外扩展 +2px（Ctrl+Z 可撤销）');
+        });
+        addItem('修改选区：收缩 -1px（剃白边）', () => {
+          if (engine.modifySelectionMorph(-1)) showToast('选区已向内收缩 -1px（反选按 Del 可一键剃净白边）');
+        });
+        addItem('修改选区：自定义扩展 / 收缩...', () => {
+          const raw = window.prompt('请输入扩展/收缩像素值（正数扩展，如 3；负数收缩，如 -2）：', '2');
+          if (raw === null) return;
+          const v = Math.round(Number(raw));
+          if (!Number.isFinite(v) || v === 0) return;
+          if (engine.modifySelectionMorph(v)) showToast(`选区已${v > 0 ? `扩展 +${v}px` : `收缩 ${v}px`}（Ctrl+Z 可撤销）`);
+        });
       }
       addItem(store.selInvert ? '取消反选' : '选择反向（反选）', () => { store.selInvert = !store.selInvert; syncSelectHud(); }, { kbd: 'Ctrl+⇧+I' });
       addSep();
@@ -5429,8 +5523,18 @@ function bindUiEvents() {
       badge.classList.add('saving');
     }
     try {
-      const res = await API.applyBrush(projectIdSnap, targetLayerId, strokesToSend);
+      const selSum = engine?.getSelectionSummary?.();
+      const activeSelPayload = selSum?.hasActiveSelection
+        ? {
+            ...engine.getSelectionPayload(),
+            invert: !!store.selInvert,
+            feather_px: Number(store.selFeather ?? 0),
+            antialias: !!store.selAntialias,
+          }
+        : null;
+      const res = await API.applyBrush(projectIdSnap, targetLayerId, strokesToSend, activeSelPayload);
       if (!res.ok) throw new Error(res.error || '自动保存失败');
+      window.__lcMarkProjectDirty?.();
 
       // 拉取最新元数据并等待该单层最新 WebP 位图解码进内存后，再精准移除已提交的 sentCount 笔（零回闪、零丢笔！）
       const proj = await API.getProject(projectIdSnap);
@@ -6328,6 +6432,9 @@ async function init() {
     onBrushStateChange() {
       syncBrushHud();
     },
+    onBrushSizeChanged() {
+      syncBrushHud();
+    },
     onSelectionChange() {
       syncSelectHud();
     },
@@ -6700,6 +6807,19 @@ async function init() {
   };
   window.__lcRestartAutoSaveTimer = restartAutoSaveTimer;
   setTimeout(restartAutoSaveTimer, 1500);
+  // 退出/刷新窗口前若有未入时光机的新改动，用 sendBeacon 极速落盘一条「关闭前自动保护」还原点
+  window.addEventListener('beforeunload', () => {
+    if (!store.projectId || !projectDirtyForAutoSave) return;
+    try {
+      const url = `/api/project/${encodeURIComponent(store.projectId)}/checkpoints`;
+      const body = JSON.stringify({
+        label: '关闭软件前自动保护',
+        tag: 'autosave',
+        max_checkpoints: Number(settings.data?.maxCheckpoints ?? 40),
+      });
+      navigator.sendBeacon?.(url, new Blob([body], { type: 'application/json' }));
+    } catch (e) {}
+  });
 
   const saveManualCheckpoint = async () => {
     if (!store.projectId) {

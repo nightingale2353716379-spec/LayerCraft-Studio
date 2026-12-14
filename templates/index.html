@@ -428,6 +428,9 @@
         <button class="dock-btn" data-tool="marquee" title="矩形选框工具 (M) · 拖拽拉选区 / 单击取消选区 / Shift加选 / Alt减选">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-dasharray="3 2.5"><rect x="3" y="4" width="18" height="16" rx="1"/></svg>
         </button>
+        <button class="dock-btn" data-tool="lasso" title="自由套索选区 (L) · 手绘圈选 / 单击取消选区 / Shift加选 / Alt减选">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 22a5 5 0 0 1-2-4"/><path d="M3.3 14A6.8 6.8 0 0 1 2 10c0-4.4 4.5-8 10-8s10 3.6 10 8-4.5 8-10 8a12 12 0 0 1-5-1"/><circle cx="5" cy="18" r="2"/></svg>
+        </button>
         <button class="dock-btn" data-tool="pen" title="PS 贝塞尔钢笔 (P) · 右键或 Ctrl+Enter 建立选区 · Alt 折断手柄">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
         </button>
@@ -1312,6 +1315,23 @@
               </select>
             </div>
             <div id="keymapList" class="keymap-list"></div>
+            <div class="form-row" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:10px;background:var(--bg-subtle);padding:10px 12px;border-radius:10px;border:1px solid var(--border)">
+              <div style="font-size:12.5px;font-weight:700;color:var(--text-1)">内置 Photoshop 通用快捷键速查（无需配置 · 开箱即用）</div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:4px 12px;font-size:11.5px;color:var(--text-2);line-height:1.6">
+                <div><code>M</code> / <code>L</code> / <code>P</code> / <code>W</code>：矩形 / 套索 / 钢笔 / 魔棒</div>
+                <div><code>Ctrl+D</code> / <code>Ctrl+Shift+I</code>：取消选区 / 反选</div>
+                <div><code>Ctrl+Enter</code>：钢笔路径转蚂蚁线选区</div>
+                <div><code>Ctrl+点缩略图</code>：载入图层不透明像素选区</div>
+                <div><code>Del</code> / <code>Alt+Del</code>：挖空选区 / 前景色填充选区</div>
+                <div><code>Ctrl+J</code> / <code>Ctrl+Shift+J</code>：复制层(选区) / 剪切拆层</div>
+                <div><code>Ctrl+E</code>：向下合并 / 合并选中图层</div>
+                <div><code>Ctrl+G</code> / <code>Ctrl+Shift+G</code>：编组 / 解散分组</div>
+                <div><code>Ctrl+[</code> / <code>Ctrl+]</code>：下移 / 上移图层</div>
+                <div><code>Ctrl+0</code> / <code>Ctrl+1</code> / <code>Ctrl+±</code>：适配 / 100% / 缩放</div>
+                <div><code>Alt+右键左右拖</code> / <code>[ ]</code>：实时缩放画笔直径</div>
+                <div><code>Ctrl+S</code>：立即写入磁盘工程时光机还原点</div>
+              </div>
+            </div>
           </div>
 
           <!-- Tab 5: API 配置 -->

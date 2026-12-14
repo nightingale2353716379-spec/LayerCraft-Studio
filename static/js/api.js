@@ -138,13 +138,23 @@ export const API = {
     return r.json();
   },
 
-  async applyBrush(projectId, layerId, strokes) {
+  async applyBrush(projectId, layerId, strokes, selection = null) {
+    const body = selection ? { strokes, selection } : { strokes };
     const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/brush`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ strokes }),
+      body: JSON.stringify(body),
     });
     return r.json();
+  },
+
+  async fillSelectionPixels(projectId, layerId, payload) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/fill-selection`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(r);
   },
 
   async adjustLayerColor(projectId, layerId, payload) {
