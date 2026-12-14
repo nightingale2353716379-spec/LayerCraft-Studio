@@ -34,6 +34,87 @@ const BLEND_LABEL = {
 };
 
 let dragSourceId = null;
+let lastMetaClick = { id: null, ts: 0 };
+
+function openInlineRenameOnRow(containerEl, row, node, commitTreeMutation, callbacks) {
+  if (!row || !node) return;
+  const titleEl = row.querySelector('.layer-title');
+  if (!titleEl || row.querySelector('input.inline-rename')) return;
+
+  row.draggable = false;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'inline-rename';
+  input.value = node.name || '';
+  input.setAttribute('aria-label', '重命名图层或文件夹');
+  titleEl.replaceWith(input);
+
+  // 防止点击输入框内移动光标或双击选词冒泡触发 row.onclick 导致整棵树重绘丢失焦点！
+  input.onclick = (e) => e.stopPropagation();
+  input.onmousedown = (e) => e.stopPropagation();
+  input.ondblclick = (e) => e.stopPropagation();
+
+  requestAnimationFrame(() => {
+    input.focus();
+    input.select();
+  });
+
+  let finished = false;
+  const finish = async (save) => {
+    if (finished) return;
+    finished = true;
+    row.draggable = true;
+    input.classList.remove('inline-rename');
+    const nextName = input.value.trim();
+    if (save && nextName && nextName !== node.name) {
+      const before = structuredClone(store.project.tree);
+      node.name = nextName;
+      await commitTreeMutation(`重命名 ${nextName}`, before, structuredClone(store.project.tree));
+      callbacks.showToast?.(`已重命名：${nextName}`);
+    } else {
+      renderLayerTree(containerEl, callbacks);
+    }
+  };
+  input.onblur = () => finish(true);
+  input.onkeydown = (ke) => {
+    ke.stopPropagation();
+    if (ke.key === 'Enter') {
+      ke.preventDefault();
+      finish(true);
+    } else if (ke.key === 'Escape') {
+      ke.preventDefault();
+      finish(false);
+    }
+  };
+}
+
+export function startInlineRename(containerEl, nodeId, callbacks) {
+  if (!containerEl || !nodeId || !store.project) return false;
+  const node = findNode(store.project.tree || [], nodeId);
+  const row = containerEl.querySelector(`.layer-row[data-node-id="${CSS.escape(nodeId)}"]`);
+  if (!node || !row) return false;
+  const commitTreeMutation = async (label, beforeTree, afterTree) => {
+    store.project.tree = afterTree;
+    callbacks.onTreeVisualChange?.();
+    await API.saveTree(store.projectId, afterTree);
+    store.undoStack.push({
+      label,
+      undo: async () => {
+        store.project.tree = structuredClone(beforeTree);
+        callbacks.onTreeVisualChange?.();
+        await API.saveTree(store.projectId, store.project.tree);
+      },
+      redo: async () => {
+        store.project.tree = structuredClone(afterTree);
+        callbacks.onTreeVisualChange?.();
+        await API.saveTree(store.projectId, store.project.tree);
+      },
+    });
+    callbacks.syncUndoButtons?.();
+  };
+  openInlineRenameOnRow(containerEl, row, node, commitTreeMutation, callbacks);
+  return true;
+}
 
 function removeNodeFromTree(nodes, id) {
   for (let i = 0; i < nodes.length; i++) {
@@ -257,6 +338,10 @@ export function toggleSoloNode(nodeId, callbacks) {
 
 export function renderLayerTree(containerEl, callbacks) {
   if (!containerEl || !store.project) return;
+  // 若用户正在原地双击改名输入框中打字，绝不因后台轮询/SSE 重建 DOM 打断输入！
+  if (containerEl.contains(document.activeElement) && document.activeElement?.classList?.contains('inline-rename')) {
+    return;
+  }
   const tree = store.project.tree || [];
 
   // 独显横幅同步
@@ -379,36 +464,34 @@ export function renderLayerTree(containerEl, callbacks) {
         row.appendChild(thumb);
       }
 
-      // 名称与副信息
+      // 名称与副信息（支持双击图层/文件夹名称原地改名，跨重绘防吞双击！）
       const meta = document.createElement('div');
       meta.className = 'layer-meta';
       const titleEl = document.createElement('div');
       titleEl.className = 'layer-title';
       titleEl.textContent = node.name;
-      titleEl.title = `${node.name}（双击重命名）`;
-      titleEl.ondblclick = (ev) => {
+      titleEl.title = `${node.name}（双击改名 · 选中按 F2 改名）`;
+      const triggerRename = (ev) => {
+        ev.preventDefault();
         ev.stopPropagation();
-        const input = document.createElement('input');
-        input.className = 'inline-rename';
-        input.value = node.name;
-        titleEl.replaceWith(input);
-        input.focus();
-        input.select();
-        const finish = async (save) => {
-          const nextName = input.value.trim();
-          if (save && nextName && nextName !== node.name) {
-            const before = structuredClone(store.project.tree);
-            node.name = nextName;
-            await commitTreeMutation(`重命名 ${nextName}`, before, structuredClone(store.project.tree));
-          } else {
-            renderLayerTree(containerEl, callbacks);
-          }
-        };
-        input.onblur = () => finish(true);
-        input.onkeydown = (ke) => {
-          if (ke.key === 'Enter') finish(true);
-          if (ke.key === 'Escape') finish(false);
-        };
+        lastMetaClick = { id: null, ts: 0 };
+        openInlineRenameOnRow(containerEl, row, node, commitTreeMutation, callbacks);
+      };
+      titleEl.ondblclick = triggerRename;
+      meta.ondblclick = triggerRename;
+      // 关键修复：第 1 次点击未选中行时会触发 renderLayerTree 重建 DOM，导致浏览器原生 dblclick 丢失；
+      // 用跨重绘的时间戳检测（420ms 内对同一节点名称区的第 2 次点击）确保任意未选中图层双击都能 100% 弹出改名框！
+      meta.onclick = (ev) => {
+        if (ev.target?.classList?.contains('inline-rename')) {
+          ev.stopPropagation();
+          return;
+        }
+        const now = performance.now();
+        if (lastMetaClick.id === node.id && (now - lastMetaClick.ts) < 420) {
+          triggerRename(ev);
+          return;
+        }
+        lastMetaClick = { id: node.id, ts: now };
       };
       meta.appendChild(titleEl);
 
@@ -478,8 +561,10 @@ export function renderLayerTree(containerEl, callbacks) {
       right.appendChild(movers);
       row.appendChild(right);
 
-      // 选中行
-      row.onclick = () => {
+      // 选中行（已选中行不再重建 DOM，彻底保留原生双击改名手感！）
+      row.onclick = (ev) => {
+        if (ev.target?.classList?.contains('inline-rename')) return;
+        if (store.selectedId === node.id) return;
         store.selectedId = node.id;
         saveProjectMemory();
         callbacks.onSelectChange?.();

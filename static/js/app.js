@@ -9,6 +9,7 @@ import {
   renderLayerTree,
   setBranchVisibility,
   showAllLayers,
+  startInlineRename,
   toggleSoloNode,
 } from './layers.js';
 import { ACTION_META, eventToCombo, formatCombo, KEYMAP_PRESETS, SettingsManager } from './settings.js';
@@ -2484,6 +2485,16 @@ function bindKeyboard() {
       store.brushSize = Math.max(4, Math.min(300, store.brushSize + delta * step));
       syncBrushHud();
       engine.requestRender();
+      return;
+    }
+
+    // 正在图层列表原地改名时，所有键盘事件完全交给改名输入框
+    if (document.activeElement?.classList?.contains('inline-rename')) return;
+
+    // F2 快速原地重命名当前选中图层/文件夹（PS / Windows 习惯）
+    if (!inInput && ev.code === 'F2' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && store.selectedId) {
+      ev.preventDefault();
+      startInlineRename($('layerTree'), store.selectedId, treeCallbacks);
       return;
     }
 
