@@ -1,0 +1,2251 @@
+"""LayerCraft Studio 开源标准 REST API v1 + SSE 实时事件总线 + 离线 OpenAPI 文档。
+
+设计目标：
+- 为外部脚本、ComfyUI 节点、Live2D 管线、AI Agent 提供稳定的版本化 HTTP 接口 (/api/v1/*)
+- 通过 SSE (/api/v1/events) 推送增量事件（layer_updated / progress_updated / review_changed / tree_changed），
+  彻底替代前端 2 秒全量轮询导致的画布重排与闪烁
+- 内置零外网依赖的 OpenAPI 3.1 JSON 规范 (/api/v1/openapi.json) 与交互式文档页 (/api/v1/docs)
+- 支持网页/API 直接上传原图创建新工程、直接上传或更新单层透明 PNG、持久化软件偏好设置与自定义快捷键
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from flask import Blueprint, Response, jsonify, request, stream_with_context
+from PIL import Image
+
+v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
+
+# --- 全局线程安全 SSE 事件总线 ---
+_SUBSCRIBERS: set[queue.Queue] = set()
+_SUB_LOCK = threading.Lock()
+_SETTINGS_LOCK = threading.RLock()
+
+_API_THIS_DIR = Path(__file__).resolve().parent
+_API_BASE_DIR = _API_THIS_DIR.parent if _API_THIS_DIR.name == "_lc_core" else _API_THIS_DIR
+SETTINGS_PATH = _API_BASE_DIR / "user_settings.json"
+
+DEFAULT_USER_SETTINGS: dict[str, Any] = {
+    "theme": "light",               # light (柔白 Studio) | dark (专业暗灰) | sai (经典 SAI2)
+    "quality": "2k",                # 2k | full
+    "checkerSize": 16,              # 8 | 16 | 24
+    "pixelated": False,
+    "wheelZoomToCursor": True,
+    "invertWheelZoom": False,
+    "spaceAction": "peek_orig",     # peek_orig | pan
+    "nudgeStep": 1,
+    "nudgeFastStep": 10,
+    "showTransformHud": True,
+    "reducedMotion": False,
+    "preDeliveryGate": True,
+    "keymapPreset": "sai2",         # sai2 | photoshop | csp | custom
+    "keybindings": {
+        "tool_hand": "KeyH",
+        "tool_move": "KeyT",
+        "tool_annotate": "KeyB",
+        "flip_x": "KeyF",
+        "zoom_fit": "Digit0",
+        "zoom_100": "Equal",
+        "undo": "Ctrl+KeyZ",
+        "redo": "Ctrl+KeyY",
+        "toggle_original": "Backquote",
+        "view_onion": "Digit1",
+        "view_wipe": "Digit2",
+        "view_black": "Digit3",
+        "view_white": "Digit4",
+        "view_green": "Digit5",
+        "view_checker": "Digit6",
+        "approve_layer": "Ctrl+Enter",
+        "open_settings": "Ctrl+Comma",
+        "reset_offset": "Escape",
+    },
+    "api": {
+        "provider": "custom_agent",
+        "endpoint": "",
+        "apiKey": "",
+        "model": "gemini-nano-banana-3",
+        "webhookUrl": "",
+        "autoWatchRework": True,
+    },
+}
+
+
+def publish_event(event_type: str, payload: dict[str, Any]) -> None:
+    """向所有已连接的前端/外部 SSE 客户端推送增量事件。"""
+    msg = {
+        "type": event_type,
+        "ts": time.time(),
+        **payload,
+    }
+    raw = f"event: {event_type}\ndata: {json.dumps(msg, ensure_ascii=False)}\n\n"
+    dead: list[queue.Queue] = []
+    with _SUB_LOCK:
+        for q in list(_SUBSCRIBERS):
+            try:
+                q.put_nowait(raw)
+            except queue.Full:
+                dead.append(q)
+        for q in dead:
+            _SUBSCRIBERS.discard(q)
+
+
+def _deep_merge(base: dict, patch: dict) -> dict:
+    out = dict(base)
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def _machine_secret_bytes() -> bytes:
+    import hashlib
+    import platform
+    seed = f"LayerCraftStudio::{platform.node()}::{os.path.expanduser('~')}::v1"
+    return hashlib.sha256(seed.encode("utf-8")).digest()
+
+
+def _encrypt_secret(plain: str) -> str:
+    """将用户 API Key 以本机派生密钥加密落盘，避免 user_settings.json 明文泄露。"""
+    import base64
+    if not plain or plain.startswith("enc:v1:"):
+        return plain
+    key = _machine_secret_bytes()
+    raw = plain.encode("utf-8")
+    xored = bytes(b ^ key[i % len(key)] for i, b in enumerate(raw))
+    return "enc:v1:" + base64.urlsafe_b64encode(xored).decode("ascii")
+
+
+def _decrypt_secret(val: str) -> str:
+    import base64
+    if not val or not val.startswith("enc:v1:"):
+        return val
+    try:
+        key = _machine_secret_bytes()
+        enc = base64.urlsafe_b64decode(val[7:].encode("ascii"))
+        raw = bytes(b ^ key[i % len(key)] for i, b in enumerate(enc))
+        return raw.decode("utf-8")
+    except Exception:
+        return ""
+
+
+def _read_settings_unlocked() -> dict[str, Any]:
+    if not SETTINGS_PATH.exists():
+        return json.loads(json.dumps(DEFAULT_USER_SETTINGS))
+    try:
+        saved = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        merged = _deep_merge(DEFAULT_USER_SETTINGS, saved if isinstance(saved, dict) else {})
+        if isinstance(merged.get("api"), dict) and merged["api"].get("apiKey"):
+            merged["api"]["apiKey"] = _decrypt_secret(str(merged["api"]["apiKey"]))
+        return merged
+    except Exception:
+        return json.loads(json.dumps(DEFAULT_USER_SETTINGS))
+
+
+def load_user_settings() -> dict[str, Any]:
+    with _SETTINGS_LOCK:
+        return _read_settings_unlocked()
+
+
+def save_user_settings(patch: dict[str, Any]) -> dict[str, Any]:
+    with _SETTINGS_LOCK:
+        cur = _read_settings_unlocked()
+        merged = _deep_merge(cur, patch)
+        to_write = json.loads(json.dumps(merged))
+        if isinstance(to_write.get("api"), dict) and to_write["api"].get("apiKey"):
+            to_write["api"]["apiKey"] = _encrypt_secret(str(to_write["api"]["apiKey"]))
+        SETTINGS_PATH.write_text(json.dumps(to_write, ensure_ascii=False, indent=2), encoding="utf-8")
+        return merged
+
+
+def _srv():
+    """延迟导入主模块，避免循环依赖。"""
+    import server
+    return server
+
+
+@v1_bp.route("/health")
+def v1_health():
+    srv = _srv()
+    return jsonify({
+        "ok": True,
+        "service": "LayerCraft Studio",
+        "version": "2.0.0",
+        "api_version": "v1",
+        "projects_count": len(srv.discover_projects()),
+        "sse_clients": len(_SUBSCRIBERS),
+        "timestamp": time.time(),
+    })
+
+
+@v1_bp.route("/settings", methods=["GET", "PUT", "PATCH"])
+def v1_settings():
+    if request.method == "GET":
+        return jsonify({"ok": True, "settings": load_user_settings()})
+    payload = request.get_json(force=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "Invalid JSON object"}), 400
+    if payload.get("_reset"):
+        with _SETTINGS_LOCK:
+            SETTINGS_PATH.write_text(json.dumps(DEFAULT_USER_SETTINGS, ensure_ascii=False, indent=2), encoding="utf-8")
+        merged = load_user_settings()
+    else:
+        merged = save_user_settings(payload)
+    publish_event("settings_updated", {"settings": merged})
+    return jsonify({"ok": True, "settings": merged})
+
+
+@v1_bp.route("/events")
+def v1_events():
+    """Server-Sent Events 增量事件流（含 15s 心跳保活）。"""
+    q: queue.Queue = queue.Queue(maxsize=64)
+    with _SUB_LOCK:
+        _SUBSCRIBERS.add(q)
+
+    def gen():
+        try:
+            yield f"event: connected\ndata: {json.dumps({'ok': True, 'ts': time.time()})}\n\n"
+            while True:
+                try:
+                    chunk = q.get(timeout=15.0)
+                    yield chunk
+                except queue.Empty:
+                    yield f": heartbeat {int(time.time())}\n\n"
+        finally:
+            with _SUB_LOCK:
+                _SUBSCRIBERS.discard(q)
+
+    resp = Response(stream_with_context(gen()), mimetype="text/event-stream")
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["X-Accel-Buffering"] = "no"
+    return resp
+
+
+@v1_bp.route("/projects", methods=["GET", "POST"])
+def v1_projects():
+    srv = _srv()
+    if request.method == "GET":
+        return jsonify({"ok": True, "projects": srv.discover_projects()})
+
+    # POST: 支持 multipart/form-data 上传原图创建新拆图工程！
+    title = (request.form.get("title") or "").strip()
+    raw_id = (request.form.get("project_id") or "").strip()
+    file = request.files.get("image")
+    if file is None:
+        return jsonify({"ok": False, "error": "Missing 'image' file field in multipart form"}), 400
+
+    slug = re.sub(r"[^a-zA-Z0-9_\-]+", "_", raw_id or Path(file.filename or "project").stem).strip("_").lower()
+    if not slug:
+        slug = f"project_{int(time.time())}"
+    proj_dir = srv.OUTPUTS_DIR / slug
+    if proj_dir.exists():
+        slug = f"{slug}_{int(time.time()) % 10000}"
+        proj_dir = srv.OUTPUTS_DIR / slug
+
+    layers_dir = proj_dir / "layers"
+    layers_dir.mkdir(parents=True, exist_ok=True)
+    orig_path = proj_dir / "original.png"
+
+    im = Image.open(file.stream).convert("RGBA")
+    cw, ch = im.size
+    im.save(orig_path)
+
+    now_t = time.strftime("%H:%M:%S")
+    contract = {
+        "project_id": slug,
+        "title": title or f"新拆图工程 · {slug}",
+        "original_image": str(orig_path),
+        "layers_dir": str(layers_dir),
+        "canvas_width": cw,
+        "canvas_height": ch,
+        "canvas_size": [cw, ch],
+        "updated_at": int(time.time()),
+        "tree": [
+            {
+                "id": "L00",
+                "kind": "layer",
+                "name": "L00_原画顶层参考",
+                "filename": None,
+                "type": "原画参考",
+                "blend_mode": "normal",
+                "opacity": 100,
+                "default_hidden": False,
+                "is_original": True,
+                "status": "approved",
+                "motion": "顶层原画透视核对（零位移对照）",
+                "whitelist": "完整原画",
+                "blacklist": "严禁修改",
+                "progress": {"state": "idle", "percent": 100, "stage": "已就绪", "updated_at": now_t},
+                "review": {"note": "", "shift": None, "updated_at": ""},
+            },
+            {
+                "id": "F_FG",
+                "kind": "folder",
+                "name": "前景与特效组",
+                "collapsed": False,
+                "opacity": 100,
+                "blend_mode": "normal",
+                "children": [],
+            },
+            {
+                "id": "F_CHAR",
+                "kind": "folder",
+                "name": "主体人物组（由前到后）",
+                "collapsed": False,
+                "opacity": 100,
+                "blend_mode": "normal",
+                "children": [],
+            },
+            {
+                "id": "F_BG",
+                "kind": "folder",
+                "name": "背景组",
+                "collapsed": False,
+                "opacity": 100,
+                "blend_mode": "normal",
+                "children": [],
+            },
+        ],
+    }
+    (proj_dir / "contract.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
+    publish_event("project_created", {"project_id": slug, "title": contract["title"]})
+    return jsonify({"ok": True, "project_id": slug, "canvas_width": cw, "canvas_height": ch, "contract": contract}), 201
+
+
+@v1_bp.route("/projects/import-psd", methods=["POST"])
+def v1_import_psd():
+    """导入已有 PSD 文件（完整还原嵌套文件夹组、混合模式、不透明度、显隐与逐层像素坐标）以继续精修或细拆。"""
+    from psd_tools import PSDImage
+    from psd_tools.constants import BlendMode
+
+    srv = _srv()
+    file = request.files.get("psd") or request.files.get("file")
+    if file is None:
+        return jsonify({"ok": False, "error": "请选择要导入的 .psd 文件"}), 400
+
+    title = (request.form.get("title") or "").strip()
+    raw_stem = Path(file.filename or "imported_psd").stem
+    slug = re.sub(r"[^a-zA-Z0-9_\-]+", "_", raw_stem).strip("_").lower()
+    if not slug:
+        slug = f"psd_{int(time.time())}"
+    proj_dir = srv.OUTPUTS_DIR / slug
+    if proj_dir.exists():
+        slug = f"{slug}_{int(time.time()) % 10000}"
+        proj_dir = srv.OUTPUTS_DIR / slug
+
+    layers_dir = proj_dir / "layers"
+    layers_dir.mkdir(parents=True, exist_ok=True)
+    raw_psd_path = proj_dir / "source_imported.psd"
+    file.save(str(raw_psd_path))
+
+    try:
+        psd = PSDImage.open(str(raw_psd_path))
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"PSD 解析失败：{exc}"}), 400
+
+    cw, ch = psd.size
+    orig_path = proj_dir / "original.png"
+    try:
+        comp_im = psd.composite()
+        if comp_im is None:
+            comp_im = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        else:
+            comp_im = comp_im.convert("RGBA")
+        if comp_im.size != (cw, ch):
+            comp_im = comp_im.resize((cw, ch), Image.LANCZOS)
+        comp_im.save(orig_path)
+    except Exception:
+        Image.new("RGBA", (cw, ch), (0, 0, 0, 0)).save(orig_path)
+
+    psd_to_bm = {
+        BlendMode.NORMAL: "normal",
+        BlendMode.SCREEN: "screen",
+        BlendMode.LINEAR_DODGE: "lighter",
+        BlendMode.MULTIPLY: "multiply",
+        BlendMode.OVERLAY: "overlay",
+    }
+
+    counter = {"layer": 0, "folder": 0}
+    now_t = time.strftime("%H:%M:%S")
+
+    def walk_psd(parent_container) -> list[dict]:
+        nodes = []
+        # psd-tools 顺序为自底向上；工作台树 tree[0] 为最顶层，因此逆序导入！
+        for item in reversed(list(parent_container)):
+            lname = (getattr(item, "name", "") or "未命名图层").strip()
+            op_pct = int(round(max(0, min(255, int(getattr(item, "opacity", 255)))) * 100 / 255))
+            bm = psd_to_bm.get(getattr(item, "blend_mode", BlendMode.NORMAL), "normal")
+            vis = bool(getattr(item, "visible", True))
+
+            if item.is_group():
+                counter["folder"] += 1
+                fid = f"F_PSD_{counter['folder']:02d}"
+                children = walk_psd(item)
+                nodes.append({
+                    "id": fid,
+                    "kind": "folder",
+                    "name": lname,
+                    "collapsed": not bool(getattr(item, "is_open", True)),
+                    "opacity": op_pct,
+                    "blend_mode": bm,
+                    "children": children,
+                })
+            else:
+                counter["layer"] += 1
+                lid = f"L{counter['layer']:02d}"
+                safe_n = re.sub(r'[\\/:*?"<>|\s]+', "_", lname)[:36] or lid
+                fname = f"{lid}_{safe_n}.png"
+                full_im = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+                try:
+                    sub = item.composite()
+                    if sub is not None:
+                        sub_rgba = sub.convert("RGBA")
+                        left = int(getattr(item, "left", 0))
+                        top = int(getattr(item, "top", 0))
+                        full_im.alpha_composite(sub_rgba, (left, top))
+                except Exception:
+                    pass
+                full_im.save(layers_dir / fname)
+                nodes.append({
+                    "id": lid,
+                    "kind": "layer",
+                    "name": lname,
+                    "filename": fname,
+                    "type": "PSD导入层",
+                    "blend_mode": bm,
+                    "opacity": op_pct,
+                    "default_hidden": not vis,
+                    "status": "pending_review",
+                    "motion": "来自外部 PSD 导入，可在工作台继续细拆、抗锯齿或重绘",
+                    "whitelist": f"原 PSD 图层「{lname}」内容",
+                    "blacklist": "严禁引入外部杂边或误删主体",
+                    "progress": {"state": "done", "percent": 100, "stage": "已从 PSD 导入", "updated_at": now_t},
+                    "review": {"note": "", "shift": None, "updated_at": ""},
+                })
+        return nodes
+
+    imported_tree = walk_psd(psd)
+    tree = [
+        {
+            "id": "L00",
+            "kind": "layer",
+            "name": "L00_PSD合并原画参考",
+            "filename": None,
+            "type": "原画参考",
+            "blend_mode": "normal",
+            "opacity": 100,
+            "default_hidden": True,
+            "is_original": True,
+            "status": "approved",
+            "motion": "PSD 导入时的合成参考底图",
+            "whitelist": "完整合并原画",
+            "blacklist": "严禁修改",
+            "progress": {"state": "idle", "percent": 100, "stage": "已就绪", "updated_at": now_t},
+            "review": {"note": "", "shift": None, "updated_at": ""},
+        },
+        *imported_tree,
+    ]
+
+    contract = {
+        "project_id": slug,
+        "title": title or f"{raw_stem}（PSD 导入）",
+        "source_type": "psd",
+        "source_psd": str(raw_psd_path),
+        "original_image": str(orig_path),
+        "layers_dir": str(layers_dir),
+        "canvas_width": cw,
+        "canvas_height": ch,
+        "canvas_size": [cw, ch],
+        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "tree": tree,
+    }
+    (proj_dir / "contract.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
+    publish_event("project_created", {"project_id": slug, "title": contract["title"], "source_type": "psd"})
+    return jsonify({
+        "ok": True,
+        "project_id": slug,
+        "title": contract["title"],
+        "canvas_width": cw,
+        "canvas_height": ch,
+        "layers_imported": counter["layer"],
+        "folders_imported": counter["folder"],
+    }), 201
+
+
+@v1_bp.route("/projects/<project_id>", methods=["GET"])
+def v1_project_detail(project_id: str):
+    srv = _srv()
+    try:
+        data, _ = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": f"Project not found: {project_id}"}), 404
+    return jsonify({"ok": True, **srv.compute_project_fingerprint(data)})
+
+
+@v1_bp.route("/projects/<project_id>/layers/<layer_id>/upload", methods=["POST"])
+def v1_upload_layer(project_id: str, layer_id: str):
+    """允许外部算法/脚本/ComfyUI 直接通过 HTTP 上传或更新任意透明图层 PNG。"""
+    srv = _srv()
+    file = request.files.get("file") or request.files.get("image")
+    if file is None:
+        return jsonify({"ok": False, "error": "Missing 'file' PNG field"}), 400
+
+    with srv._LOCK:
+        try:
+            data, cfg_path = srv.load_project(project_id)
+        except FileNotFoundError:
+            return jsonify({"ok": False, "error": f"Project not found: {project_id}"}), 404
+
+        layers_dir = Path(data["layers_dir"])
+        layers_dir.mkdir(parents=True, exist_ok=True)
+        tree = srv.ensure_tree(data)
+        node = srv.find_node_in_tree(tree, layer_id)
+
+        fname = (node.get("filename") if node else None) or f"{layer_id}.png"
+        fpath = layers_dir / fname
+        if fpath.exists() and hasattr(srv, "_snapshot_layer"):
+            try:
+                srv._snapshot_layer(layers_dir, layer_id, fpath, tag="before_upload", note="手动上传替换前备份")
+            except Exception:
+                pass
+        im = Image.open(file.stream).convert("RGBA")
+        cw, ch = int(data.get("canvas_width", im.width)), int(data.get("canvas_height", im.height))
+        if im.size != (cw, ch):
+            im = im.resize((cw, ch), Image.LANCZOS)
+        tmp = fpath.with_suffix(".upload.tmp.png")
+        im.save(tmp)
+        tmp.replace(fpath)
+
+        now_t = time.strftime("%H:%M:%S")
+        if node is None:
+            node = {
+                "id": layer_id,
+                "kind": "layer",
+                "name": request.form.get("name") or layer_id,
+                "filename": fname,
+                "type": request.form.get("type") or "实心物体层",
+                "blend_mode": request.form.get("blend_mode") or "normal",
+                "opacity": int(request.form.get("opacity", 100)),
+                "default_hidden": False,
+                "is_original": False,
+                "status": "pending_review",
+                "motion": request.form.get("motion") or "",
+                "whitelist": request.form.get("whitelist") or "",
+                "blacklist": request.form.get("blacklist") or "",
+                "progress": {"state": "done", "percent": 100, "stage": "API 上传完成 · 等待验收", "updated_at": now_t},
+                "review": {"note": request.form.get("note") or "", "shift": None, "updated_at": time.strftime("%Y-%m-%d %H:%M:%S")},
+            }
+            folder_id = request.form.get("folder_id")
+            target_folder = srv.find_node_in_tree(tree, folder_id) if folder_id else None
+            if target_folder and target_folder.get("kind") == "folder":
+                target_folder.setdefault("children", []).append(node)
+            else:
+                tree.append(node)
+        else:
+            if node.get("status") != "approved":
+                node["status"] = "pending_review"
+            node["progress"] = {"state": "done", "percent": 100, "stage": "API 图层更新完成 · 等待验收", "updated_at": now_t}
+            if request.form.get("note"):
+                node.setdefault("review", {})["note"] = request.form.get("note")
+                node["review"]["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
+        data["updated_at"] = int(time.time())
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    publish_event("layer_updated", {"project_id": project_id, "layer_id": layer_id, "name": node.get("name", layer_id)})
+    return jsonify({"ok": True, "layer": node})
+
+
+@v1_bp.route("/projects/<project_id>/auto-sort", methods=["POST"])
+def v1_auto_sort(project_id: str):
+    srv = _srv()
+    res = srv.api_auto_sort(project_id)
+    publish_event("tree_changed", {"project_id": project_id, "reason": "auto_sort"})
+    return res
+
+
+@v1_bp.route("/projects/<project_id>/export/psd", methods=["GET"])
+def v1_export_psd(project_id: str):
+    return _srv().api_export_psd(project_id)
+
+
+@v1_bp.route("/projects/<project_id>/export/zip", methods=["GET"])
+def v1_export_zip(project_id: str):
+    return _srv().api_export_zip(project_id)
+
+
+# ============================================================================
+# 新手开箱即用闭环：拆层契约模板 / AI 视觉自动规划 / 图层 CRUD / 一键导出提示词
+# ============================================================================
+def _make_todo_layer(lid: str, name: str, motion: str, white: str, black: str, blend: str = "normal", ltype: str = "实心物体层") -> dict[str, Any]:
+    return {
+        "id": lid,
+        "kind": "layer",
+        "name": name,
+        "filename": f"{lid}_{re.sub(r'[\\\\/:*?\"<>|\\s]+', '_', name)[:28]}.png",
+        "type": ltype,
+        "blend_mode": blend,
+        "opacity": 100,
+        "default_hidden": False,
+        "is_original": False,
+        "status": "todo",
+        "motion": motion,
+        "whitelist": white,
+        "blacklist": black,
+        "progress": {"state": "idle", "percent": 0, "stage": "待拆（可上传 PNG 或用钢笔/AI 拆出）", "updated_at": ""},
+        "review": {"note": "", "shift": None, "updated_at": ""},
+    }
+
+
+LAYER_PLAN_TEMPLATES: dict[str, dict[str, Any]] = {
+    "anime_character_16": {
+        "id": "anime_character_16",
+        "name": "二次元人物精拆标准模板（16 层 · 推荐）",
+        "desc": "遵循「由前到后真剥洋葱」标准：前景特效 → 发饰与前发三缕 → 眉眼与干净光头 → 双手道具 → 服装躯干裙腿 → 飘逸后发 → 投影与空背景。",
+        "count": 16,
+        "build": lambda: [
+            {
+                "id": "F_FG", "kind": "folder", "name": "前景特效与光晕组", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L01", "L01_前景光效粒子", "漂浮光斑/花瓣/烟花前景层", "仅前景悬浮粒子、光晕与飞散花瓣", "严禁带入大片不透明背景雾底或人物", "screen", "半透明特效层"),
+                ],
+            },
+            {
+                "id": "F_HAIR_FRONT", "kind": "folder", "name": "前发细拆组（发饰 / 刘海 / 左右垂发）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L02", "L02_发饰与头饰", "随头部轻微晃动", "仅发夹、丝带、兽耳饰品等前景头饰", "严禁粘连发丝或背景"),
+                    _make_todo_layer("L03A", "L03A_前发中分刘海", "额前碎刘海随风微颤", "仅额前刘海与发冠（需先去眉）", "严禁粘连眼睫毛、蓝瞳孔或眉毛"),
+                    _make_todo_layer("L03B", "L03B_左侧颊边垂发", "左侧长鬓发独立摇曳", "仅面部左侧垂落前发缕", "严禁粘连脸颊、衣服或背景溢色"),
+                    _make_todo_layer("L03C", "L03C_右侧颊边垂发", "右侧长鬓发独立摇曳", "仅面部右侧垂落前发缕", "严禁粘连耳朵、手部或背景溢色"),
+                ],
+            },
+            {
+                "id": "F_HEAD", "kind": "folder", "name": "头部与五官组（双眉 / 双眼 / 干净光头）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L04A", "L04A_独立双眉", "情绪与眨眼联动", "仅纯色素双眉（零白皮光晕）", "严禁带白额头皮肤边或刘海"),
+                    _make_todo_layer("L04B", "L04B_双眼与睫毛", "独立眨眼与眼神追踪", "仅完整实心双瞳与上下睫毛", "严禁瞳孔破洞或眼皮白边"),
+                    _make_todo_layer("L04C", "L04C_干净光头与脸部", "头部整体微倾与呼吸点头", "仅剥净前发与五官后的光滑光头、脸部、耳与鼻嘴", "严禁残留刘海黑缝或眼睫"),
+                ],
+            },
+            {
+                "id": "F_CHAR", "kind": "folder", "name": "主体服装、手臂与道具组", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L05", "L05_前景手持道具", "独立微动或摆动", "仅人物怀抱或手持的前景道具/乐器/玩偶", "严禁沾染手指或衣服纹理"),
+                    _make_todo_layer("L06L", "L06L_左臂与左手", "手臂呼吸摆动", "仅完整左臂、袖子与左手", "严禁粘连躯干或背景"),
+                    _make_todo_layer("L06R", "L06R_右臂与右手", "手臂呼吸摆动", "仅完整右臂、袖子与右手", "严禁粘连躯干或背景"),
+                    _make_todo_layer("L07", "L07_上衣躯干与领饰", "胸腔呼吸起伏", "仅剥离手臂、前发与道具后的干净无臂躯干上衣", "严禁粘连前发、手臂或硬直角切口"),
+                    _make_todo_layer("L08", "L08_下装裙裤与双腿", "下身稳定支撑与微动", "仅完整裙腰/裤装与光滑自然双腿", "严禁残留上衣边角或畸形补全"),
+                ],
+            },
+            {
+                "id": "F_BACK", "kind": "folder", "name": "长后发、投影与纯净背景组", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L09", "L09_飘逸长后发", "大波浪整体飘动", "仅剥离身体与头后的完整纯净后发", "严禁残留服装/道具黑线剪影"),
+                    _make_todo_layer("L10", "L10_独立人物投影", "随人物呼吸微动", "仅人物投射在地面或墙面的实心完整阴影", "严禁中空破洞或带入人物脚边", "multiply", "半透明特效层"),
+                    _make_todo_layer("L11", "L11_纯净空场景背景", "底层静态或视差背景", "彻底清除人物与投影后的 100% 纯净空场景", "严禁残留人物白洞、碎发或矩形贴片"),
+                ],
+            },
+        ],
+    },
+    "pro_wallpaper_28": {
+        "id": "pro_wallpaper_28",
+        "name": "商业级动态壁纸精拆模板（28 层 · 透发眉眼 + 眼皮分级 + 发影 Multiply）",
+        "desc": "提炼自 314 个真实 4K 动态壁纸 PSD 工程：含实心前发 + 顶置透发半透明眉眼层、眼白/眼球/高光/上下眼皮独立眨眼、多簇垂发细发后发、头发阴影 Multiply 与衣袖内外夹心。",
+        "count": 28,
+        "build": lambda: [
+            {
+                "id": "F_FG", "kind": "folder", "name": "最前景花瓣、枝叶与发光特效组", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L01", "L01_最前景花瓣与虚化枝叶", "大视差飘落与前景微晃", "仅最前景悬浮花瓣、轻羽或虚化树叶边框", "严禁带入后方人物或背景底色"),
+                    _make_todo_layer("L02", "L02_高光粒子与流光特效", "闪烁呼吸发光", "仅纯净高亮星光、萤火或流光（纯黑底 1:1 精抠）", "严禁暗紫余雾漂入纯白人脸", "screen", "半透明特效层"),
+                ],
+            },
+            {
+                "id": "F_EYETHROUGH", "kind": "folder", "name": "透发半透明眉眼层（叠于实心前发之上）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    {**_make_todo_layer("L03A", "L03A_眉毛半透明", "与底眉同步微动", "底眉拷贝，压于实心刘海上透出日系眉形", "严禁带皮肤底色"), "opacity": 25},
+                    {**_make_todo_layer("L03B", "L03B_眼睛半透明", "与底眼同步眨眼", "底眼拷贝，压于实心刘海上透出星瞳质感（刘海本身保持 100% 实心锐利）", "严禁直接把刘海挖洞或降透明"), "opacity": 42},
+                ],
+            },
+            {
+                "id": "F_HAIR_FRONT", "kind": "folder", "name": "头饰与前发/垂发分簇组（100% 实心锐利）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L04", "L04_发饰与呆毛", "随头轻晃与弹性颤动", "仅发箍、蝴蝶结、耳饰与头顶呆毛", "严禁粘连主发"),
+                    _make_todo_layer("L05A", "L05A_主刘海与发冠", "额前微风轻拂（100% 实心）", "仅实心主刘海、碎刘海与发冠底壳", "严禁发梢灰洞或青绿溢边"),
+                    _make_todo_layer("L05B", "L05B_左垂发与左细发", "左侧多缕错相摇曳", "仅面部左侧垂发与耳旁飘发", "严禁半空断头或粘连衣服"),
+                    _make_todo_layer("L05C", "L05C_右垂发与右细发", "右侧多缕错相摇曳", "仅面部右侧垂发与耳旁飘发", "严禁与主刘海双影重叠"),
+                ],
+            },
+            {
+                "id": "F_FACE", "kind": "folder", "name": "可动五官与光滑头脸组（眼白/眼球/高光/上下眼皮）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    {**_make_todo_layer("L06S", "L06S_头发阴影", "随前发同步微晃", "仅投射在额头与脸颊上的前发正片叠底阴影", "严禁带实色发丝", "multiply", "阴影层"), "opacity": 60},
+                    _make_todo_layer("L06A", "L06A_独立双眉", "情绪微挑联动", "仅纯色锐利双眉", "严禁带额头白皮边"),
+                    _make_todo_layer("L06B", "L06B_上下眼皮与睫毛", "驱动丝滑眨眼（左上/右上/左下/右下眼皮）", "仅上下眼皮轮廓与锐利睫毛", "严禁粘连眼珠或刘海白条"),
+                    _make_todo_layer("L06C", "L06C_左右高光", "眼神微闪", "仅瞳孔纯白星光高光点", "严禁带底色"),
+                    _make_todo_layer("L06D", "L06D_左右眼球瞳孔", "支持光标眼神追踪", "仅完整实心虹膜与瞳孔", "严禁瞳孔破洞或被刘海切裂"),
+                    _make_todo_layer("L06E", "L06E_左右眼白", "眼球移动底托", "仅洁白实心眼白区域", "严禁带睫毛黑渣"),
+                    _make_todo_layer("L06F", "L06F_嘴巴", "微张呼吸/说话口型", "仅唇线与口腔内部", "严禁带脸颊肤色块"),
+                    _make_todo_layer("L06G", "L06G_光滑光头与脸颊耳朵", "头部微倾点头", "真剥洋葱后 100% 绝对光滑无眼无发头脸与耳朵（避让发梢投影防回染）", "严禁残留刘海锯齿或下眼睑灰线"),
+                    _make_todo_layer("L06H", "L06H_独立脖子", "头身衔接球关节", "仅脖颈与项圈", "严禁与下巴或衣领死粘"),
+                ],
+            },
+            {
+                "id": "F_BODY", "kind": "folder", "name": "四肢夹心、服饰躯干与裙腿组（物理 Z 序）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L07A", "L07A_前袖外侧与手持道具", "手臂摆动与袖口 3D 纵深", "仅遮挡手臂的袖口外层或最前景手持道具", "严禁粘连躯干"),
+                    _make_todo_layer("L07B", "L07B_左臂与左手", "左臂呼吸微抬", "仅完整左臂与手掌手指", "严禁硬直角截断"),
+                    _make_todo_layer("L07C", "L07C_右臂与右手", "右臂呼吸微抬", "仅完整右臂与手掌手指", "严禁粘连挂饰或蓝蝶碎角"),
+                    _make_todo_layer("L07D", "L07D_衣袖内侧", "与手臂形成立体夹心", "仅位于手臂后方的袖口内侧暗面", "严禁带背景色"),
+                    _make_todo_layer("L08A", "L08A_胸前蝴蝶结与束腰", "随胸腔起伏微晃", "仅领口蝴蝶结、沙漏吊坠或腰封", "严禁残留手指或黑斑"),
+                    _make_todo_layer("L08B", "L08B_上半身躯干与礼服", "胸腔呼吸起伏（100% 实心严禁啃洞）", "仅完整无臂躯干与上衣", "严禁破洞或残发"),
+                    _make_todo_layer("L08C", "L08C_前裙摆与双腿", "高腰裙摆波浪起伏（物理压上身腰线）", "仅前层裙摆与左右腿", "严禁畸形补全"),
+                    _make_todo_layer("L08D", "L08D_后裙摆与飘带", "后摆大振幅随风飘扬", "仅人物背后长飘带与后裙底", "严禁粘连背景光雾"),
+                ],
+            },
+            {
+                "id": "F_HAIR_BACK", "kind": "folder", "name": "多层飘逸后发组", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L09", "L09_后发主体与长飘发浪", "大波浪层次摆动", "仅人物身后完整后发（含完整天空镂空）", "严禁残留人物轮廓线或天空黑膜"),
+                ],
+            },
+            {
+                "id": "F_BG", "kind": "folder", "name": "多景深纯净背景组（零人物残影）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L10", "L10_中景光束与枝叶建筑", "中景视差与圣光流淌", "仅丁达尔光束、中景树丛或建筑（视情况用 screen 或 normal）", "严禁残留人物白胸/黑发剪影", "screen", "半透明特效层"),
+                    _make_todo_layer("L11", "L11_纯净最远天空与空背景", "底层静态天幕", "100% 彻底清除人物与前景后的纯净背景底图", "严禁任何人物残影或外圈光环"),
+                ],
+            },
+        ],
+    },
+    "wallpaper_scene_20": {
+        "id": "wallpaper_scene_20",
+        "name": "动态壁纸复杂场景 + 角色（20 层）",
+        "desc": "适合烟花/夜空/庭院/多景深壁纸：含前景遮挡框、发光特效、细拆人物、中景建筑道具与远景天空云层。",
+        "count": 20,
+        "build": lambda: [
+            {
+                "id": "F_FG", "kind": "folder", "name": "前景景深与发光特效组", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L01", "L01_最前景虚化边框/枝叶", "大幅视差微移", "仅画面四角最前景虚化植物/栏杆/光斑", "严禁带入后方人物或主景"),
+                    _make_todo_layer("L02", "L02_高光粒子与星光特效", "闪烁与飘落动效", "仅纯净高亮星尘/火星/飘雪", "严禁带大片灰雾底色", "screen", "半透明特效层"),
+                    _make_todo_layer("L03", "L03_前景主特效（烟花/法术/流光）", "独立缩放与呼吸发光", "仅核心前景发光主体", "严禁把背后夜空打包抠入", "screen", "半透明特效层"),
+                ],
+            },
+            {
+                "id": "F_CHAR", "kind": "folder", "name": "核心人物精拆组（由前到后）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L04", "L04_发饰与耳饰", "轻微垂坠摇晃", "仅头部发饰、流苏、耳环", "严禁粘连发丝"),
+                    _make_todo_layer("L05A", "L05A_前发碎刘海", "额前微风轻拂", "仅额前刘海与顶发", "严禁粘连眼睛或眉毛"),
+                    _make_todo_layer("L05B", "L05B_左右长垂发", "侧发自然飘动", "仅颊边与胸前垂落发丝", "严禁沾染服装或背景色"),
+                    _make_todo_layer("L06A", "L06A_双眉与双眼五官", "独立眨眼", "仅实心双眼与纯色双眉", "严禁瞳孔破洞或白皮晕"),
+                    _make_todo_layer("L06B", "L06B_干净光头与脸部", "头部微倾", "仅无发无眼的光滑脸部与头颅", "严禁留刘海黑缝"),
+                    _make_todo_layer("L07", "L07_手持道具与配饰", "独立微动", "仅怀抱/手持物体", "严禁粘连手掌衣服"),
+                    _make_todo_layer("L08", "L08_前手臂与手掌", "抬手微呼吸", "仅最前景手臂与手指", "严禁切出硬直角"),
+                    _make_todo_layer("L09", "L09_主服装与飘带", "衣褶与袖摆微动", "仅完整无臂服装躯干与飘带", "严禁残留前发与手臂"),
+                    _make_todo_layer("L10", "L10_下身裙腿", "坐姿/站姿支撑", "仅完整自然裙裤与双腿", "严禁畸形补全"),
+                    _make_todo_layer("L11", "L11_飘逸长后发", "大波浪摆动", "仅人物身后完整后发", "严禁残留身体黑线轮廓"),
+                ],
+            },
+            {
+                "id": "F_BG", "kind": "folder", "name": "多景深场景背景组（近/中/远）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L12", "L12_近景栏杆与地面道具", "近景视差移动", "仅人物脚边或身旁独立近景物体", "严禁带人物残影"),
+                    _make_todo_layer("L13", "L13_大气薄雾与光束", "缓慢横向流动", "仅中景半透明氛围雾与丁达尔光束", "严禁含实心建筑", "screen", "半透明特效层"),
+                    _make_todo_layer("L14", "L14_中景建筑与树木", "中景视差", "仅中景亭台、建筑、树冠剪影", "严禁带天空底色"),
+                    _make_todo_layer("L15", "L15_远景山峦与地平线", "远景微动", "仅远景山影或城市天际线", "严禁带前景物体"),
+                    _make_todo_layer("L16", "L16_流动云层与烟花远景", "云卷云舒慢移", "仅中远景云团或背景绽放烟花", "严禁带入天空渐变底"),
+                    _make_todo_layer("L17", "L17_太阳/月亮/光源本体", "柔和光晕呼吸", "仅主天体光源", "严禁带硬矩形框"),
+                    _make_todo_layer("L18", "L18_纯净最远天空底色", "最底层静态天幕", "100% 纯净无前景的天空/背景底色", "严禁残留任何人物或中景痕迹"),
+                ],
+            },
+        ],
+    },
+    "quick_8": {
+        "id": "quick_8",
+        "name": "轻量快速拆层模板（8 层 · 快速出片）",
+        "desc": "适合快速做 2.5D 动态壁纸或手动钢笔精抠：只拆最核心的 8 个大层，5 分钟走完全流程。",
+        "count": 8,
+        "build": lambda: [
+            {
+                "id": "F_FG", "kind": "folder", "name": "前景组", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L01", "L01_前景特效与饰品", "轻度漂浮", "仅前景悬浮特效或最前道具", "严禁带入人物主体", "screen", "半透明特效层"),
+                ],
+            },
+            {
+                "id": "F_CHAR", "kind": "folder", "name": "人物核心组（6 层）", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L02", "L02_前发与刘海", "微风摆动", "仅额前刘海与两侧前垂发", "严禁粘连眼睫或脸部"),
+                    _make_todo_layer("L03", "L03_五官与眼睛", "独立眨眼", "仅双眼与双眉", "严禁瞳孔破洞"),
+                    _make_todo_layer("L04", "L04_头部与脸颊", "轻微歪头呼吸", "仅完整光头脸部与耳朵", "严禁残留前发"),
+                    _make_todo_layer("L05", "L05_前景手臂与道具", "呼吸轻抬", "仅前手臂与手持物", "严禁带躯干"),
+                    _make_todo_layer("L06", "L06_服装躯干与下身", "胸腔起伏", "仅完整衣服与下身", "严禁残留前发与手臂"),
+                    _make_todo_layer("L07", "L07_长后发", "大幅飘逸", "仅完整后发", "严禁留身体轮廓"),
+                ],
+            },
+            {
+                "id": "F_BG", "kind": "folder", "name": "背景组", "collapsed": False, "opacity": 100, "blend_mode": "normal",
+                "children": [
+                    _make_todo_layer("L08", "L08_纯净完整背景", "底层背景", "清除人物后的完整空场景", "严禁残留人物边缘或白洞"),
+                ],
+            },
+        ],
+    },
+}
+
+
+def _next_layer_id(tree: list[dict]) -> str:
+    srv = _srv()
+    used = {n.get("id", "") for n in srv.flatten_layers(tree)}
+    for i in range(1, 200):
+        cand = f"L{i:02d}"
+        if cand not in used:
+            return cand
+    return f"L{int(time.time()) % 10000}"
+
+
+def _build_contract_prompt(data: dict) -> str:
+    srv = _srv()
+    tree = srv.ensure_tree(data)
+    layers = [l for l in srv.flatten_layers(tree) if not l.get("is_original") and not l.get("default_hidden")]
+    cw, ch = data.get("canvas_width", 0), data.get("canvas_height", 0)
+    lines = [
+        f"【LayerCraft Studio 标准真剥洋葱拆图契约 · {data.get('title', '')}】",
+        f"- 原图路径：{data.get('original_image', '')}",
+        f"- 画布分辨率：{cw}×{ch}（所有输出透明 PNG 必须严格 100% 保持同尺寸与 (0,0) 像素对齐）",
+        f"- 拆图铁律：严禁整件重绘！遵循「由前到后真剥洋葱」链条，每剥一层先原像素锁死补全遮挡缺口再剥下一层；每层必过黑/白/亮绿三底盲审（0 白边、0 绿溢色、0 直角硬切、0 下层残影）。",
+        "",
+        f"共规划 {len(layers)} 个独立可动图层（由最前景排至最底层背景）：",
+    ]
+    for idx, l in enumerate(layers, 1):
+        st = "已出图" if (Path(data["layers_dir"]) / (l.get("filename") or "")).exists() else "待拆"
+        lines.append(
+            f"{idx}. [{l.get('id')}] {l.get('name')}（{st} · {l.get('blend_mode', 'normal')}）\n"
+            f"   - 动态用途：{l.get('motion') or '未指定'}\n"
+            f"   - 白名单（我要什么）：{l.get('whitelist') or '仅本部件主体'}\n"
+            f"   - 黑名单（绝对不要）：{l.get('blacklist') or '严禁带入背景或相邻部件'}"
+        )
+    return "\n".join(lines)
+
+
+def _call_ai_vision_planner(orig_path: Path, settings: dict) -> list[dict[str, Any]]:
+    """调用用户自配的 OpenAI Compatible 或 Google Gemini 视觉模型，根据原画自动生成分层契约树。"""
+    import base64
+    import io
+    import urllib.request
+
+    api_cfg = (settings or {}).get("api") or {}
+    provider = (api_cfg.get("provider") or "custom_agent").strip()
+    api_key = (api_cfg.get("apiKey") or "").strip()
+    model = (api_cfg.get("model") or "").strip()
+    endpoint = (api_cfg.get("endpoint") or "").strip().rstrip("/")
+
+    if not api_key:
+        raise ValueError("尚未配置 API Key，请先在「设置 → 开放 API 与模型」中填入你自己的 Gemini 或 OpenAI 兼容 API Key（或改用一键套用内置预设模板）。")
+
+    # 压缩预览图到 1024px 以加快视觉理解速度并节省 Token
+    im = Image.open(orig_path).convert("RGB")
+    im.thumbnail((1024, 1024), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=85)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    sys_prompt = (
+        "你是资深 Live2D / Spine / 动态壁纸原画拆层总监。请分析这张插画，严格按「由前到后真剥洋葱」逻辑规划 12~20 个独立可动图层。"
+        "仅输出合法 JSON（不要 markdown 代码块），格式为："
+        '{"folders":[{"name":"组名","layers":[{"id":"L01","name":"L01_中文层名","motion":"动态用途","whitelist":"白名单","blacklist":"黑名单","blend_mode":"normal"}]}]}'
+    )
+
+    if provider == "gemini":
+        m_name = model or "gemini-2.5-flash"
+        base = endpoint or "https://generativelanguage.googleapis.com/v1beta"
+        url = f"{base}/models/{m_name}:generateContent?key={api_key}"
+        body = {
+            "contents": [{
+                "parts": [
+                    {"text": sys_prompt},
+                    {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
+                ]
+            }]
+        }
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        text = raw["candidates"][0]["content"]["parts"][0]["text"]
+    else:
+        m_name = model or "gpt-4o-mini"
+        base = endpoint or "https://api.openai.com/v1"
+        url = f"{base}/chat/completions"
+        body = {
+            "model": m_name,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": sys_prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                ],
+            }],
+            "temperature": 0.3,
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        text = raw["choices"][0]["message"]["content"]
+
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE)
+    parsed = json.loads(cleaned)
+    folders_out = []
+    for fi, f in enumerate(parsed.get("folders") or [], 1):
+        kids = []
+        for l in f.get("layers") or []:
+            lid = re.sub(r"[^A-Za-z0-9_\-]", "", str(l.get("id") or f"L{fi:02d}")) or f"L{fi:02d}"
+            kids.append(_make_todo_layer(
+                lid,
+                str(l.get("name") or lid),
+                str(l.get("motion") or ""),
+                str(l.get("whitelist") or ""),
+                str(l.get("blacklist") or ""),
+                str(l.get("blend_mode") or "normal"),
+            ))
+        if kids:
+            folders_out.append({
+                "id": f"F_AI_{fi}",
+                "kind": "folder",
+                "name": str(f.get("name") or f"分组 {fi}"),
+                "collapsed": False,
+                "opacity": 100,
+                "blend_mode": "normal",
+                "children": kids,
+            })
+    if not folders_out:
+        raise ValueError("视觉模型返回的契约表为空，请检查模型名称或重试。")
+    return folders_out
+
+
+@v1_bp.route("/presets/templates", methods=["GET"])
+def v1_plan_templates():
+    out = [{k: v for k, v in tpl.items() if k != "build"} for tpl in LAYER_PLAN_TEMPLATES.values()]
+    return jsonify({"ok": True, "templates": out})
+
+
+@v1_bp.route("/projects/<project_id>/plan-layers", methods=["POST"])
+def v1_plan_layers(project_id: str):
+    """一键规划当前工程的《分层契约表》：支持内置预设模板（0门槛）或用户自配视觉模型自动看图规划。"""
+    srv = _srv()
+    payload = request.get_json(force=True) or {}
+    mode = (payload.get("mode") or "preset").strip()  # preset | ai_vision
+    template_id = (payload.get("template_id") or "anime_character_16").strip()
+    replace_empty = bool(payload.get("replace_empty", True))
+
+    with srv._LOCK:
+        try:
+            data, cfg_path = srv.load_project(project_id)
+        except FileNotFoundError:
+            return jsonify({"ok": False, "error": f"Project not found: {project_id}"}), 404
+
+        if mode == "ai_vision":
+            try:
+                new_folders = _call_ai_vision_planner(Path(data["original_image"]), load_user_settings())
+            except Exception as exc:
+                return jsonify({"ok": False, "error": f"AI 看图规划失败：{exc}"}), 400
+        else:
+            tpl = LAYER_PLAN_TEMPLATES.get(template_id)
+            if not tpl:
+                return jsonify({"ok": False, "error": f"未知模板：{template_id}"}), 400
+            new_folders = tpl["build"]()
+
+        tree = srv.ensure_tree(data)
+        orig_nodes = [n for n in tree if n.get("kind") != "folder" and n.get("is_original")]
+        non_orig = [n for n in tree if not (n.get("kind") != "folder" and n.get("is_original"))]
+        existing_real_layers = [l for l in srv.flatten_layers(non_orig) if not l.get("is_original")]
+
+        if replace_empty and len(existing_real_layers) == 0:
+            data["tree"] = orig_nodes + new_folders
+        else:
+            # 保留已有已出图/自定义层，把新规划的文件夹追加进来并避免 ID 冲突
+            used_ids = {l.get("id") for l in srv.flatten_layers(tree)}
+            used_fids = {n.get("id") for n in tree if n.get("kind") == "folder"}
+            for f in new_folders:
+                if f["id"] in used_fids:
+                    f["id"] = f"{f['id']}_{int(time.time()) % 1000}"
+                for c in f.get("children") or []:
+                    if c["id"] in used_ids:
+                        c["id"] = f"{c['id']}_{len(used_ids) + 1}"
+                    used_ids.add(c["id"])
+            data["tree"] = tree + new_folders
+
+        data["updated_at"] = int(time.time())
+        data["tree"] = srv.strip_runtime_fields(data["tree"])
+        data.pop("layers", None)
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    added_count = sum(len(f.get("children") or []) for f in new_folders)
+    publish_event("tree_changed", {"project_id": project_id, "reason": "plan_layers", "added": added_count})
+    return jsonify({"ok": True, "added_count": added_count, "mode": mode, "prompt": _build_contract_prompt(data)})
+
+
+@v1_bp.route("/projects/<project_id>/layers", methods=["POST"])
+def v1_create_layer(project_id: str):
+    """在工程指定文件夹内新建单个待拆图层（含白名单/黑名单/动态用途契约）。"""
+    srv = _srv()
+    payload = request.get_json(force=True) or {}
+    name = (payload.get("name") or "").strip()
+    if not name:
+        return jsonify({"ok": False, "error": "请输入图层名称"}), 400
+
+    with srv._LOCK:
+        try:
+            data, cfg_path = srv.load_project(project_id)
+        except FileNotFoundError:
+            return jsonify({"ok": False, "error": f"Project not found: {project_id}"}), 404
+
+        tree = srv.ensure_tree(data)
+        lid = re.sub(r"[^A-Za-z0-9_\-]", "", (payload.get("id") or "").strip()) or _next_layer_id(tree)
+        if srv.find_node_in_tree(tree, lid) is not None:
+            lid = _next_layer_id(tree)
+        node = _make_todo_layer(
+            lid=lid,
+            name=name,
+            motion=(payload.get("motion") or "").strip(),
+            white=(payload.get("whitelist") or "").strip(),
+            black=(payload.get("blacklist") or "").strip(),
+            blend=(payload.get("blend_mode") or "normal").strip(),
+            ltype=(payload.get("type") or "实心物体层").strip(),
+        )
+        folder_id = (payload.get("folder_id") or "").strip()
+        target_folder = srv.find_node_in_tree(tree, folder_id) if folder_id else None
+        if target_folder and target_folder.get("kind") == "folder":
+            target_folder.setdefault("children", []).append(node)
+            target_folder["collapsed"] = False
+        else:
+            tree.append(node)
+
+        data["tree"] = srv.strip_runtime_fields(tree)
+        data.pop("layers", None)
+        data["updated_at"] = int(time.time())
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    publish_event("tree_changed", {"project_id": project_id, "reason": "layer_created", "layer_id": lid})
+    return jsonify({"ok": True, "layer": node}), 201
+
+
+@v1_bp.route("/projects/<project_id>/layers/<layer_id>", methods=["PATCH", "DELETE"])
+def v1_modify_or_delete_layer(project_id: str, layer_id: str):
+    """编辑图层契约信息（名称/白名单/黑名单/动态用途）或安全删除图层/文件夹（严禁删除 L00）。"""
+    srv = _srv()
+    with srv._LOCK:
+        try:
+            data, cfg_path = srv.load_project(project_id)
+        except FileNotFoundError:
+            return jsonify({"ok": False, "error": f"Project not found: {project_id}"}), 404
+
+        tree = srv.ensure_tree(data)
+        node = srv.find_node_in_tree(tree, layer_id)
+        if node is None:
+            return jsonify({"ok": False, "error": f"找不到节点 {layer_id}"}), 404
+        if node.get("is_original"):
+            return jsonify({"ok": False, "error": "原画顶层参考 L00 不允许修改或删除"}), 400
+
+        if request.method == "DELETE":
+            loc = srv._find_parent_and_index(tree, layer_id)
+            if loc is None:
+                return jsonify({"ok": False, "error": "删除定位失败"}), 404
+            parent_list, idx, _ = loc
+            parent_list.pop(idx)
+            data["tree"] = srv.strip_runtime_fields(tree)
+            data.pop("layers", None)
+            data["updated_at"] = int(time.time())
+            cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            publish_event("tree_changed", {"project_id": project_id, "reason": "node_deleted", "node_id": layer_id})
+            return jsonify({"ok": True, "deleted": layer_id})
+
+        payload = request.get_json(force=True) or {}
+        for field in ("name", "motion", "whitelist", "blacklist", "type", "blend_mode"):
+            if field in payload and payload[field] is not None:
+                node[field] = str(payload[field]).strip()
+        data["tree"] = srv.strip_runtime_fields(tree)
+        data.pop("layers", None)
+        data["updated_at"] = int(time.time())
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    publish_event("tree_changed", {"project_id": project_id, "reason": "layer_updated_meta", "layer_id": layer_id})
+    return jsonify({"ok": True, "layer": node})
+
+
+@v1_bp.route("/projects/<project_id>/export-prompt", methods=["GET", "POST"])
+def v1_export_prompt(project_id: str):
+    """生成当前工程完整可复制的《分层契约 + 真剥洋葱》标准 AI 拆图指令。"""
+    srv = _srv()
+    try:
+        data, _ = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": f"Project not found: {project_id}"}), 404
+    return jsonify({"ok": True, "prompt": _build_contract_prompt(data)})
+
+
+@v1_bp.route("/openapi.json")
+def v1_openapi():
+    spec = {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "LayerCraft Studio Open API",
+            "version": "2.0.0",
+            "description": "开源 AI 拆图工作台标准 REST + SSE 接口：支持外部脚本、ComfyUI、Live2D 管线与多模型 Agent 接入。",
+        },
+        "servers": [{"url": "/"}],
+        "paths": {
+            "/api/v1/health": {"get": {"summary": "服务健康检查与连接数"}},
+            "/api/v1/settings": {
+                "get": {"summary": "获取工作台偏好设置与自定义快捷键"},
+                "put": {"summary": "更新并持久化偏好设置与快捷键"},
+            },
+            "/api/v1/events": {"get": {"summary": "SSE 实时增量事件流（layer_updated / progress_updated / review_changed / tree_changed）"}},
+            "/api/v1/projects": {
+                "get": {"summary": "列出全部拆图工程"},
+                "post": {"summary": "上传原图创建新拆图工程 (multipart/form-data: image, title?, project_id?)"},
+            },
+            "/api/v1/projects/{project_id}": {"get": {"summary": "读取工程完整分层树、状态与指纹"}},
+            "/api/v1/projects/{project_id}/layers/{layer_id}/upload": {
+                "post": {"summary": "上传或更新单层 RGBA PNG（multipart: file, name?, folder_id?, blend_mode?, note?）"}
+            },
+            "/api/project/{project_id}/layer/{layer_id}/review": {
+                "post": {"summary": "提交图层验收状态（approved / rework / pending_review）与意见"}
+            },
+            "/api/project/{project_id}/layer/{layer_id}/progress": {
+                "post": {"summary": "推送图层拆补实时进度（0-100%）"}
+            },
+            "/api/project/{project_id}/layer/{layer_id}/style": {
+                "post": {"summary": "更新图层或文件夹混合模式与不透明度"}
+            },
+            "/api/project/{project_id}/layer/{layer_id}/offset": {
+                "post": {"summary": "无损固化图层 (dx, dy) 像素位移写回 PNG"}
+            },
+            "/api/v1/projects/{project_id}/auto-sort": {"post": {"summary": "像素遮挡真值 + 动画深度语义自动排序"}},
+            "/api/v1/projects/{project_id}/export/psd": {"get": {"summary": "导出标准嵌套文件夹 + PackBits RLE 压缩 PSD"}},
+            "/api/v1/projects/{project_id}/export/zip": {"get": {"summary": "导出分层 PNG + contract.json 归档包"}},
+        },
+    }
+    return jsonify(spec)
+
+
+@v1_bp.route("/docs")
+def v1_docs():
+    """零外部 CDN 依赖的离线交互式 API 文档与在线试调页。"""
+    html = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>LayerCraft Studio · Open API v1 文档</title>
+<style>
+  body{margin:0;background:#f6f5f2;color:#1d2129;font-family:"HarmonyOS Sans SC","Microsoft YaHei UI",sans-serif;line-height:1.6}
+  .wrap{max-width:980px;margin:0 auto;padding:36px 24px 72px}
+  header{display:flex;justify-content:space-between;align-items:center;margin-bottom:28px;padding-bottom:18px;border-bottom:1px solid #e5e3dc}
+  h1{margin:0;font-size:24px;font-weight:700;letter-spacing:-0.01em}
+  .sub{color:#5c6470;font-size:14px;margin-top:4px}
+  .btn{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:10px;border:1px solid #d7d4cb;background:#fff;color:#1d2129;text-decoration:none;font-size:13px;font-weight:600;cursor:pointer}
+  .btn.primary{background:#2d8a68;border-color:#2d8a68;color:#fff}
+  .card{background:#fff;border:1px solid #e7e5de;border-radius:14px;padding:18px 20px;margin-bottom:14px;box-shadow:0 1px 2px rgba(0,0,0,.03)}
+  .ep{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .m{font-family:monospace;font-size:12px;font-weight:700;padding:3px 9px;border-radius:6px;min-width:52px;text-align:center}
+  .GET{background:#e7f5ef;color:#1d6b4f}.POST{background:#e8f1fc;color:#1d4ed8}.PUT{background:#fef3c7;color:#92400e}
+  .path{font-family:monospace;font-size:14px;font-weight:600;color:#111827}
+  .desc{color:#5c6470;font-size:13px;margin-top:6px}
+  pre{background:#181a1f;color:#e5e7eb;padding:14px;border-radius:10px;overflow:auto;font-size:12.5px;margin-top:12px}
+  .try-out{margin-left:auto}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>LayerCraft Studio · Open API v1</h1>
+      <div class="sub">开源 AI 拆图工作台标准 REST + SSE 接口规范（支持 Python / ComfyUI / Agent 直接集成）</div>
+    </div>
+    <div style="display:flex;gap:10px">
+      <a class="btn" href="/api/v1/openapi.json" target="_blank">下载 OpenAPI JSON</a>
+      <a class="btn primary" href="/">返回工作台</a>
+    </div>
+  </header>
+  <div id="list"></div>
+  <div class="card">
+    <strong>Python 快速接入示例（上传一层透明 PNG 并推送实时刷新）</strong>
+    <pre>import requests
+
+base = "http://127.0.0.1:39590"
+# 1. 创建新拆图工程
+r = requests.post(f"{base}/api/v1/projects", data={"title": "我的立绘"}, files={"image": open("orig.png", "rb")})
+pid = r.json()["project_id"]
+
+# 2. 上传单层 RGBA PNG（工作台通过 SSE 零闪烁秒级热更新）
+requests.post(
+    f"{base}/api/v1/projects/{pid}/layers/L05/upload",
+    data={"name": "L05_前发碎刘海", "folder_id": "F_CHAR", "blend_mode": "normal"},
+    files={"file": open("L05.png", "rb")},
+)
+
+# 3. 导出标准嵌套文件夹 PSD
+psd = requests.get(f"{base}/api/v1/projects/{pid}/export/psd").content
+open(f"{pid}.psd", "wb").write(psd)</pre>
+  </div>
+  <pre id="out" style="display:none"></pre>
+</div>
+<script>
+fetch('/api/v1/openapi.json').then(r=>r.json()).then(spec=>{
+  const root = document.getElementById('list');
+  for (const [path, ops] of Object.entries(spec.paths)) {
+    for (const [method, info] of Object.entries(ops)) {
+      const M = method.toUpperCase();
+      const card = document.createElement('div');
+      card.className = 'card';
+      const canTry = M === 'GET' && !path.includes('{') && !path.endsWith('/events');
+      card.innerHTML = `<div class="ep"><span class="m ${M}">${M}</span><span class="path">${path}</span>${canTry ? `<button class="btn try-out" data-p="${path}">在线测试</button>` : ''}</div><div class="desc">${info.summary || ''}</div>`;
+      root.appendChild(card);
+    }
+  }
+  root.onclick = async (e) => {
+    const btn = e.target.closest('button[data-p]');
+    if (!btn) return;
+    const out = document.getElementById('out');
+    out.style.display = 'block';
+    out.textContent = '请求中...';
+    const r = await fetch(btn.dataset.p);
+    out.textContent = JSON.stringify(await r.json(), null, 2);
+    out.scrollIntoView({ behavior: 'smooth' });
+  };
+});
+</script>
+</body>
+</html>"""
+    return Response(html, mimetype="text/html; charset=utf-8")
+
+
+# =============================================================================
+# 4.5. AI 自动拆层执行引擎（Gemini / OpenAI Image API 直出 + 已知底色 Alpha 反解去毛边 + 外部 Agent 批量派单）
+# =============================================================================
+
+_SPLIT_JOBS_LOCK = threading.Lock()
+_SPLIT_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _choose_key_color(layer: dict) -> str:
+    """根据部件材质/语义自动选择高对比纯色抠图底（浅白/皮肤/口罩/绷带/衬衫用纯宝蓝 #0033CC，其余用纯白 #FFFFFF）。"""
+    text = f"{layer.get('name', '')} {layer.get('whitelist', '')}".lower()
+    blue_keywords = ("白", "口罩", "绷带", "肤", "脸", "光头", "腿", "手", "臂", "衬衫", "水手服", "云", "雪", "眼白", "月", "光", "雾", "white", "skin", "mask", "hand", "arm", "leg")
+    if any(k in text for k in blue_keywords):
+        return "royal_blue"
+    return "pure_white"
+
+
+def _unmix_isolated_part(gen_pil: Image.Image, orig_rgb: np.ndarray, key_mode: str) -> np.ndarray:
+    """将 1:1 纯白 (#FFFFFF) 或纯宝蓝 (#0033CC) 单件图做精确已知背景 Alpha 反解、亚像素对齐与未遮挡原画锁死。"""
+    import cv2
+
+    H, W = orig_rgb.shape[:2]
+    sq_size = max(H, W)
+    pad_l = (sq_size - W) // 2
+    pad_t = (sq_size - H) // 2
+
+    gen_sq = np.asarray(gen_pil.convert("RGB").resize((sq_size, sq_size), Image.LANCZOS), dtype=np.float32)
+    rgb = gen_sq[pad_t : pad_t + H, pad_l : pad_l + W]
+
+    if key_mode == "royal_blue":
+        b_col = np.median(rgb[10:80, 10:80].reshape(-1, 3), axis=0).astype(np.float32)
+        bg = np.broadcast_to(b_col[None, None, :], rgb.shape).copy()
+        r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+        b_ex = b - np.maximum(r, g)
+        dist_b = np.linalg.norm(rgb - bg, axis=-1)
+        is_bg = ((b_ex > 55.0) & (r < 95.0) & (g < 135.0) & (dist_b < 145.0)) | ((b > 130.0) & (b_ex > 72.0) & (r < 85.0))
+        core = (~is_bg).astype(np.uint8)
+        core = cv2.morphologyEx(core, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        core[is_bg] = 0
+    else:
+        bg = np.full_like(rgb, 255.0)
+        dist_w = np.linalg.norm(rgb - bg, axis=-1)
+        core = (dist_w > 26.0).astype(np.uint8)
+        core = cv2.morphologyEx(core, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+
+    # 清除极小孤立噪点
+    num, lbl, st, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
+    clean_core = np.zeros_like(core)
+    for i in range(1, num):
+        if int(st[i, cv2.CC_STAT_AREA]) >= 80:
+            clean_core[lbl == i] = 1
+    if not clean_core.any():
+        return np.zeros((H, W, 4), dtype=np.uint8)
+
+    # 已知背景色 Alpha 反解 + 严格去溢色
+    inner = cv2.erode(clean_core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    if not inner.any():
+        inner = clean_core
+    f_clean = rgb.copy()
+    valid = inner > 0
+    for _ in range(6):
+        vf = valid.astype(np.float32)
+        vs = cv2.boxFilter(vf, -1, (3, 3), normalize=False)
+        rs = cv2.boxFilter(f_clean * vf[..., None], -1, (3, 3), normalize=False)
+        fill_m = (~valid) & (vs > 0.5)
+        if not fill_m.any():
+            break
+        f_clean[fill_m] = rs[fill_m] / np.maximum(vs[fill_m, None], 1e-4)
+        valid[fill_m] = True
+
+    outer = cv2.dilate(clean_core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    band = (outer > 0) & (inner == 0)
+    v_fb = f_clean - bg
+    v_ib = rgb - bg
+    denom = (v_fb * v_fb).sum(axis=-1)
+    dot = (v_ib * v_fb).sum(axis=-1)
+    proj_a = np.clip(dot / np.maximum(denom, 180.0), 0.0, 1.0)
+    alpha = np.zeros((H, W), dtype=np.float32)
+    alpha[inner > 0] = 255.0
+    alpha[band] = np.clip(proj_a[band] * 255.0, 0.0, 255.0)
+    alpha = np.where(inner > 0, 255.0, np.where(outer > 0, cv2.GaussianBlur(alpha, (0, 0), 0.45), 0.0))
+    alpha[alpha < 8.0] = 0.0
+
+    defringe_w = np.clip((250.0 - alpha) / 95.0, 0.0, 1.0)[..., None]
+    out_rgb = rgb * (1.0 - defringe_w) + f_clean * defringe_w
+    if key_mode == "royal_blue":
+        ex_b = out_rgb[..., 2] - np.maximum(out_rgb[..., 0], out_rgb[..., 1])
+        sp = (alpha > 0.0) & ((ex_b > 24.0) | ((alpha < 252.0) & (ex_b > 12.0)))
+        if sp.any():
+            out_rgb[..., 2] = np.where(sp, np.maximum(out_rgb[..., 0], out_rgb[..., 1]) + 8.0, out_rgb[..., 2])
+
+    rgba = np.zeros((H, W, 4), dtype=np.float32)
+    rgba[..., :3] = np.where(alpha[..., None] > 0.0, np.clip(out_rgb, 0.0, 255.0), 0.0)
+    rgba[..., 3] = alpha
+
+    # 亚像素边缘对齐到原画 + 未遮挡内部无损锁死原画色彩
+    fg_er = cv2.erode((alpha > 180.0).astype(np.float32), np.ones((5, 5), np.uint8))
+    if fg_er.sum() > 400:
+        g1 = cv2.cvtColor(np.clip(orig_rgb, 0, 255).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
+        g2 = cv2.cvtColor(np.clip(rgba[..., :3], 0, 255).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
+        e1 = np.sqrt(cv2.Sobel(g1, cv2.CV_32F, 1, 0, ksize=3) ** 2 + cv2.Sobel(g1, cv2.CV_32F, 0, 1, ksize=3) ** 2 + 1.0)
+        e2 = np.sqrt(cv2.Sobel(g2, cv2.CV_32F, 1, 0, ksize=3) ** 2 + cv2.Sobel(g2, cv2.CV_32F, 0, 1, ksize=3) ** 2 + 1.0) * fg_er
+        (dx, dy), resp = cv2.phaseCorrelate(e2, e1)
+        if resp > 0.04 and abs(dx) <= 20.0 and abs(dy) <= 20.0:
+            a_n = np.clip(rgba[..., 3:4] / 255.0, 0.0, 1.0)
+            pm = np.concatenate([rgba[..., :3] * a_n, rgba[..., 3:4]], axis=-1)
+            pm_w = cv2.warpAffine(pm, np.float32([[1, 0, dx], [0, 1, dy]]), (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+            aw = np.clip(pm_w[..., 3:4] / 255.0, 0.0, 1.0)
+            rgba[..., :3] = np.where(aw > 1e-4, np.clip(pm_w[..., :3] / np.maximum(aw, 1e-4), 0.0, 255.0), 0.0)
+            rgba[..., 3:4] = np.clip(pm_w[..., 3:4], 0.0, 255.0)
+
+    solid_in = cv2.erode((rgba[..., 3] > 235.0).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    sim = np.linalg.norm(rgba[..., :3] - orig_rgb, axis=-1) < 52.0
+    lock_w = cv2.GaussianBlur((solid_in & sim).astype(np.float32), (0, 0), 1.2)[..., None]
+    rgba[..., :3] = rgba[..., :3] * (1.0 - lock_w) + orig_rgb * lock_w
+    u8 = np.clip(np.round(rgba), 0, 255).astype(np.uint8)
+    u8[u8[..., 3] == 0, :3] = 0
+    return u8
+
+
+def _normalize_gemini_base(endpoint: str) -> str:
+    ep = (endpoint or "").strip().rstrip("/")
+    if not ep:
+        return "https://generativelanguage.googleapis.com/v1beta"
+    if ep.endswith("/v1beta") or ep.endswith("/v1"):
+        return ep
+    return f"{ep}/v1beta"
+
+
+def _normalize_openai_base(endpoint: str) -> str:
+    ep = (endpoint or "").strip().rstrip("/")
+    if not ep:
+        return "https://api.openai.com/v1"
+    if ep.endswith("/v1"):
+        return ep
+    return f"{ep}/v1"
+
+
+def _urlopen_json(req, timeout: int = 120) -> dict:
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8", errors="ignore")[:320]
+        except Exception:
+            pass
+        raise RuntimeError(f"HTTP {e.code} {e.reason}: {body or '请检查 API Key、模型名与中转地址'}") from e
+
+
+def _extract_image_from_chat_completion(raw: dict) -> Image.Image | None:
+    """兼容 OneAPI / NewAPI / OpenRouter 中转 /v1/chat/completions 返回图像（markdown base64 / images 数组 / URL）。"""
+    import base64
+    import io
+    import urllib.request
+
+    choices = raw.get("choices") or []
+    if not choices:
+        return None
+    msg = choices[0].get("message") or {}
+    # 1. OpenRouter / 新中转 images 字段
+    for img_item in msg.get("images") or []:
+        url_str = (img_item.get("image_url") or {}).get("url") or img_item.get("url") or ""
+        if url_str.startswith("data:image/") and "," in url_str:
+            return Image.open(io.BytesIO(base64.b64decode(url_str.split(",", 1)[1]))).convert("RGB")
+        if url_str.startswith("http"):
+            with urllib.request.urlopen(url_str, timeout=60) as ir:
+                return Image.open(io.BytesIO(ir.read())).convert("RGB")
+    # 2. content 里嵌 data:image/...;base64,... 或 ![...](https://...)
+    content = msg.get("content")
+    if isinstance(content, list):
+        parts_txt = []
+        for p in content:
+            if isinstance(p, dict):
+                if p.get("type") == "image_url":
+                    u = (p.get("image_url") or {}).get("url") or ""
+                    if u.startswith("data:image/") and "," in u:
+                        return Image.open(io.BytesIO(base64.b64decode(u.split(",", 1)[1]))).convert("RGB")
+                    if u.startswith("http"):
+                        with urllib.request.urlopen(u, timeout=60) as ir:
+                            return Image.open(io.BytesIO(ir.read())).convert("RGB")
+                if p.get("text"):
+                    parts_txt.append(str(p["text"]))
+        content = "\n".join(parts_txt)
+    if isinstance(content, str):
+        m_b64 = re.search(r"data:image/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)", content)
+        if m_b64:
+            return Image.open(io.BytesIO(base64.b64decode(re.sub(r"\s+", "", m_b64.group(1))))).convert("RGB")
+        m_url = re.search(r"https?://[^\s\)\"'>]+(?:\.png|\.jpg|\.jpeg|\.webp)[^\s\)\"'>]*", content, re.I)
+        if m_url:
+            with urllib.request.urlopen(m_url.group(0), timeout=60) as ir:
+                return Image.open(io.BytesIO(ir.read())).convert("RGB")
+    return None
+
+
+def _call_ai_split_single_layer(orig_path: Path, layer: dict, api_cfg: dict) -> tuple[Image.Image, str]:
+    """调用用户自配的 Gemini Image 或 OpenAI Compatible（含 OneAPI/NewAPI/OpenRouter 中转）图像 API，按 1:1 纯白/纯宝蓝单件法拆出指定层。"""
+    import base64
+    import io
+    import urllib.request
+
+    provider = (api_cfg.get("provider") or "gemini").strip().lower()
+    api_key = (api_cfg.get("apiKey") or "").strip()
+    model = (api_cfg.get("model") or "").strip()
+    endpoint = (api_cfg.get("endpoint") or "").strip().rstrip("/")
+    if not api_key:
+        raise ValueError("尚未填入 API Key")
+
+    # 将原画 1:1 居中纯白衬底送给模型，确保输出长宽比和坐标 100% 锁死
+    orig_im = Image.open(orig_path).convert("RGB")
+    ow, oh = orig_im.size
+    sq = max(ow, oh)
+    sq_im = Image.new("RGB", (sq, sq), (255, 255, 255))
+    sq_im.paste(orig_im, ((sq - ow) // 2, (sq - oh) // 2))
+    if sq > 1536:
+        sq_im = sq_im.resize((1536, 1536), Image.LANCZOS)
+    buf = io.BytesIO()
+    sq_im.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+
+    key_mode = _choose_key_color(layer)
+    bg_desc = "100% flat solid royal blue (#0033CC)" if key_mode == "royal_blue" else "100% flat solid pure white (#FFFFFF)"
+    prompt = (
+        f"Exact 1:1 pixel-aligned Live2D layer isolation task. "
+        f"From the input anime illustration, isolate ONLY this single part: [{layer.get('name', layer.get('id'))}].\n"
+        f"- MUST KEEP (Whitelist): {layer.get('whitelist') or layer.get('name')}.\n"
+        f"- STRICTLY REMOVE (Blacklist): {layer.get('blacklist') or 'everything else in the image'}.\n"
+        f"- Replace ALL removed regions with a completely uniform {bg_desc} background, zero shadows, zero gradients, zero halo.\n"
+        f"- Keep the exact original position, scale, anime lineart, brushwork, and colors unchanged (NO redrawing, NO style drift). "
+        f"Only naturally complete hidden roots/edges cleanly where overlapped by upper parts."
+    )
+
+    if provider == "gemini":
+        m_name = model or "gemini-2.5-flash-image-preview"
+        base = _normalize_gemini_base(endpoint)
+        url = f"{base}/models/{m_name}:generateContent?key={api_key}"
+        body = {
+            "contents": [{
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": "image/png", "data": b64}},
+                ]
+            }],
+            "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        raw = _urlopen_json(req, timeout=120)
+        for cand in raw.get("candidates") or []:
+            for part in (cand.get("content") or {}).get("parts") or []:
+                inl = part.get("inlineData") or part.get("inline_data")
+                if inl and inl.get("data"):
+                    img_bytes = base64.b64decode(inl["data"])
+                    return Image.open(io.BytesIO(img_bytes)).convert("RGB"), key_mode
+        raise RuntimeError(f"Gemini 模型未返回图像内容（请确认模型 {m_name} 支持图像输出）")
+
+    # OpenAI 兼容模式：自动判断 /images/edits 还是中转站 /chat/completions（如用 OpenAI 协议调 Gemini/NanoBanana！）
+    m_name = model or "gpt-image-1"
+    base = _normalize_openai_base(endpoint)
+    is_chat_image_model = any(k in m_name.lower() for k in ("gemini", "banana", "flash-image", "pro-image"))
+
+    if is_chat_image_model:
+        url = f"{base}/chat/completions"
+        chat_body = {
+            "model": m_name,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                ],
+            }],
+            "modalities": ["image", "text"],
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(chat_body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+            method="POST",
+        )
+        raw = _urlopen_json(req, timeout=120)
+        img = _extract_image_from_chat_completion(raw)
+        if img is not None:
+            return img, key_mode
+        raise RuntimeError(f"OpenAI 中转模型 {m_name} 未返回有效图像（请确认中转支持图像生成或切为 Gemini 原生模式）")
+
+    # 标准 OpenAI /v1/images/edits（兼容 gpt-image-1 官方不接受 response_format 参数的细节！）
+    url = f"{base}/images/edits"
+    boundary = f"----LayerCraft{int(time.time() * 1000)}"
+    fields = [("model", m_name), ("prompt", prompt), ("size", "1024x1024")]
+    if "gpt-image" not in m_name.lower():
+        fields.append(("response_format", "b64_json"))
+    parts_b = []
+    for k, v in fields:
+        parts_b.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8"))
+    parts_b.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"orig.png\"\r\nContent-Type: image/png\r\n\r\n".encode("utf-8")
+        + png_bytes + b"\r\n"
+    )
+    parts_b.append(f"--{boundary}--\r\n".encode("utf-8"))
+    req = urllib.request.Request(
+        url,
+        data=b"".join(parts_b),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Authorization": f"Bearer {api_key}"},
+        method="POST",
+    )
+    raw = _urlopen_json(req, timeout=120)
+    item = (raw.get("data") or [{}])[0]
+    if item.get("b64_json"):
+        return Image.open(io.BytesIO(base64.b64decode(item["b64_json"]))).convert("RGB"), key_mode
+    if item.get("url"):
+        with urllib.request.urlopen(item["url"], timeout=60) as ir:
+            return Image.open(io.BytesIO(ir.read())).convert("RGB"), key_mode
+    raise RuntimeError("OpenAI 兼容接口未返回图像数据")
+
+
+@v1_bp.route("/settings/test-api", methods=["POST"])
+def v1_test_api():
+    """内测必备：一键实测用户配置的 Gemini / OpenAI 兼容中转站 API 连通性与鉴权状态。"""
+    import urllib.request
+    payload = request.get_json(force=True) or {}
+    saved_api = (load_user_settings().get("api") or {})
+    provider = (payload.get("provider") or saved_api.get("provider") or "gemini").strip().lower()
+    api_key = (payload.get("apiKey") or saved_api.get("apiKey") or "").strip()
+    endpoint = (payload.get("endpoint") or saved_api.get("endpoint") or "").strip()
+    model = (payload.get("model") or saved_api.get("model") or "").strip()
+
+    if not api_key:
+        return jsonify({"ok": False, "error": "请先填入 API Key 再测试连接"}), 400
+
+    t0 = time.perf_counter()
+    try:
+        if provider == "gemini":
+            base = _normalize_gemini_base(endpoint)
+            url = f"{base}/models?key={api_key}"
+            req = urllib.request.Request(url, headers={"x-goog-api-key": api_key}, method="GET")
+            raw = _urlopen_json(req, timeout=20)
+            models = [m.get("name", "").replace("models/", "") for m in (raw.get("models") or [])]
+            ms = int((time.perf_counter() - t0) * 1000)
+            return jsonify({
+                "ok": True,
+                "provider": "gemini",
+                "latency_ms": ms,
+                "model_count": len(models),
+                "model_found": (not model) or any(model in m for m in models),
+                "message": f"Gemini 接口连通成功 ({ms}ms，可用模型 {len(models)} 个)",
+            })
+        else:
+            base = _normalize_openai_base(endpoint)
+            url = f"{base}/models"
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"}, method="GET")
+            raw = _urlopen_json(req, timeout=20)
+            models = [m.get("id", "") for m in (raw.get("data") or [])]
+            ms = int((time.perf_counter() - t0) * 1000)
+            return jsonify({
+                "ok": True,
+                "provider": "openai",
+                "latency_ms": ms,
+                "model_count": len(models),
+                "model_found": (not model) or any(model in m for m in models),
+                "message": f"OpenAI 兼容接口连通成功 ({ms}ms，可用模型 {len(models)} 个)",
+            })
+    except Exception as exc:
+        ms = int((time.perf_counter() - t0) * 1000)
+        return jsonify({"ok": False, "provider": provider, "latency_ms": ms, "error": str(exc)}), 502
+
+
+def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
+    srv = _srv()
+
+    def log(msg: str):
+        with _SPLIT_JOBS_LOCK:
+            job = _SPLIT_JOBS.get(project_id)
+            if job:
+                job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+                job["logs"] = job["logs"][-80:]
+
+    try:
+        with srv._LOCK:
+            data, cfg_path = srv.load_project(project_id)
+            orig_path = Path(data["original_image"])
+            layers_dir = Path(data["layers_dir"])
+            layers_dir.mkdir(parents=True, exist_ok=True)
+            cw = int(data.get("canvas_width", 0))
+            ch = int(data.get("canvas_height", 0))
+
+        orig_im = Image.open(orig_path).convert("RGB")
+        if cw > 0 and ch > 0 and orig_im.size != (cw, ch):
+            orig_im = orig_im.resize((cw, ch), Image.LANCZOS)
+        orig_rgb = np.asarray(orig_im, dtype=np.float32)
+
+        for idx, lid in enumerate(target_ids):
+            with _SPLIT_JOBS_LOCK:
+                job = _SPLIT_JOBS.get(project_id)
+                if not job or job.get("cancel_requested"):
+                    log("已收到用户停止指令，终止后续拆层。")
+                    break
+                job["current_layer_id"] = lid
+                job["done_count"] = idx
+
+            with srv._LOCK:
+                data, cfg_path = srv.load_project(project_id)
+                tree = srv.ensure_tree(data)
+                node = srv.find_node(tree, lid)
+                if not node or node.get("kind") == "folder":
+                    continue
+                lname = node.get("name", lid)
+                node["progress"] = {"state": "running", "percent": 20, "stage": "正在调用 AI 1:1 纯底精抠..."}
+                data["tree"] = srv.strip_runtime_fields(tree)
+                cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            with _SPLIT_JOBS_LOCK:
+                if project_id in _SPLIT_JOBS:
+                    _SPLIT_JOBS[project_id]["current_layer_name"] = lname
+            publish_event("layer_updated", {"project_id": project_id, "layer_id": lid, "reason": "split_running"})
+            log(f"开始拆层 ({idx + 1}/{len(target_ids)}): {lname}")
+
+            try:
+                gen_im, key_mode = _call_ai_split_single_layer(orig_path, node, api_cfg)
+                with srv._LOCK:
+                    data, cfg_path = srv.load_project(project_id)
+                    tree = srv.ensure_tree(data)
+                    n2 = srv.find_node(tree, lid)
+                    if n2:
+                        n2["progress"] = {"state": "running", "percent": 75, "stage": "亚像素对齐 + 已知底色 Alpha 反解..."}
+                        data["tree"] = srv.strip_runtime_fields(tree)
+                        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+                rgba_u8 = _unmix_isolated_part(gen_im, orig_rgb, key_mode)
+                with srv._LOCK:
+                    data, cfg_path = srv.load_project(project_id)
+                    tree = srv.ensure_tree(data)
+                    n3 = srv.find_node(tree, lid)
+                    if n3:
+                        fname = n3.get("filename") or f"{lid}.png"
+                        n3["filename"] = fname
+                        out_p = layers_dir / fname
+                        if out_p.exists():
+                            srv._snapshot_layer(layers_dir, lid, out_p, tag="before_ai_split", note="AI 自动拆层覆盖前备份")
+                        tmp_p = out_p.with_suffix(".aisplit.tmp.png")
+                        Image.fromarray(rgba_u8, "RGBA").save(tmp_p)
+                        os.replace(tmp_p, out_p)
+                        n3["status"] = "pending_review"
+                        n3["progress"] = {"state": "done", "percent": 100, "stage": "AI 拆层完成 · 待验收"}
+                        data["updated_at"] = int(time.time())
+                        data["tree"] = srv.strip_runtime_fields(tree)
+                        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+                publish_event("layer_updated", {"project_id": project_id, "layer_id": lid, "reason": "split_done"})
+                log(f"✅ 完成 {lname}（底色模式: {key_mode}）")
+            except Exception as exc:
+                err_txt = str(exc)[:180]
+                log(f"❌ {lname} 失败：{err_txt}")
+                with srv._LOCK:
+                    data, cfg_path = srv.load_project(project_id)
+                    tree = srv.ensure_tree(data)
+                    ne = srv.find_node(tree, lid)
+                    if ne:
+                        ne["progress"] = {"state": "error", "percent": 0, "stage": f"拆层失败：{err_txt[:60]}"}
+                        data["tree"] = srv.strip_runtime_fields(tree)
+                        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                publish_event("layer_updated", {"project_id": project_id, "layer_id": lid, "reason": "split_error"})
+
+        # 拆层收尾强制自动自检（零人工点「找茬」）：自动跑 qc_scanner + 清理明显悬浮碎点/白边 + 推送 SSE 自检结果！
+        qc_report = None
+        was_cancelled = False
+        with _SPLIT_JOBS_LOCK:
+            job = _SPLIT_JOBS.get(project_id)
+            was_cancelled = bool(job and job.get("cancel_requested"))
+        if not was_cancelled:
+            try:
+                log("🔍 正在执行拆后强制像素级自检（qc_scanner）...")
+                import qc_scanner as _qcs
+                with srv._LOCK:
+                    data_qc, _ = srv.load_project(project_id)
+                qc_report = _qcs.scan_project_defects(data_qc)
+                summ = qc_report.get("summary") or {}
+                # 若检出明显的孤立悬浮碎点或细部白晕（绝不碰 screen/multiply 特效层），先自动做一轮安全净化再复扫
+                safe_auto = [
+                    it for it in (qc_report.get("issues") or [])
+                    if it.get("kind") in ("floating_scrap", "thin_line_or_halo")
+                ]
+                if safe_auto:
+                    log(f"🛠️ 自动净化 {len(safe_auto)} 处悬浮碎点/白晕边缘后复检...")
+                    try:
+                        with srv._LOCK:
+                            data_qc2, _ = srv.load_project(project_id)
+                            _qcs.auto_fix_defect(
+                                data_qc2,
+                                safe_auto[:24],
+                                snapshot_cb=getattr(srv, "_snapshot_layer", None),
+                                antialias_cb=None,
+                            )
+                            data_qc3, _ = srv.load_project(project_id)
+                        qc_report = _qcs.scan_project_defects(data_qc3)
+                        summ = qc_report.get("summary") or {}
+                    except Exception:
+                        pass
+                mae_v = summ.get("full_mae", 0.0)
+                crit_n = int(summ.get("critical", 0))
+                warn_n = int(summ.get("warning", 0))
+                if crit_n == 0 and float(mae_v) <= 2.5:
+                    log(f"✅ 拆后自动自检通过！Full MAE={mae_v}，严重缺陷 0 处（提示 {warn_n} 处）。")
+                else:
+                    log(f"⚠️ 拆后自动自检完成：Full MAE={mae_v}，检出 {crit_n} 处严重 / {warn_n} 处提示（已自动推送到质检面板，无需手动点扫描）。")
+            except Exception as qc_exc:
+                log(f"⚠️ 自动自检跳过：{str(qc_exc)[:100]}")
+
+        with _SPLIT_JOBS_LOCK:
+            job = _SPLIT_JOBS.get(project_id)
+            if job:
+                job["done_count"] = len(target_ids) if not job.get("cancel_requested") else job.get("done_count", 0)
+                job["running"] = False
+                job["finished"] = True
+                if qc_report:
+                    job["qc_summary"] = qc_report.get("summary")
+                log("本轮自动拆层与强制自检闭环结束。")
+        publish_event("tree_changed", {"project_id": project_id, "reason": "split_batch_finished"})
+        if qc_report:
+            publish_event("qc_auto_checked", {
+                "project_id": project_id,
+                "summary": qc_report.get("summary") or {},
+                "issues": qc_report.get("issues") or [],
+            })
+    except Exception as exc:
+        with _SPLIT_JOBS_LOCK:
+            job = _SPLIT_JOBS.get(project_id)
+            if job:
+                job["running"] = False
+                job["finished"] = True
+                job["error"] = str(exc)
+                job["logs"].append(f"[{time.strftime('%H:%M:%S')}] 任务异常中止：{exc}")
+
+
+def _fire_webhook(payload: dict):
+    """若用户在设置中配置了 Webhook 回调地址，则在后台异步 POST JSON 事件（绝不阻塞主流程）。"""
+    url = ((load_user_settings().get("api") or {}).get("webhook") or "").strip()
+    if not url:
+        return
+
+    def _send():
+        try:
+            import urllib.request
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=8)
+        except Exception:
+            pass
+
+    threading.Thread(target=_send, daemon=True).start()
+
+
+@v1_bp.route("/projects/<project_id>/run-split", methods=["POST"])
+def v1_run_split(project_id: str):
+    """启动拆层执行：支持 ai_api（直接调 Gemini/OpenAI 图像 API 后台逐层精抠）或 queue_agent（写入 split_queue.json + 触发 Webhook + 返回全套契约指令）。"""
+    srv = _srv()
+    payload = request.get_json(force=True) or {}
+    mode = (payload.get("mode") or "ai_api").strip()  # ai_api | queue_agent
+    req_ids = payload.get("layer_ids") or []
+    include_existing = bool(payload.get("include_existing", False))
+
+    # 如果用户在弹窗里随手填了 API 配置，直接同步持久化到 user_settings.json
+    settings = load_user_settings()
+    api_cfg = dict(settings.get("api") or {})
+    updated_api = False
+    for pk, sk in [("api_provider", "provider"), ("api_model", "model"), ("api_key", "apiKey"), ("api_endpoint", "endpoint"), ("api_webhook", "webhook")]:
+        if pk in payload and payload[pk] is not None:
+            val = str(payload[pk]).strip()
+            if val or pk in ("api_endpoint", "api_webhook"):
+                api_cfg[sk] = val
+                updated_api = True
+    if updated_api:
+        settings["api"] = api_cfg
+        save_user_settings(settings)
+
+    with srv._LOCK:
+        try:
+            data, cfg_path = srv.load_project(project_id)
+        except FileNotFoundError:
+            return jsonify({"ok": False, "error": f"Project not found: {project_id}"}), 404
+        tree = srv.ensure_tree(data)
+        layers_dir = Path(data["layers_dir"])
+        all_layers = [l for l in srv.flatten_layers(tree) if not l.get("is_original") and not l.get("default_hidden")]
+
+        if req_ids:
+            req_set = set(req_ids)
+            targets = [l for l in all_layers if l.get("id") in req_set]
+        else:
+            targets = [l for l in all_layers if include_existing or not (layers_dir / (l.get("filename") or "")).exists()]
+
+        if not targets:
+            return jsonify({"ok": False, "error": "当前没有待拆图层（请先规划拆层或勾选重拆已有图层）"}), 400
+
+        target_ids = [l["id"] for l in targets]
+
+        if mode == "queue_agent":
+            for l in targets:
+                l["progress"] = {"state": "queued", "percent": 10, "stage": "已派单至外部 Agent / ComfyUI 队列..."}
+            data["updated_at"] = int(time.time())
+            data["tree"] = srv.strip_runtime_fields(tree)
+            cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            prompt_txt = _build_contract_prompt(data)
+            q_path = cfg_path.parent / "split_queue.json"
+            q_doc = {
+                "project_id": project_id,
+                "title": data.get("title", ""),
+                "original_image": data.get("original_image", ""),
+                "layers_dir": str(layers_dir),
+                "canvas_width": data.get("canvas_width", 0),
+                "canvas_height": data.get("canvas_height", 0),
+                "queued_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "layers": [
+                    {
+                        "id": l["id"], "name": l.get("name", ""), "filename": l.get("filename", f"{l['id']}.png"),
+                        "motion": l.get("motion", ""), "whitelist": l.get("whitelist", ""), "blacklist": l.get("blacklist", ""),
+                        "blend_mode": l.get("blend_mode", "normal"),
+                    }
+                    for l in targets
+                ],
+                "contract_prompt": prompt_txt,
+            }
+            q_path.write_text(json.dumps(q_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if mode == "queue_agent":
+        _fire_webhook({"event": "split_batch_queued", "project_id": project_id, "count": len(target_ids), "layer_ids": target_ids, "queue_file": str(q_path)})
+        publish_event("tree_changed", {"project_id": project_id, "reason": "split_queued", "count": len(target_ids)})
+        return jsonify({
+            "ok": True,
+            "mode": "queue_agent",
+            "queued_count": len(target_ids),
+            "layer_ids": target_ids,
+            "queue_file": str(q_path),
+            "prompt": prompt_txt,
+        })
+
+    # mode == "ai_api"
+    if not (api_cfg.get("apiKey") or "").strip():
+        return jsonify({
+            "ok": False,
+            "error": "尚未填入 API Key。请在上方填入你自己的 Gemini / OpenAI 兼容 API Key，或切换到「外部 Agent 派单」/「离线钢笔魔棒手抠」模式。",
+        }), 400
+
+    with _SPLIT_JOBS_LOCK:
+        cur = _SPLIT_JOBS.get(project_id)
+        if cur and cur.get("running"):
+            return jsonify({"ok": False, "error": "当前工程正在后台拆层中，请等待完成或先点击停止。"}), 409
+        _SPLIT_JOBS[project_id] = {
+            "project_id": project_id,
+            "running": True,
+            "finished": False,
+            "cancel_requested": False,
+            "done_count": 0,
+            "total_count": len(target_ids),
+            "current_layer_id": target_ids[0],
+            "current_layer_name": targets[0].get("name", target_ids[0]),
+            "logs": [f"[{time.strftime('%H:%M:%S')}] 已启动 AI 自动拆层（共 {len(target_ids)} 层，Provider={api_cfg.get('provider') or 'gemini'}）"],
+            "error": None,
+        }
+
+    th = threading.Thread(target=_run_ai_split_worker, args=(project_id, target_ids, api_cfg), daemon=True)
+    th.start()
+    return jsonify({"ok": True, "mode": "ai_api", "total_count": len(target_ids), "layer_ids": target_ids})
+
+
+@v1_bp.route("/projects/<project_id>/split-status", methods=["GET"])
+def v1_split_status(project_id: str):
+    with _SPLIT_JOBS_LOCK:
+        job = _SPLIT_JOBS.get(project_id)
+        if not job:
+            return jsonify({"ok": True, "running": False, "finished": False, "done_count": 0, "total_count": 0, "logs": []})
+        return jsonify({"ok": True, **job})
+
+
+@v1_bp.route("/projects/<project_id>/split-cancel", methods=["POST"])
+def v1_split_cancel(project_id: str):
+    with _SPLIT_JOBS_LOCK:
+        job = _SPLIT_JOBS.get(project_id)
+        if job and job.get("running"):
+            job["cancel_requested"] = True
+            return jsonify({"ok": True, "message": "已请求停止当前拆层任务（当前层处理完后立即中止）"})
+    return jsonify({"ok": True, "message": "当前没有运行中的拆层任务"})
+
+
+@v1_bp.route("/projects/<project_id>/overlap-audit", methods=["GET"])
+def v1_overlap_audit(project_id: str):
+    """相邻层重复纹理审计 API：供前端与 AI Agent 同步检测“假剥洋葱”双层相似纹理重叠。"""
+    import numpy as np
+    srv = _srv()
+    try:
+        data, _ = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": f"Project not found: {project_id}"}), 404
+
+    layers_dir = Path(data.get("layers_dir") or "")
+    flat = []
+    def _walk(nodes):
+        for n in nodes or []:
+            if n.get("kind") == "folder" or "children" in n:
+                _walk(n.get("children") or [])
+            else:
+                flat.append(n)
+    _walk(data.get("tree") or [])
+
+    # 仅审计已出图、非原画、非默认隐藏、非 screen/lighter 发光层的实心拆分层
+    solid_layers = []
+    for l in flat:
+        if l.get("is_original") or l.get("default_hidden"):
+            continue
+        if (l.get("blend_mode") or "normal") in ("screen", "lighter"):
+            continue
+        fn = l.get("filename")
+        if not fn:
+            continue
+        fp = layers_dir / fn
+        if not fp.exists():
+            continue
+        solid_layers.append((l, fp))
+
+    # 跳过最底纯天空天幕
+    if len(solid_layers) > 2:
+        solid_layers = solid_layers[:-1]
+
+    max_side = int(request.args.get("max_side", 960))
+    rgb_tol = int(request.args.get("rgb_tol", 26))
+    cw = int(data.get("canvas_width") or 1920)
+    ch = int(data.get("canvas_height") or 1080)
+    sc = min(1.0, max_side / max(cw, ch))
+    sw, sh = max(64, int(round(cw * sc))), max(64, int(round(ch * sc)))
+
+    arrays = []
+    for l, fp in solid_layers:
+        im = Image.open(fp).convert("RGBA").resize((sw, sh), Image.BILINEAR)
+        arrays.append((l, np.asarray(im, dtype=np.int16)))
+
+    pairs = []
+    for i in range(len(arrays) - 1):
+        l1, a1 = arrays[i]
+        l2, a2 = arrays[i + 1]
+        m1 = a1[..., 3] > 130
+        m2 = a2[..., 3] > 130
+        base_px = int(m1.sum())
+        both = m1 & m2
+        occ_px = int(both.sum())
+        if occ_px == 0:
+            dup_px = 0
+        else:
+            diff = np.abs(a1[..., :3][both] - a2[..., :3][both]).max(axis=1)
+            dup_px = int((diff < rgb_tol).sum())
+        dup_pct = round(dup_px / base_px * 100.0, 2) if base_px > 0 else 0.0
+        pairs.append({
+            "top_id": l1.get("id"),
+            "top_name": l1.get("name"),
+            "bottom_id": l2.get("id"),
+            "bottom_name": l2.get("name"),
+            "top_solid_px": base_px,
+            "overlap_px": occ_px,
+            "duplicate_texture_px": dup_px,
+            "duplicate_pct": dup_pct,
+            "flag": "warning" if dup_pct >= 2.5 else "clean",
+        })
+
+    pairs_sorted = sorted(pairs, key=lambda x: x["duplicate_texture_px"], reverse=True)
+    return jsonify({
+        "ok": True,
+        "project_id": project_id,
+        "eval_size": [sw, sh],
+        "rgb_tol": rgb_tol,
+        "pair_count": len(pairs),
+        "flagged_count": sum(1 for p in pairs if p["flag"] != "clean"),
+        "pairs": pairs_sorted,
+    })
+
+
+@v1_bp.route("/projects/<project_id>/layers/<layer_id>/export-fx-sequence", methods=["POST"])
+def v1_export_fx_sequence(project_id: str, layer_id: str):
+    """阶段三核心：将指定特效层渲染为无缝循环透明 PNG 序列帧 ZIP 与带 Alpha 通道 WebM 视频（直进 AE / Spine / Wallpaper Engine）。"""
+    import math
+    import shutil
+    import subprocess
+    import tempfile
+    import zipfile
+    import cv2
+    import numpy as np
+
+    srv = _srv()
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": f"Project not found: {project_id}"}), 404
+
+    layer = srv.find_layer(data, layer_id)
+    if not layer or layer.get("is_original") or not layer.get("filename"):
+        return jsonify({"ok": False, "error": f"无效特效图层: {layer_id}"}), 404
+    fpath = Path(data["layers_dir"]) / layer["filename"]
+    if not fpath.exists():
+        return jsonify({"ok": False, "error": "图层 PNG 文件不存在"}), 404
+
+    payload = request.get_json(force=True) or {}
+    preset = (payload.get("preset") or "butterfly_swarm").strip()
+    fps = int(max(12, min(60, int(payload.get("fps", 24)))))
+    duration = float(max(1.0, min(8.0, float(payload.get("duration_sec", 3.0)))))
+    max_side = int(max(480, min(3840, int(payload.get("max_side", 1920)))))
+    amp = float(max(0.1, min(3.0, float(payload.get("amp", 1.0)))))
+    pulse = float(max(0.0, min(1.0, float(payload.get("pulse", 0.55)))))
+    fmt = (payload.get("format") or "png_zip").strip()  # png_zip | webm_alpha | both
+
+    n_frames = max(12, min(240, int(round(fps * duration))))
+    src_im = Image.open(fpath).convert("RGBA")
+    orig_w, orig_h = src_im.size
+    sc = min(1.0, max_side / max(orig_w, orig_h))
+    rw = max(64, int(round(orig_w * sc)) // 2 * 2)
+    rh = max(64, int(round(orig_h * sc)) // 2 * 2)
+    if (rw, rh) != (orig_w, orig_h):
+        src_im = src_im.resize((rw, rh), Image.LANCZOS)
+    rgba = np.asarray(src_im, dtype=np.uint8)
+    # OpenCV BGRA 便于仿射变换
+    bgra = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
+
+    # 若是分群特效（蝴蝶翩飞 / 飘落羽毛），先自动拆出独立连通实体精灵列表！
+    sprites = []
+    if preset in ("butterfly_swarm", "feather_fall"):
+        alpha_bin = (bgra[..., 3] > 20).astype(np.uint8)
+        # 轻度闭运算避免单只蝴蝶两翼断成两片
+        k_merge = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        merged = cv2.dilate(alpha_bin, k_merge)
+        num_cc, lbl_cc, st_cc, cent_cc = cv2.connectedComponentsWithStats(merged, 8)
+        for i in range(1, num_cc):
+            x, y, w, h, area = st_cc[i]
+            if area < 45:
+                continue
+            pad = 6
+            x0, y0 = max(0, x - pad), max(0, y - pad)
+            x1, y1 = min(rw, x + w + pad), min(rh, y + h + pad)
+            m_sub = (lbl_cc[y0:y1, x0:x1] == i)
+            patch = bgra[y0:y1, x0:x1].copy()
+            patch[~m_sub] = 0
+            sprites.append({
+                "patch": patch,
+                "x0": x0, "y0": y0, "w": x1 - x0, "h": y1 - y0,
+                "cx": float(cent_cc[i][0]), "cy": float(cent_cc[i][1]),
+                "phase": (i * 1.6180339 * math.pi * 2.0) % (math.pi * 2.0),
+                "flap_mul": 2 + (i % 3),   # 整数倍保证严格首尾无缝循环！
+                "drift_mul": 1 + (i % 2),
+                "speed_mul": 1 + (i % 2),
+            })
+
+    # 整体质心（用于整体缩放/呼吸类预设）
+    ys_nz, xs_nz = np.where(bgra[..., 3] > 16)
+    gcx = float(xs_nz.mean()) if len(xs_nz) else rw * 0.5
+    gcy = float(ys_nz.mean()) if len(ys_nz) else rh * 0.5
+
+    def _paste_affine_sprite(canvas_bgra, sp, tx, ty, sx, sy, deg, op_mul=1.0):
+        ph, pw = sp["patch"].shape[:2]
+        # 局部绕精灵中心缩放+旋转，再平移回画布目标位置
+        lcx, lcy = pw * 0.5, ph * 0.5
+        rad = math.radians(deg)
+        ca, sa = math.cos(rad), math.sin(rad)
+        M = np.array([
+            [ca * sx, -sa * sy, sp["x0"] + lcx + tx - (ca * sx * lcx - sa * sy * lcy)],
+            [sa * sx,  ca * sy, sp["y0"] + lcy + ty - (sa * sx * lcx + ca * sy * lcy)],
+        ], dtype=np.float32)
+        warped = cv2.warpAffine(sp["patch"], M, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+        if op_mul < 0.999:
+            warped[..., 3] = np.clip(warped[..., 3].astype(np.float32) * op_mul, 0, 255).astype(np.uint8)
+        # Alpha-over 合成
+        a_s = warped[..., 3:4].astype(np.float32) / 255.0
+        a_d = canvas_bgra[..., 3:4].astype(np.float32) / 255.0
+        a_o = a_s + a_d * (1.0 - a_s)
+        safe = np.maximum(a_o, 1e-5)
+        out_rgb = (warped[..., :3].astype(np.float32) * a_s + canvas_bgra[..., :3].astype(np.float32) * a_d * (1.0 - a_s)) / safe
+        canvas_bgra[..., :3] = np.clip(out_rgb, 0, 255).astype(np.uint8)
+        canvas_bgra[..., 3:4] = np.clip(a_o * 255.0, 0, 255).astype(np.uint8)
+
+    out_dir = cfg_path.parent / "fx_exports"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    base_name = f"fx_{layer_id}_{preset}_{rw}x{rh}_{fps}fps_{ts}"
+    zip_path = out_dir / f"{base_name}_png_seq.zip"
+    webm_path = out_dir / f"{base_name}_alpha.webm"
+
+    with tempfile.TemporaryDirectory() as tmpd:
+        tmp_dir = Path(tmpd)
+        for fi in range(n_frames):
+            t_norm = fi / float(n_frames)  # 严格 [0, 1) 实现 100% 首尾无缝循环
+            theta = t_norm * math.pi * 2.0
+            frame = np.zeros((rh, rw, 4), dtype=np.uint8)
+
+            if preset == "butterfly_swarm" and sprites:
+                for sp in sprites:
+                    ph = sp["phase"]
+                    flap = math.sin(theta * sp["flap_mul"] + ph)
+                    sx = max(0.32, 1.0 - pulse * 0.42 * (0.5 - 0.5 * flap))
+                    sy = 1.0 + pulse * 0.06 * flap
+                    dx = math.sin(theta * sp["drift_mul"] + ph) * (24.0 * amp * sc)
+                    dy = math.sin(theta * sp["drift_mul"] * 2.0 + ph * 0.7) * (16.0 * amp * sc)
+                    deg = math.sin(theta * sp["drift_mul"] + ph) * (10.0 * amp)
+                    _paste_affine_sprite(frame, sp, dx, dy, sx, sy, deg, 1.0)
+            elif preset == "feather_fall" and sprites:
+                for sp in sprites:
+                    ph = sp["phase"]
+                    # 无缝垂直循环下落（跨边界双影无缝衔接）
+                    cycle = (t_norm * sp["speed_mul"] + ph / (math.pi * 2.0)) % 1.0
+                    dy_raw = (cycle * rh) - sp["cy"]
+                    dx = math.sin(theta * 2.0 + ph) * (34.0 * amp * sc)
+                    deg = math.sin(theta + ph) * (18.0 * amp)
+                    op = min(1.0, min(cycle * 5.0, (1.0 - cycle) * 5.0))
+                    _paste_affine_sprite(frame, sp, dx, dy_raw, 1.0, 1.0, deg, op)
+            elif preset == "magic_pulse":
+                s = 1.0 + math.sin(theta) * (0.075 * amp)
+                deg = math.sin(theta) * (4.5 * amp)
+                op = 1.0 - pulse * 0.35 * (0.5 - 0.5 * math.sin(theta))
+                M = cv2.getRotationMatrix2D((gcx, gcy), deg, s)
+                frame = cv2.warpAffine(bgra, M, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+                frame[..., 3] = np.clip(frame[..., 3].astype(np.float32) * op, 0, 255).astype(np.uint8)
+            elif preset == "godray_breathe":
+                dx = math.sin(theta) * (18.0 * amp * sc)
+                dy = math.cos(theta) * (10.0 * amp * sc)
+                op = 1.0 - pulse * 0.42 * (0.5 - 0.5 * math.sin(theta))
+                M = np.float32([[1, 0, dx], [0, 1, dy]])
+                frame = cv2.warpAffine(bgra, M, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+                frame[..., 3] = np.clip(frame[..., 3].astype(np.float32) * op, 0, 255).astype(np.uint8)
+            else:
+                # float_drift 通用悬浮轻飘
+                dx = math.sin(theta) * (16.0 * amp * sc)
+                dy = math.cos(theta) * (12.0 * amp * sc)
+                deg = math.sin(theta) * (3.5 * amp)
+                M = cv2.getRotationMatrix2D((gcx, gcy), deg, 1.0)
+                M[0, 2] += dx
+                M[1, 2] += dy
+                frame = cv2.warpAffine(bgra, M, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+
+            fp_frame = tmp_dir / f"frame_{fi+1:04d}.png"
+            ok_enc, buf_enc = cv2.imencode(".png", frame, [cv2.IMWRITE_PNG_COMPRESSION, 2])
+            if ok_enc:
+                buf_enc.tofile(str(fp_frame))
+
+        result = {
+            "ok": True,
+            "layer_id": layer_id,
+            "preset": preset,
+            "size": [rw, rh],
+            "fps": fps,
+            "frames": n_frames,
+            "duration_sec": duration,
+            "sprite_count": len(sprites),
+        }
+
+        if fmt in ("png_zip", "both"):
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                for fi in range(n_frames):
+                    fn = f"frame_{fi+1:04d}.png"
+                    zf.write(tmp_dir / fn, arcname=fn)
+            result["zip"] = {
+                "filename": zip_path.name,
+                "path": str(zip_path),
+                "size_mb": round(zip_path.stat().st_size / (1024 * 1024), 2),
+                "download_url": f"/api/v1/projects/{project_id}/fx-download/{zip_path.name}",
+            }
+
+        if fmt in ("webm_alpha", "both"):
+            ffmpeg_exe = shutil.which("ffmpeg")
+            if ffmpeg_exe:
+                cmd = [
+                    ffmpeg_exe, "-y",
+                    "-framerate", str(fps),
+                    "-i", str(tmp_dir / "frame_%04d.png"),
+                    "-c:v", "libvpx-vp9",
+                    "-pix_fmt", "yuva420p",
+                    "-auto-alt-ref", "0",
+                    "-b:v", "6M",
+                    str(webm_path),
+                ]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                if proc.returncode == 0 and webm_path.exists():
+                    result["webm"] = {
+                        "filename": webm_path.name,
+                        "path": str(webm_path),
+                        "size_mb": round(webm_path.stat().st_size / (1024 * 1024), 2),
+                        "download_url": f"/api/v1/projects/{project_id}/fx-download/{webm_path.name}",
+                    }
+                else:
+                    result["webm_error"] = (proc.stderr or "FFmpeg 编码失败")[-300:]
+            else:
+                result["webm_error"] = "本机未找到 ffmpeg 可执行文件"
+
+    return jsonify(result)
+
+
+@v1_bp.route("/projects/<project_id>/fx-download/<filename>", methods=["GET"])
+def v1_download_fx_export(project_id: str, filename: str):
+    """下载阶段三导出的透明 PNG 序列帧 ZIP 或 Alpha WebM 视频。"""
+    from flask import send_file
+    srv = _srv()
+    try:
+        _, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "Project not found"}), 404
+    safe_name = Path(filename).name
+    target = cfg_path.parent / "fx_exports" / safe_name
+    if not target.exists():
+        return jsonify({"ok": False, "error": "Export file not found"}), 404
+    return send_file(target, as_attachment=True, download_name=safe_name)

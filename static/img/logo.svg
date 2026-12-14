@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="lcBg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f2924"/>
+      <stop offset="55%" stop-color="#143a31"/>
+      <stop offset="100%" stop-color="#0b1f1c"/>
+    </linearGradient>
+    <linearGradient id="lcLayerBack" x1="22" y1="74" x2="106" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1f6f59"/>
+      <stop offset="100%" stop-color="#12473a"/>
+    </linearGradient>
+    <linearGradient id="lcLayerMid" x1="22" y1="54" x2="106" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2ea880"/>
+      <stop offset="100%" stop-color="#1c7d5e"/>
+    </linearGradient>
+    <linearGradient id="lcLayerTop" x1="26" y1="22" x2="102" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="50%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="lcNib" x1="56" y1="24" x2="72" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d1fae5"/>
+    </linearGradient>
+    <filter id="lcShadow" x="14" y="18" width="100" height="96" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#04120f" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <!-- 圆角专业软件图标底板 -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#lcBg)"/>
+  <rect x="5" y="5" width="118" height="118" rx="27" stroke="#34d399" stroke-opacity="0.28" stroke-width="2"/>
+  <!-- 柔和极光高光 -->
+  <ellipse cx="64" cy="28" rx="44" ry="20" fill="#34d399" fill-opacity="0.10"/>
+
+  <!-- 三层真剥洋葱等距透明分层栈 -->
+  <g filter="url(#lcShadow)">
+    <!-- 底层：纯净背景层 -->
+    <path d="M64 104 L22 83 L64 64 L106 83 Z" fill="url(#lcLayerBack)" stroke="#6ee7b7" stroke-opacity="0.32" stroke-width="1.5" stroke-linejoin="round"/>
+    <!-- 中层：人物主层 -->
+    <path d="M64 85 L22 64 L64 45 L106 64 Z" fill="url(#lcLayerMid)" fill-opacity="0.92" stroke="#a7f3d0" stroke-opacity="0.52" stroke-width="1.6" stroke-linejoin="round"/>
+    <!-- 顶层：精抠前景层（带优雅斜切槽，寓意精准钢笔/剥离拆层） -->
+    <path d="M64 66 L22 45 L64 24 L106 45 Z" fill="url(#lcLayerTop)" stroke="#ecfdf5" stroke-opacity="0.88" stroke-width="1.8" stroke-linejoin="round"/>
+  </g>
+
+  <!-- 顶层中央嵌入钢笔笔尖与锚点（象征 PS 贝塞尔精拆 + 原像素锁死） -->
+  <path d="M64 31 L73 45 L64 56 L55 45 Z" fill="url(#lcNib)" fill-opacity="0.95"/>
+  <line x1="64" y1="31" x2="64" y2="44" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="64" cy="45.5" r="2.8" fill="#0f766e"/>
+
+  <!-- 左侧微光锚点连线（点睛贝塞尔曲线感） -->
+  <circle cx="22" cy="45" r="3.2" fill="#ecfdf5" stroke="#10b981" stroke-width="1.6"/>
+  <circle cx="106" cy="45" r="3.2" fill="#ecfdf5" stroke="#10b981" stroke-width="1.6"/>
+
+  <!-- 右上角细小星芒（寓意阶段三特效动效与 AI 智能辅助） -->
+  <path d="M98 20 L100 25.5 L105.5 27.5 L100 29.5 L98 35 L96 29.5 L90.5 27.5 L96 25.5 Z" fill="#a7f3d0"/>
+</svg>

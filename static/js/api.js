@@ -1,0 +1,287 @@
+/**
+ * LayerCraft Studio · 统一 REST API + SSE 实时事件流客户端
+ */
+export const API = {
+  async getProjects() {
+    const r = await fetch('/api/v1/projects');
+    return r.json();
+  },
+
+  async createProject(formData) {
+    const r = await fetch('/api/v1/projects', { method: 'POST', body: formData });
+    return r.json();
+  },
+
+  async importPsd(formData) {
+    const r = await fetch('/api/v1/projects/import-psd', { method: 'POST', body: formData });
+    return r.json();
+  },
+
+  async getLayerVersions(projectId, layerId) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/versions`);
+    return r.json();
+  },
+
+  async redrawLayer(projectId, layerId, payload) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/redraw`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return r.json();
+  },
+
+  async rollbackLayer(projectId, layerId, versionId) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/rollback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version_id: versionId }),
+    });
+    return r.json();
+  },
+
+  async getProject(projectId) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  },
+
+  async getSettings() {
+    const r = await fetch('/api/v1/settings');
+    return r.json();
+  },
+
+  async saveSettings(patch) {
+    const r = await fetch('/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    return r.json();
+  },
+
+  async saveTree(projectId, tree) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/tree`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tree }),
+    });
+    return r.json();
+  },
+
+  async saveStyle(projectId, nodeId, { blend_mode, opacity }) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(nodeId)}/style`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blend_mode, opacity }),
+    });
+    return r.json();
+  },
+
+  async saveReview(projectId, layerId, { status, note }) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, note }),
+    });
+    return r.json();
+  },
+
+  async bakeOffset(projectId, layerId, dx, dy) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/offset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dx, dy }),
+    });
+    return r.json();
+  },
+
+  async applyBrush(projectId, layerId, strokes) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/brush`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ strokes }),
+    });
+    return r.json();
+  },
+
+  async adjustLayerColor(projectId, layerId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/layers/${encodeURIComponent(layerId)}/color-adjust`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return r.json();
+  },
+
+  async exportFxSequence(projectId, layerId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/layers/${encodeURIComponent(layerId)}/export-fx-sequence`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return r.json();
+  },
+
+  async extractSublayer(projectId, layerId, payload) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/extract`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return r.json();
+  },
+
+  async antialiasLayer(projectId, layerId, { strength = 1.0, defringe = true } = {}) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/antialias`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ strength, defringe }),
+    });
+    return r.json();
+  },
+
+  async saveAnnotation(projectId, { layer_id, note, image_data_url }) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/annotate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ layer_id, note, image_data_url }),
+    });
+    return r.json();
+  },
+
+  async autoSort(projectId) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/auto-sort`, { method: 'POST' });
+    return r.json();
+  },
+
+  async scanDefects(projectId) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/qc-scan`, { method: 'POST' });
+    return r.json();
+  },
+
+  async autoFixDefects(projectId, issues) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/qc-fix`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ issues }),
+    });
+    return r.json();
+  },
+
+  async getPlanTemplates() {
+    const r = await fetch('/api/v1/presets/templates');
+    return r.json();
+  },
+
+  async planLayers(projectId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/plan-layers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return r.json();
+  },
+
+  async createLayer(projectId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/layers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return r.json();
+  },
+
+  async updateLayerMeta(projectId, layerId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/layers/${encodeURIComponent(layerId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return r.json();
+  },
+
+  async deleteLayerNode(projectId, layerId) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/layers/${encodeURIComponent(layerId)}`, {
+      method: 'DELETE',
+    });
+    return r.json();
+  },
+
+  async uploadLayerPng(projectId, layerId, file, extra = {}) {
+    const fd = new FormData();
+    fd.append('file', file);
+    for (const [k, v] of Object.entries(extra)) {
+      if (v != null && v !== '') fd.append(k, String(v));
+    }
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/layers/${encodeURIComponent(layerId)}/upload`, {
+      method: 'POST',
+      body: fd,
+    });
+    return r.json();
+  },
+
+  async exportContractPrompt(projectId) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/export-prompt`);
+    return r.json();
+  },
+
+  async runSplit(projectId, payload) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/run-split`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return r.json();
+  },
+
+  async getSplitStatus(projectId) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/split-status`);
+    return r.json();
+  },
+
+  async cancelSplit(projectId) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/split-cancel`, {
+      method: 'POST',
+    });
+    return r.json();
+  },
+
+  layerImageUrl(projectId, layer, quality = '2k') {
+    if (layer.is_original) {
+      return `/api/project/${encodeURIComponent(projectId)}/image/original?quality=${quality}&v=${Math.floor(layer.mtime || 0)}`;
+    }
+    return `/api/project/${encodeURIComponent(projectId)}/image/layer/${encodeURIComponent(layer.id)}?quality=${quality}&v=${Math.floor(layer.mtime || 0)}`;
+  },
+
+  thumbUrl(projectId, layer) {
+    return `/api/project/${encodeURIComponent(projectId)}/thumb/${encodeURIComponent(layer.id)}?v=${Math.floor(layer.mtime || 0)}`;
+  },
+
+  subscribeEvents(onEvent) {
+    let es = null;
+    let closed = false;
+    const eventTypes = ['layer_updated', 'progress_updated', 'review_changed', 'style_changed', 'tree_changed', 'project_created', 'settings_updated'];
+
+    function connect() {
+      if (closed) return;
+      es = new EventSource('/api/v1/events');
+      for (const t of eventTypes) {
+        es.addEventListener(t, (ev) => {
+          try {
+            onEvent(t, JSON.parse(ev.data));
+          } catch (e) {}
+        });
+      }
+      es.onerror = () => {
+        if (es) es.close();
+        if (!closed) setTimeout(connect, 3000);
+      };
+    }
+    connect();
+    return () => {
+      closed = true;
+      if (es) es.close();
+    };
+  },
+};

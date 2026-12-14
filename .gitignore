@@ -1,0 +1,18 @@
+# 严禁提交用户私有画作、工程输出、预览缓存与本地 API 密钥！
+outputs/
+.preview_cache/
+dist_beta/
+user_settings.json
+*.env
+.env*
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.log
+*.psd
+*.zip
+*.webm
+*.mp4
+.DS_Store
+Thumbs.db
