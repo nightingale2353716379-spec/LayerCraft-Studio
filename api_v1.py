@@ -499,11 +499,23 @@ def v1_import_psd():
                 full_im = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
                 try:
                     sub = item.composite()
+                    if sub is None and hasattr(item, "topil"):
+                        sub = item.topil()
                     if sub is not None:
                         sub_rgba = sub.convert("RGBA")
                         left = int(getattr(item, "left", 0))
                         top = int(getattr(item, "top", 0))
-                        full_im.alpha_composite(sub_rgba, (left, top))
+                        sw, sh = sub_rgba.size
+                        # 兼容 PS/SAI 图层超出画布边界的负坐标（直接 alpha_composite 传负数会抛 ValueError）
+                        src_x0 = max(0, -left)
+                        src_y0 = max(0, -top)
+                        dst_x0 = max(0, left)
+                        dst_y0 = max(0, top)
+                        vis_w = min(sw - src_x0, cw - dst_x0)
+                        vis_h = min(sh - src_y0, ch - dst_y0)
+                        if vis_w > 0 and vis_h > 0:
+                            cropped = sub_rgba.crop((src_x0, src_y0, src_x0 + vis_w, src_y0 + vis_h))
+                            full_im.alpha_composite(cropped, (dst_x0, dst_y0))
                 except Exception:
                     pass
                 full_im.save(layers_dir / fname)

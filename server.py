@@ -117,8 +117,21 @@ app = Flask(
     static_folder=str(RESOURCE_DIR / "static"),
 )
 app.config["TEMPLATES_AUTO_RELOAD"] = True
-app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
+# 4K/5K 多图层商业 PSD 体积常在 200MB~1GB，放宽至 2GB 避免误触发 HTTP 413 HTML 错误页
+app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024 * 1024
 app.register_blueprint(v1_bp)
+
+
+@app.errorhandler(413)
+def _handle_413(_err):
+    return jsonify({"ok": False, "error": "上传文件体积超过单次上限（2 GB），请压缩或拆分后再试"}), 413
+
+
+@app.errorhandler(500)
+def _handle_500(err):
+    if request.path.startswith("/api/"):
+        return jsonify({"ok": False, "error": f"服务端内部异常：{err}"}), 500
+    return err
 _LOCK = threading.Lock()
 _CACHE_LOCKS_GUARD = threading.Lock()
 _CACHE_KEY_LOCKS: dict[str, threading.Lock] = {}

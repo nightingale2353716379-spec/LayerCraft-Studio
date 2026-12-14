@@ -1,15 +1,25 @@
 /**
  * LayerCraft Studio · 统一 REST API + SSE 实时事件流客户端
  */
+async function parseJsonSafe(r) {
+  const txt = await r.text();
+  try {
+    return JSON.parse(txt);
+  } catch (_e) {
+    const clean = txt.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    return { ok: false, error: `HTTP ${r.status}${clean ? ` · ${clean}` : ''}` };
+  }
+}
+
 export const API = {
   async getProjects() {
     const r = await fetch('/api/v1/projects');
-    return r.json();
+    return parseJsonSafe(r);
   },
 
   async createProject(formData) {
     const r = await fetch('/api/v1/projects', { method: 'POST', body: formData });
-    return r.json();
+    return parseJsonSafe(r);
   },
 
   async createDemoProject(force = false) {
@@ -18,17 +28,17 @@ export const API = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ force }),
     });
-    return r.json();
+    return parseJsonSafe(r);
   },
 
   async deleteProject(projectId) {
     const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
-    return r.json();
+    return parseJsonSafe(r);
   },
 
   async importPsd(formData) {
     const r = await fetch('/api/v1/projects/import-psd', { method: 'POST', body: formData });
-    return r.json();
+    return parseJsonSafe(r);
   },
 
   async getLayerVersions(projectId, layerId) {
