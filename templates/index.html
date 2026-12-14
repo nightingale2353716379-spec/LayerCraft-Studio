@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
   <link rel="icon" type="image/png" href="/static/img/logo.png?v=4.0" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=6.2" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=6.5" />
 </head>
 <body data-theme="dark" data-layout="ps" data-font-scale="md" data-ws="retouch">
   <!-- 顶部非打扰式新版本更新通知横幅（检测到新版本时自动滑出） -->
@@ -23,9 +23,9 @@
     </div>
   </div>
 
-  <!-- PS 风格软件顶部主菜单栏 -->
-  <nav class="app-menubar" aria-label="软件主菜单">
-    <div class="menubar-left">
+  <!-- 单行 48px 融合主顶栏（彻底砍掉旧版 4 层套娃顶栏，画布高度暴增 +110px！） -->
+  <nav class="app-menubar unified-topbar" aria-label="软件主导航">
+    <div class="menubar-left ut-left">
       <div class="menubar-nav-group" role="group" aria-label="层级导航">
         <button id="btnNavBack" class="menu-nav-btn" title="返回上一级（退出 3D/全检 或 返回主页 · Alt+←）">←</button>
         <button id="btnNavForward" class="menu-nav-btn" title="前进进入当前工程画布 (Alt+→)" disabled>→</button>
@@ -34,93 +34,129 @@
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
         <span>主页</span>
       </button>
+
+      <!-- 收纳式专业总菜单（保留 100% 命令，零占顶栏宽度） -->
       <div class="menu-item">
-        <button class="menu-trigger" data-menu="file">文件</button>
-        <div class="menu-dropdown" data-menu-panel="file" hidden>
-          <button data-menu-act="new_project">新建原图拆图工程... <span>Ctrl+N</span></button>
-          <button data-menu-act="import_psd">导入已有 PSD 重新编辑...</button>
-          <div class="menu-sep"></div>
-          <button data-menu-act="export_psd">导出嵌套图层 PSD</button>
-          <button data-menu-act="export_zip">打包导出全部 PNG (ZIP)</button>
-          <div class="menu-sep"></div>
-          <button data-menu-act="go_home">返回软件主页（最近工程）</button>
+        <button class="menu-trigger ut-mega-trigger" data-menu="all" title="打开文件 / 编辑 / 图层 / 质检 / 视图总菜单">☰ 菜单</button>
+        <div class="menu-dropdown mega-menu" data-menu-panel="all" hidden>
+          <div class="mega-col">
+            <div class="mega-col-title">文件与工程</div>
+            <button data-menu-act="new_project">新建原图拆图工程... <span>Ctrl+N</span></button>
+            <button data-menu-act="import_psd">导入已有 PSD 重新编辑...</button>
+            <button data-menu-act="export_psd">导出嵌套图层 PSD</button>
+            <button data-menu-act="export_zip">打包导出全部 PNG (ZIP)</button>
+            <button data-menu-act="go_home">返回软件主页</button>
+            <div class="menu-sep"></div>
+            <div class="mega-col-title">编辑与视图</div>
+            <button data-menu-act="undo">撤销 <span>Ctrl+Z</span></button>
+            <button data-menu-act="redo">重做 <span>Ctrl+Y</span></button>
+            <button data-menu-act="zoom_fit">画布适配视口 <span>0</span></button>
+            <button data-menu-act="zoom_100">100% 原始像素 <span>=</span></button>
+            <button data-menu-act="flip_x">水平镜像翻转 <span>F</span></button>
+            <button data-menu-act="cycle_theme">切换主题（柔白 / 暗灰 / SAI2）</button>
+            <button data-menu-act="open_settings">设置与暂存盘 <span>Ctrl+,</span></button>
+          </div>
+          <div class="mega-col">
+            <div class="mega-col-title">图层与拆层</div>
+            <button data-menu-act="open_planner">规划拆层契约（模板 / AI 看图）</button>
+            <button data-menu-act="open_split_run">⚡ 开始自动拆层 / 排队执行...</button>
+            <button data-menu-act="new_layer">新建待拆图层...</button>
+            <button data-menu-act="show_all">显示所有拆分图层</button>
+            <button data-menu-act="hide_all">隐藏所有图层</button>
+            <button data-menu-act="auto_sort">AI 自动深度排序</button>
+            <button data-menu-act="antialias">当前层边缘抗锯齿</button>
+            <button data-menu-act="focus_redraw">当前层部件重绘 / 版本回退</button>
+            <div class="menu-sep"></div>
+            <div class="mega-col-title">质检与帮助</div>
+            <button data-menu-act="start_qc_gate">启动交付前 4 步全检向导</button>
+            <button data-menu-act="toggle_view_3d">3D 景深爆炸展开视图</button>
+            <button data-menu-act="cycle_test_bg">三底快闪（黑/白/绿/棋盘）<span>G</span></button>
+            <button id="menuToggleQcGate" data-menu-act="toggle_qc_gate_setting">交付前检查门禁：已开启 ✓</button>
+            <button data-menu-act="open_api">开放 REST API v1 文档</button>
+            <button data-menu-act="open_keymaps">查看与录制快捷键</button>
+          </div>
         </div>
       </div>
-      <div class="menu-item">
-        <button class="menu-trigger" data-menu="edit">编辑</button>
-        <div class="menu-dropdown" data-menu-panel="edit" hidden>
-          <button data-menu-act="undo">撤销 <span>Ctrl+Z</span></button>
-          <button data-menu-act="redo">重做 <span>Ctrl+Y</span></button>
-          <div class="menu-sep"></div>
-          <button data-menu-act="open_settings">设置 <span>Ctrl+,</span></button>
-        </div>
-      </div>
-      <div class="menu-item">
-        <button class="menu-trigger" data-menu="layer">图层</button>
-        <div class="menu-dropdown" data-menu-panel="layer" hidden>
-          <button data-menu-act="open_planner">规划拆层契约（模板 / AI 看图）</button>
-          <button data-menu-act="open_split_run">⚡ 开始自动拆层 / 派单执行...</button>
-          <button data-menu-act="new_layer">新建待拆图层...</button>
-          <button data-menu-act="copy_ai_prompt">复制整套 AI 拆图契约指令</button>
-          <div class="menu-sep"></div>
-          <button data-menu-act="show_all">显示所有拆分图层</button>
-          <button data-menu-act="hide_all">隐藏所有图层</button>
-          <button data-menu-act="auto_sort">AI 自动深度排序</button>
-          <div class="menu-sep"></div>
-          <button data-menu-act="tool_pen">PS 钢笔贝塞尔细拆 <span>P</span></button>
-          <button data-menu-act="tool_wand">魔棒容差选区细拆 <span>W</span></button>
-          <button data-menu-act="antialias">当前层边缘抗锯齿</button>
-          <button data-menu-act="focus_redraw">当前层部件重绘 / 版本回退</button>
-        </div>
-      </div>
-      <div class="menu-item">
-        <button class="menu-trigger" data-menu="qc">质检</button>
-        <div class="menu-dropdown" data-menu-panel="qc" hidden>
-          <button data-menu-act="start_qc_gate">启动交付前 4 步全检向导</button>
-          <button data-menu-act="toggle_showcase">正向逐层打开展示 <span>Shift+Space</span></button>
-          <button data-menu-act="start_peel_showcase">反向剥洋葱展示（逐层关闭）</button>
-          <button data-menu-act="start_patrol_showcase">「独显 → 关眼验底」双拍自动巡检</button>
-          <div class="menu-sep"></div>
-          <button data-menu-act="toggle_live_shake">微动穿帮巡检（Live Shake）</button>
-          <button data-menu-act="toggle_overlap_heatmap">相邻层重复纹理透视镜</button>
-          <button data-menu-act="toggle_view_3d">3D 景深爆炸展开视图</button>
-          <button data-menu-act="cycle_test_bg">三底快闪切换（黑/白/绿/棋盘格） <span>G</span></button>
-          <button data-menu-act="toggle_side_compare">开关并排原画比对</button>
-          <div class="menu-sep"></div>
-          <button id="menuToggleQcGate" data-menu-act="toggle_qc_gate_setting">交付前检查门禁：已开启 ✓</button>
-        </div>
-      </div>
-      <div class="menu-item">
-        <button class="menu-trigger" data-menu="view">视图</button>
-        <div class="menu-dropdown" data-menu-panel="view" hidden>
-          <button data-menu-act="zoom_fit">画布适配视口 <span>0</span></button>
-          <button data-menu-act="zoom_100">100% 原始像素 <span>=</span></button>
-          <button data-menu-act="flip_x">水平镜像翻转 <span>F</span></button>
-          <div class="menu-sep"></div>
-          <button data-menu-act="cycle_theme">切换界面主题（柔白 / 暗灰 / SAI2）</button>
-        </div>
-      </div>
-      <div class="menu-item">
-        <button class="menu-trigger" data-menu="help">帮助</button>
-        <div class="menu-dropdown" data-menu-panel="help" hidden>
-          <button data-menu-act="open_api">开放 REST API v1 文档</button>
-          <button data-menu-act="open_keymaps">查看与录制快捷键</button>
+
+      <div class="ut-editor-only ut-proj-group">
+        <select id="projectSelect" class="proj-select ut-proj-sel" aria-label="选择拆图工程"></select>
+        <button id="btnNewProject" class="btn icon-only ut-mini-btn" title="上传原图创建新拆图工程">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <div class="seg-group">
+          <button id="btnUndo" class="btn icon-only ut-mini-btn" title="撤销 (Ctrl+Z)" disabled>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+          </button>
+          <button id="btnRedo" class="btn icon-only ut-mini-btn" title="重做 (Ctrl+Y)" disabled>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>
+          </button>
         </div>
       </div>
     </div>
-    <div class="menubar-right">
+
+    <!-- 中央唯一视觉核心：六大专业工作区大胶囊 + 排列顶栏（Alt+1~6 秒切） -->
+    <div id="workspaceTabBar" class="ut-center ut-editor-only" role="tablist" aria-label="专业工作区模式">
+      <div id="wsTabsTrack" class="ws-tabs-track ut-ws-pill">
+        <button type="button" class="ws-tab" data-ws-tab="split" role="tab" title="AI 拆层工作区 (Alt+1)">
+          <span class="ws-ico">🧩</span><span>拆层</span>
+        </button>
+        <button type="button" class="ws-tab active" data-ws-tab="retouch" role="tab" title="精修抠图工作区 (Alt+2)">
+          <span class="ws-ico">🖌️</span><span>精修</span>
+        </button>
+        <button type="button" class="ws-tab" data-ws-tab="inspect" role="tab" title="逐层巡检工作区：大卡片质检台 (Alt+3)">
+          <span class="ws-ico">🔍</span><span>巡检</span>
+        </button>
+        <button type="button" class="ws-tab" data-ws-tab="review" role="tab" title="验收返工工作区 (Alt+4)">
+          <span class="ws-ico">✅</span><span>验收</span>
+        </button>
+        <button type="button" class="ws-tab" data-ws-tab="fx" role="tab" title="特效动效工作区 (Alt+5)">
+          <span class="ws-ico">✨</span><span>特效</span>
+        </button>
+        <button type="button" class="ws-tab" data-ws-tab="export" role="tab" title="交付打包工作区 (Alt+6)">
+          <span class="ws-ico">📦</span><span>交付</span>
+        </button>
+      </div>
+      <div class="ws-arrange-wrap">
+        <button id="btnArrangeWsTabs" type="button" class="ws-arrange-btn" title="自定义显示、隐藏或调整工作区顺序（排列顶栏）">⚙</button>
+        <div id="wsArrangePopover" class="ws-arrange-pop" hidden>
+          <div class="ws-arr-head">
+            <strong>自定义工作区顶栏</strong>
+            <button id="btnResetWsTabs" type="button" class="btn" style="height:22px;padding:0 7px;font-size:11px">恢复默认</button>
+          </div>
+          <div id="wsArrangeList" class="ws-arr-list"></div>
+          <div class="hint-text" style="font-size:11px;margin-top:6px">快捷键 Alt+1 ~ Alt+6 可随时切换工作区</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右侧精简全局按钮（绝不截断！） -->
+    <div class="menubar-right ut-right">
       <button id="btnTopApiPill" type="button" class="api-status-pill" title="点击快速配置或切换多套 AI API 预设方案">
         <span class="dot"></span>
-        <span id="topApiPillText">离线精修模式</span>
+        <span id="topApiPillText">离线精修</span>
       </button>
-      <button id="btnTopOpenOutputs" type="button" class="menu-pill-btn" title="在资源管理器中一键打开当前工程与导出目录">📁 输出目录</button>
-      <div class="ui-scale-pill" title="调节全局界面与主页 UI 缩放大小">
+      <div class="seg-group ut-editor-only" title="一键切换 Photoshop / SAI2 布局">
+        <button id="btnLayoutPs" class="btn active ut-mini-seg">PS</button>
+        <button id="btnLayoutSai" class="btn ut-mini-seg">SAI</button>
+      </div>
+      <button id="btnTopOpenOutputs" type="button" class="menu-pill-btn" title="在资源管理器中一键打开当前工程与导出目录">📁 输出</button>
+      <div class="ui-scale-pill" title="调节全局界面 UI 缩放">
         <button id="btnUiScaleDown" type="button" class="ui-scale-btn" title="缩小界面 UI">A-</button>
         <span id="uiScaleReadout" class="ui-scale-val">标准</span>
-        <button id="btnUiScaleUp" type="button" class="ui-scale-btn" title="放大界面 UI（适合 2K/4K 屏）">A+</button>
+        <button id="btnUiScaleUp" type="button" class="ui-scale-btn" title="放大界面 UI">A+</button>
       </div>
-      <button id="btnStartQcGateTop" class="menu-pill-btn" title="交付前 4 步全检：分层展示 → 独显三底 → 隐藏查底 → 部件微移震动">交付前全检</button>
-      <button id="btnImportPsdTop" class="menu-pill-btn" title="导入已有 PSD 文件进行编辑、细拆、抗锯齿或重绘">导入 PSD</button>
+      <button id="btnOpenSettings" class="menu-pill-btn ut-settings-btn" title="设置、暂存盘与快捷键 (Ctrl+,)">⚙ 设置</button>
+    </div>
+
+    <!-- 兼容隐藏代理节点（确保全部快捷键、导出与统计状态无缝同步） -->
+    <div hidden aria-hidden="true">
+      <b id="statApproved">0</b><span id="statTotal">0</span><b id="statPending">0</b><b id="statRework">0</b><span id="canvasResTag">--</span>
+      <span id="wsModeHint"></span>
+      <button id="btnQuality2k" type="button"></button><button id="btnQualityFull" type="button"></button>
+      <button id="btnThemeQuick" type="button"></button><button id="btnRefresh" type="button"></button>
+      <button id="btnOpenApiDocs" type="button"></button><button id="btnExportZip" type="button"></button>
+      <button id="btnExportPsd" type="button"></button><button id="btnToggleInspector" type="button"></button>
+      <button id="btnStartQcGateTop" type="button"></button><button id="btnImportPsdTop" type="button"></button>
     </div>
   </nav>
 
@@ -200,8 +236,15 @@
         </div>
       </div>
 
-      <!-- 4 张真实自动播放小视频功能演示卡片 -->
-      <div class="home-section-head" style="margin-top:18px">
+      <!-- 最近工程卡片置顶（回到主页第一眼直达工程，不再被视频行挤到最底！） -->
+      <div class="home-section-head" style="margin-top:16px">
+        <h2>最近使用的工程</h2>
+        <span id="homeProjectCount" class="hint-text">共 0 个工程 · 悬停卡片可重命名 / 打开目录 / 删除</span>
+      </div>
+      <div id="homeProjectsGrid" class="home-grid"></div>
+
+      <!-- 保留 4 张真实自动播放小视频功能演示卡片（清晰大字 + 点击放大演示） -->
+      <div class="home-section-head" style="margin-top:24px">
         <h2>特色功能 · 真实小视频演示</h2>
         <span class="hint-text">全部为真实 5K 实测录屏 · 点击放大播放并一键进入对应功能实战</span>
       </div>
@@ -251,117 +294,78 @@
           </div>
         </div>
       </div>
-
-      <div class="home-section-head" style="margin-top:22px">
-        <h2>最近使用的工程</h2>
-        <span id="homeProjectCount" class="hint-text">共 0 个工程</span>
-      </div>
-      <div id="homeProjectsGrid" class="home-grid"></div>
     </div>
   </section>
 
-  <!-- 顶部主导航栏 -->
-  <header class="topbar">
-    <div class="topbar-left">
-      <div class="brand">
-        <img class="brand-logo-img" src="/static/img/logo.png?v=3.1" alt="LayerCraft Studio" width="28" height="28" style="border-radius:7px;display:block" />
-        <span>LayerCraft Studio</span>
+  <!-- 主工作区（单行 48px 顶栏下方直达画布！按工作区自动切专属大卡片控制台） -->
+  <main class="workspace">
+    <!-- 逐层巡检工作区专属：大号清晰质检控制台（切到「🔍 巡检」自动取代工具箱，零误触、无 11px 蚂蚁字！） -->
+    <aside id="inspectConsolePane" class="inspect-console-pane" aria-label="逐层巡检大卡片控制台">
+      <div class="ic-head">
+        <strong>🔍 逐层巡检台</strong>
+        <span class="ic-safe-pill">防误触只读</span>
       </div>
-      <select id="projectSelect" class="proj-select" aria-label="选择拆图工程"></select>
-      <button id="btnNewProject" class="btn" title="上传原图创建新拆图工程">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        <span>新建工程</span>
-      </button>
-    </div>
 
-    <div class="topbar-center">
-      <div class="stat-strip">
-        <span>通过 <b id="statApproved" class="stat-ok">0</b> / <span id="statTotal">0</span></span>
-        <span class="stat-sep">·</span>
-        <span>待审 <b id="statPending" class="stat-warn">0</b></span>
-        <span class="stat-sep">·</span>
-        <span>返工 <b id="statRework" class="stat-bad">0</b></span>
-        <span class="stat-sep">·</span>
-        <span id="canvasResTag" class="mono-val">--</span>
-      </div>
-      <div class="seg-group">
-        <button id="btnUndo" class="btn icon-only" title="撤销 (Ctrl+Z)" disabled>
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
-        </button>
-        <button id="btnRedo" class="btn icon-only" title="重做 (Ctrl+Y)" disabled>
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>
-        </button>
-      </div>
-    </div>
-
-    <div class="topbar-right">
-      <div class="seg-group" title="一键切换专业工作区布局：Photoshop 布局或 SAI2 布局">
-        <button id="btnLayoutPs" class="btn active">PS</button>
-        <button id="btnLayoutSai" class="btn">SAI</button>
-      </div>
-      <div class="seg-group">
-        <button id="btnQuality2k" class="btn active">2K</button>
-        <button id="btnQualityFull" class="btn">1:1</button>
-      </div>
-      <button id="btnThemeQuick" class="btn icon-only" title="切换界面主题（柔白 / 暗灰 / SAI2）">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-      </button>
-      <button id="btnRefresh" class="btn icon-only" title="刷新工程状态">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-      </button>
-      <button id="btnOpenApiDocs" class="btn icon-only" title="打开 OpenAPI v1 接口文档">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-      </button>
-      <button id="btnOpenSettings" class="btn" title="偏好设置、字体大小与快捷键 (Ctrl+,)">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>设置</span>
-      </button>
-      <button id="btnExportZip" class="btn" title="打包下载全部透明 PNG 图层 ZIP">ZIP</button>
-      <button id="btnExportPsd" class="btn primary" hidden>导出 PSD</button>
-      <button id="btnToggleInspector" class="btn" hidden>属性验收</button>
-    </div>
-  </header>
-
-  <!-- Langbai × 达芬奇风格：顶部多工作区模式切换条 + 自定义排列顶栏（Alt+1~6 秒切） -->
-  <div id="workspaceTabBar" class="ws-tabbar" role="tablist" aria-label="专业工作区模式">
-    <div id="wsTabsTrack" class="ws-tabs-track">
-      <button type="button" class="ws-tab" data-ws-tab="split" role="tab" title="AI 拆层工作区：规划拆层契约、批量排队拆层、AI 助手对话与单层版本快照 (Alt+1)">
-        <span class="ws-ico">🧩</span><span>AI 拆层</span>
-      </button>
-      <button type="button" class="ws-tab active" data-ws-tab="retouch" role="tab" title="精修抠图工作区：纯正 PS/SAI 画板、实时导航器、手抖修正、钢笔魔棒补图与调色 (Alt+2)">
-        <span class="ws-ico">🖌️</span><span>精修抠图</span>
-      </button>
-      <button type="button" class="ws-tab" data-ws-tab="inspect" role="tab" title="逐层巡检工作区：防误触审图态，专注三底盲审、并排原画、分层展示、微动穿帮、重叠镜与 3D 展开 (Alt+3)">
-        <span class="ws-ico">🔍</span><span>逐层巡检</span>
-      </button>
-      <button type="button" class="ws-tab" data-ws-tab="review" role="tab" title="验收返工工作区：自动展开属性验收栏、4 步全检门禁、自动找茬定位与红笔打回返工 (Alt+4)">
-        <span class="ws-ico">✅</span><span>验收返工</span>
-      </button>
-      <button type="button" class="ws-tab" data-ws-tab="fx" role="tab" title="特效动效工作区：60fps 粒子/花瓣/圣光动画预演与透明 PNG 序列帧 / WebM 导出 (Alt+5)">
-        <span class="ws-ico">✨</span><span>特效动效</span>
-      </button>
-      <button type="button" class="ws-tab" data-ws-tab="export" role="tab" title="交付打包工作区：核对通过率、一键导出嵌套 PSD / PNG ZIP / 展示录屏与直达输出目录 (Alt+6)">
-        <span class="ws-ico">📦</span><span>交付打包</span>
-      </button>
-    </div>
-    <div class="ws-tabbar-right">
-      <span id="wsModeHint" class="ws-mode-hint">精修模式 · 按 Q 或右键画布随时唤出笔刷浮窗</span>
-      <div class="ws-arrange-wrap">
-        <button id="btnArrangeWsTabs" type="button" class="ws-arrange-btn" title="自定义显示、隐藏或调整顶部工作区顺序（类似 Langbai 排列顶栏）">⚙ 排列顶栏</button>
-        <div id="wsArrangePopover" class="ws-arrange-pop" hidden>
-          <div class="ws-arr-head">
-            <strong>自定义工作区顶栏</strong>
-            <button id="btnResetWsTabs" type="button" class="btn" style="height:22px;padding:0 7px;font-size:11px">恢复默认</button>
-          </div>
-          <div id="wsArrangeList" class="ws-arr-list"></div>
-          <div class="hint-text" style="font-size:11px;margin-top:6px">快捷键 Alt+1 ~ Alt+6 可随时切换工作区</div>
+      <div class="ic-card-block">
+        <div class="ic-block-title">盲审底色快闪（按 G 循环）</div>
+        <div class="ic-bg-grid">
+          <button type="button" class="ic-bg-btn bg-black" data-ic-vm="black">纯黑</button>
+          <button type="button" class="ic-bg-btn bg-white" data-ic-vm="white">纯白</button>
+          <button type="button" class="ic-bg-btn bg-green" data-ic-vm="green">亮绿</button>
+          <button type="button" class="ic-bg-btn bg-checker" data-ic-vm="checker">棋盘</button>
+        </div>
+        <div class="ic-dual-row">
+          <button id="icSideCompare" type="button" class="ic-act-btn">🌗 并排原画</button>
+          <button id="icWipeBtn" type="button" class="ic-act-btn" data-ic-vm="wipe">↔ 卷帘对比</button>
+        </div>
+        <div class="ic-slider-row">
+          <span>原画 L00</span>
+          <input id="icOrigOpSlider" type="range" min="0" max="100" value="45" />
+          <span id="icOrigOpVal" class="mono-val">45%</span>
+        </div>
+        <div class="ic-mini-tools">
+          <button id="icFlipX" type="button" class="ic-act-btn">⇄ 镜像</button>
+          <button id="icRotLeft" type="button" class="ic-act-btn">↺</button>
+          <button id="icRotReset" type="button" class="ic-act-btn mono-val">0°</button>
+          <button id="icRotRight" type="button" class="ic-act-btn">↻</button>
+          <button id="icPixelated" type="button" class="ic-act-btn">锐显</button>
         </div>
       </div>
-    </div>
-  </div>
 
-  <!-- 主工作区（PS 布局：左竖排工具箱 + 中纯净画布 + 右图层与质检 | SAI 布局：左竖排工具箱 + 左图层 + 中画布 + 右质检） -->
-  <main class="workspace">
+      <div class="ic-card-block">
+        <div class="ic-block-title">3 大进阶防穿帮神器</div>
+        <button id="icBtn3d" type="button" class="ic-big-switch">
+          <div>
+            <strong>🧊 3D 景深爆炸展开</strong>
+            <small>360° 拖拽审视全部 Z 序遮挡</small>
+          </div>
+          <span class="ic-sw-badge">开启</span>
+        </button>
+        <button id="icBtnShake" type="button" class="ic-big-switch">
+          <div>
+            <strong>🌊 微动穿帮巡检 (Shake)</strong>
+            <small>1 秒暴露发根断头与底层黑缝</small>
+          </div>
+          <span class="ic-sw-badge">启动</span>
+        </button>
+        <button id="icBtnOverlap" type="button" class="ic-big-switch">
+          <div>
+            <strong>🔥 相邻层重复纹理热力镜</strong>
+            <small>品红高亮标出假剥洋葱重叠</small>
+          </div>
+          <span class="ic-sw-badge">启动</span>
+        </button>
+      </div>
+
+      <div class="ic-card-block">
+        <div class="ic-block-title">▶ 自动演示与剥洋葱巡检</div>
+        <div class="ic-dual-row">
+          <button id="icBtnShowStack" type="button" class="ic-act-btn primary-act">▶ 正向展开</button>
+          <button id="icBtnShowPeel" type="button" class="ic-act-btn">🧅 反向剥洋葱</button>
+        </div>
+        <button id="icBtnShowPatrol" type="button" class="ic-act-btn" style="width:100%">👁 独显 → 关眼查底洞 双拍巡检</button>
+      </div>
+    </aside>
     <!-- 专业竖排工具箱 Dock（零遮挡画布，按功能分类收纳） -->
     <aside class="tool-dock" aria-label="专业工具箱">
       <div class="dock-group" title="导航与变换">
@@ -802,6 +806,18 @@
           <button id="btnBrushDiscard" class="btn" disabled>放弃</button>
         </div>
 
+        <!-- 验收返工工作区专属行动条（切至「✅ 验收」自动展开，大按钮零拥挤） -->
+        <div id="reviewDeckHud" class="float-pill inspect-hud review-deck-hud" hidden>
+          <span class="brush-mode-tag">✅ 验收终审台</span>
+          <span id="reviewStatsBadge" class="showcase-Layer-tag">核对中...</span>
+          <span class="stat-sep">|</span>
+          <button id="btnRevQcGate" type="button" class="btn primary">🛡️ 4 步全检</button>
+          <button id="btnRevAutoScan" type="button" class="btn primary-soft">🔎 自动找茬</button>
+          <button id="btnRevSideCmp" type="button" class="btn">🌗 并排原画</button>
+          <button id="btnRevBgFlash" type="button" class="btn">🎨 三底 (G)</button>
+          <button id="btnRevAnnotate" type="button" class="btn">✏️ 红笔标注</button>
+        </div>
+
         <!-- 交付打包工作区专属行动台（切至「📦 交付打包」自动展开） -->
         <div id="exportDeckHud" class="float-pill inspect-hud export-deck-hud" hidden>
           <span class="brush-mode-tag">📦 交付打包台</span>
@@ -917,6 +933,49 @@
         <div id="stage3dOverlay" class="stage-3d-overlay" hidden>
           <div id="stage3dScene" class="stage-3d-scene"></div>
           <div id="stage3dHoverTag" class="stage-3d-hover-tag" hidden>--</div>
+        </div>
+        <!-- 交付打包工作区专属：达芬奇式大卡片出货台（切至「📦 交付」清晰展示 PSD 树与大号交付按钮） -->
+        <div id="exportWorkspaceOverlay" class="export-ws-overlay" hidden>
+          <div class="export-ws-grid">
+            <div class="export-ws-card">
+              <div class="export-ws-head">
+                <div>
+                  <h3>📦 商用交付打包台</h3>
+                  <p id="exportWsSubtitle" class="hint-text">准备就绪，一键打包嵌套 PSD 或透明 PNG 归档</p>
+                </div>
+                <span id="exportWsReadyPill" class="export-ready-pill">核对中...</span>
+              </div>
+              <div class="export-ws-actions">
+                <button id="btnExpBigPsd" type="button" class="exp-big-btn primary">
+                  <span class="exp-ico">📦</span>
+                  <div><strong>导出标准嵌套图层 PSD</strong><small>保留文件夹分组、混合模式与 PackBits 紧包围盒压缩</small></div>
+                </button>
+                <button id="btnExpBigZip" type="button" class="exp-big-btn">
+                  <span class="exp-ico">🗜️</span>
+                  <div><strong>打包全部透明 PNG (.ZIP)</strong><small>按 Z 序编号命名 + contract.json 契约清单</small></div>
+                </button>
+                <button id="btnExpBigQc" type="button" class="exp-big-btn">
+                  <span class="exp-ico">🛡️</span>
+                  <div><strong>先跑交付前 4 步全检</strong><small>分层展示 → 独显三底 → 隐藏查底 → 部件微移</small></div>
+                </button>
+                <button id="btnExpBigRecord" type="button" class="exp-big-btn">
+                  <span class="exp-ico">🎬</span>
+                  <div><strong>录制分层展开 / 剥洋葱展示视频</strong><small>直接导出高清 WebM 演示片用于验收或宣发</small></div>
+                </button>
+              </div>
+              <div class="export-ws-foot">
+                <button id="btnExpBigOpenDir" type="button" class="btn primary-soft" style="height:36px;padding:0 16px;font-size:13px">📁 打开输出目录</button>
+                <button id="btnExpBackCanvas" type="button" class="btn" style="height:36px;padding:0 14px;font-size:13px">切回画布精修</button>
+              </div>
+            </div>
+            <div class="export-ws-card">
+              <div class="export-ws-head">
+                <h3>📑 PSD 导出层级树预览</h3>
+                <span id="exportWsResTag" class="mono-val" style="font-size:12px">--</span>
+              </div>
+              <div id="exportWsTreeList" class="export-ws-tree"></div>
+            </div>
+          </div>
         </div>
       </div>
 

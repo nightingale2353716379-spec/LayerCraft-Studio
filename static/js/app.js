@@ -250,9 +250,32 @@ function updateHeaderStats() {
   $('canvasResTag').textContent = store.project ? `${store.project.canvas_width}×${store.project.canvas_height}` : '--';
   if ($('exportReadyBadge')) {
     const ready = total > 0 && pending === 0 && rework === 0 && approved === total;
-    $('exportReadyBadge').textContent = ready
+    const summaryText = ready
       ? `✅ 全部 ${approved}/${total} 层已通过验收，可直接商用交付`
       : `通过 ${approved}/${total} 层 · 待审 ${pending} · 返工 ${rework}`;
+    $('exportReadyBadge').textContent = summaryText;
+    if ($('reviewStatsBadge')) $('reviewStatsBadge').textContent = summaryText;
+    if ($('exportWsReadyPill')) $('exportWsReadyPill').textContent = ready ? `✅ 门禁绿灯 (${approved}/${total})` : `通过 ${approved}/${total} · 待审 ${pending} · 返工 ${rework}`;
+    if ($('exportWsResTag')) $('exportWsResTag').textContent = store.project ? `${store.project.canvas_width}×${store.project.canvas_height} · ${total} 层` : '--';
+    if ($('exportWsSubtitle')) $('exportWsSubtitle').textContent = store.project ? `当前工程：${store.project.title || store.project.project_id}` : '尚未选择工程';
+  }
+  const treeBox = $('exportWsTreeList');
+  if (treeBox && store.project?.tree) {
+    const lines = [];
+    const walk = (nodes) => {
+      for (const n of nodes) {
+        if (n.kind === 'folder') {
+          lines.push(`<div class="exp-tree-folder">📁 ${n.name || n.id} (${n.blend_mode || 'normal'})</div>`);
+          walk(n.children || []);
+        } else if (!n.is_original) {
+          const stCls = n.status === 'approved' ? 'st-ok' : (n.status === 'rework' ? 'st-bad' : 'st-warn');
+          const stTxt = n.exists ? (n.status === 'approved' ? '通过' : (n.status === 'rework' ? '返工' : '待审')) : '待拆';
+          lines.push(`<div class="exp-tree-layer"><span>├─ ${n.id}_${n.name || ''}</span><span class="${stCls}">${stTxt}</span></div>`);
+        }
+      }
+    };
+    walk(store.project.tree);
+    treeBox.innerHTML = lines.length ? lines.join('') : '<div class="hint-text">当前工程还没有拆分图层，请先在「🧩 AI 拆层」或「🖌️ 精修」拆出图层。</div>';
   }
   try {
     const title = store.project?.title;
@@ -654,6 +677,7 @@ async function openHomeScreen() {
   await loadProjectsList(store.projectId);
   renderHomeGrid();
   $('homeScreen').hidden = false;
+  document.body.classList.add('is-home-open');
   $('btnGoHome')?.classList.add('active');
   if ($('btnHomeReturnTop')) $('btnHomeReturnTop').hidden = !(store.projects || []).length;
   syncNavButtons();
@@ -665,6 +689,7 @@ function closeHomeScreen() {
     if (window.location.hash === '#home') history.replaceState(null, '', '#editor');
   } catch (e) {}
   $('homeScreen').hidden = true;
+  document.body.classList.remove('is-home-open');
   $('btnGoHome')?.classList.remove('active');
   syncNavButtons();
   engine?.requestRender();
@@ -1045,6 +1070,26 @@ function syncToolbarStates() {
   $('btnShowcaseCompare')?.classList.toggle('active', !!store.sideCompare);
   $('btnLiveShake')?.classList.toggle('active', !!store.liveShake);
   $('btnOverlapHeatmap')?.classList.toggle('active', !!store.overlapHeatmap);
+  // 同步「🔍 逐层巡检台」大卡片控制台状态
+  document.querySelectorAll('[data-ic-vm]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.icVm === store.viewMode);
+  });
+  $('icSideCompare')?.classList.toggle('active', !!store.sideCompare);
+  $('icFlipX')?.classList.toggle('active', !!store.flipX);
+  $('icPixelated')?.classList.toggle('active', !!store.pixelated);
+  if ($('icRotReset')) $('icRotReset').textContent = `${Math.round(store.rotation || 0)}°`;
+  if ($('icOrigOpSlider')) $('icOrigOpSlider').value = String(Math.round((store.origOpacity ?? 0.45) * 100));
+  if ($('icOrigOpVal')) $('icOrigOpVal').textContent = `${Math.round((store.origOpacity ?? 0.45) * 100)}%`;
+  const syncBigSw = (id, active, onTxt, offTxt) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.toggle('active', !!active);
+    const badge = el.querySelector('.ic-sw-badge');
+    if (badge) badge.textContent = active ? onTxt : offTxt;
+  };
+  syncBigSw('icBtn3d', store.view3d, '已开启', '开启');
+  syncBigSw('icBtnShake', store.liveShake, '晃动中', '启动');
+  syncBigSw('icBtnOverlap', store.overlapHeatmap, '扫描中', '启动');
   $('btnView3d')?.classList.toggle('active', !!store.view3d);
   $('btnDockFxAnim')?.classList.toggle('active', !!store.fxAnim.open || !!store.fxAnim.playing);
   $('btnFxAnimTop')?.classList.toggle('active', !!store.fxAnim.open || !!store.fxAnim.playing);
@@ -2186,6 +2231,11 @@ function syncView3dHud() {
   if (hud) hud.hidden = !store.view3d;
   if (overlay) overlay.hidden = !store.view3d;
   $('btnView3d')?.classList.toggle('active', !!store.view3d);
+  if ($('icBtn3d')) {
+    $('icBtn3d').classList.toggle('active', !!store.view3d);
+    const b = $('icBtn3d').querySelector('.ic-sw-badge');
+    if (b) b.textContent = store.view3d ? '已开启' : '开启';
+  }
   if ($('view3dGapSlider')) $('view3dGapSlider').value = String(store.view3dGap);
   if ($('view3dGapVal')) $('view3dGapVal').textContent = `${store.view3dGap}px`;
 }
@@ -2353,9 +2403,22 @@ async function loadProject({ isRefresh = false, fit = false } = {}) {
     if (showcase.active) stopShowcase({ restore: false, silent: true });
     if (store.liveShake) stopLiveShake({ silent: true });
     if (store.overlapHeatmap) toggleOverlapHeatmap(false);
+    if (store.view3d) toggleView3d(false);
+    if (qcGate.active) stopQcGate();
+    store.sideCompare = false;
     view3dCtrl.builtKey = '';
+    if ($('stage3dScene')) $('stage3dScene').innerHTML = '';
+    if ($('stage3dHoverTag')) $('stage3dHoverTag').hidden = true;
     store.undoStack.clear();
     restoreProjectMemory(proj);
+    // 若为刚导入的新原图（尚无任何已出图的拆分图层），强制 100% 原亮度显示 L00 原画，绝不发灰变暗！
+    const splitExistCount = flattenTree(proj.tree).filter((l) => !l.is_original && l.exists).length;
+    if (splitExistCount === 0) {
+      store.viewMode = 'onion';
+      store.origOpacity = 1.0;
+      const origNode = flattenTree(proj.tree).find((l) => l.is_original);
+      if (origNode) store.hiddenNodes.delete(origNode.id);
+    }
     if (!store.selectedId || !findNode(proj.tree, store.selectedId)) {
       const flat = flattenTree(proj.tree);
       const first = flat.find((l) => !l.is_original && !l.default_hidden && l.exists && l.status === 'pending_review')
@@ -5930,7 +5993,9 @@ function initWorkspaceAndSaiPanels() {
         setTool('hand');
       }
     }
-    if ($('exportDeckHud')) $('exportDeckHud').hidden = meta.id !== 'export';
+    if ($('exportDeckHud')) $('exportDeckHud').hidden = true;
+    if ($('exportWorkspaceOverlay')) $('exportWorkspaceOverlay').hidden = meta.id !== 'export';
+    if ($('reviewDeckHud')) $('reviewDeckHud').hidden = meta.id !== 'review';
     if (meta.id === 'fx') {
       toggleFxAnimHud(true);
     } else if ($('fxAnimHud') && !$('fxAnimHud').hidden && prevMode === 'fx') {
@@ -5938,6 +6003,9 @@ function initWorkspaceAndSaiPanels() {
     }
     if (meta.id === 'review') {
       syncInspector(true);
+    }
+    if (meta.id === 'export') {
+      updateHeaderStats();
     }
     if (persist) settings.update({ workspaceMode: meta.id });
 
@@ -5976,12 +6044,54 @@ function initWorkspaceAndSaiPanels() {
     }
   };
 
-  // 交付打包台按钮直连
+  // 交付打包台按钮直连（顶条 + 达芬奇式大卡片出货台）
   $('btnDeckExportPsd')?.addEventListener('click', () => $('btnExportPsd')?.click());
   $('btnDeckExportZip')?.addEventListener('click', () => $('btnExportZip')?.click());
   $('btnDeckQcGate')?.addEventListener('click', () => startQcGate('showcase'));
   $('btnDeckRecord3d')?.addEventListener('click', () => startShowcase({ mode: 'stack' }));
   $('btnDeckOpenOut')?.addEventListener('click', () => $('btnTopOpenOutputs')?.click());
+  $('btnExpBigPsd')?.addEventListener('click', () => $('btnExportPsd')?.click());
+  $('btnExpBigZip')?.addEventListener('click', () => $('btnExportZip')?.click());
+  $('btnExpBigQc')?.addEventListener('click', () => { applyWorkspaceMode('review', { persist: true, silent: true }); startQcGate('showcase'); });
+  $('btnExpBigRecord')?.addEventListener('click', () => { applyWorkspaceMode('inspect', { persist: true, silent: true }); startShowcase({ mode: 'stack' }); });
+  $('btnExpBigOpenDir')?.addEventListener('click', () => $('btnTopOpenOutputs')?.click());
+  $('btnExpBackCanvas')?.addEventListener('click', () => applyWorkspaceMode('retouch', { persist: true }));
+
+  // 验收终审行动条直连
+  $('btnRevQcGate')?.addEventListener('click', () => startQcGate('showcase'));
+  $('btnRevAutoScan')?.addEventListener('click', () => $('btnQcAutoScan')?.click());
+  $('btnRevSideCmp')?.addEventListener('click', () => $('btnSideCompare')?.click());
+  $('btnRevBgFlash')?.addEventListener('click', () => {
+    const cycle = ['black', 'white', 'green', 'checker', 'onion'];
+    const idx = cycle.indexOf(store.viewMode);
+    setViewMode(cycle[(idx + 1) % cycle.length]);
+  });
+  $('btnRevAnnotate')?.addEventListener('click', () => setTool(store.tool === 'annotate' ? 'hand' : 'annotate'));
+
+  // 逐层巡检台大卡片控制台直连
+  document.querySelectorAll('[data-ic-vm]').forEach((b) => {
+    b.onclick = () => setViewMode(b.dataset.icVm);
+  });
+  $('icSideCompare')?.addEventListener('click', () => $('btnSideCompare')?.click());
+  $('icOrigOpSlider')?.addEventListener('input', (e) => {
+    const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+    store.origOpacity = pct / 100;
+    if ($('origOpacitySlider')) $('origOpacitySlider').value = String(pct);
+    if ($('origOpacityVal')) $('origOpacityVal').textContent = `${pct}%`;
+    if ($('icOrigOpVal')) $('icOrigOpVal').textContent = `${pct}%`;
+    engine?.requestRender();
+  });
+  $('icFlipX')?.addEventListener('click', () => $('btnFlipX')?.click());
+  $('icRotLeft')?.addEventListener('click', () => $('btnRotLeft')?.click());
+  $('icRotReset')?.addEventListener('click', () => $('rotReadout')?.click());
+  $('icRotRight')?.addEventListener('click', () => $('btnRotRight')?.click());
+  $('icPixelated')?.addEventListener('click', () => $('btnPixelated')?.click());
+  $('icBtn3d')?.addEventListener('click', () => { toggleView3d(); syncToolbarStates(); });
+  $('icBtnShake')?.addEventListener('click', () => { toggleLiveShake(); syncToolbarStates(); });
+  $('icBtnOverlap')?.addEventListener('click', () => { toggleOverlapHeatmap(); syncToolbarStates(); });
+  $('icBtnShowStack')?.addEventListener('click', () => startShowcase({ mode: 'stack' }));
+  $('icBtnShowPeel')?.addEventListener('click', () => startShowcase({ mode: 'peel' }));
+  $('icBtnShowPatrol')?.addEventListener('click', () => startShowcase({ mode: 'patrol' }));
 
   // 2. SAI2 风格实时导航器小窗
   const navCard = $('saiNavigatorCard');
