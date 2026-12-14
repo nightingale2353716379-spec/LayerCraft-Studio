@@ -3251,8 +3251,14 @@ function bindUiEvents() {
   if ($('btnFinishSetupWizard')) {
     $('btnFinishSetupWizard').onclick = async () => {
       await closeSetupWizard({ saveApi: true });
-      closeHomeScreen();
-      showToast('✅ 全部初始化偏好已保存，开始高效拆图！');
+      // 若当前 0 工程（纯新用户），保持停留在 PS 风格主页方便直接拖拽上传第一张原画！
+      if ((store.projects || []).length === 0) {
+        await openHomeScreen();
+        showToast('✅ 初始化完成！直接拖拽一张原画到上方指令台即可开始拆层');
+      } else {
+        closeHomeScreen();
+        showToast('✅ 全部初始化偏好已保存，开始高效拆图！');
+      }
     };
   }
   document.querySelectorAll('[data-sw-theme]').forEach((b) => {
@@ -3963,8 +3969,15 @@ function bindUiEvents() {
             if (!r.ok) throw new Error(r.error || '套用失败');
             modal.hidden = true;
             await loadProject({ isRefresh: false });
+            // 套用模板后自动选中第 1 个待拆图层（别停在 L00 原画），方便直接点「开始拆层」或单层拆！
+            const firstTodo = flattenTree(store.project?.tree || []).find((l) => !l.is_original && !l.default_hidden && !l.exists);
+            if (firstTodo) {
+              store.selectedId = firstTodo.id;
+              renderLayerTree($('layerTree'), treeCallbacks);
+              syncInspector(true);
+            }
             syncEmptyProjectGuide();
-            showToast(`已生成 ${r.added_count} 个标准待拆图层契约！可逐层上传 PNG、钢笔抠图或复制指令给 AI`);
+            showToast(`已生成 ${r.added_count} 个标准待拆图层契约！点「⚡ 开始拆层」即可启动`);
           } catch (err) {
             showToast(`套用失败：${err.message}`);
           } finally {
@@ -4150,7 +4163,14 @@ function bindUiEvents() {
     if (scope === 'selected_only') {
       const node = findNode(store.project?.tree || [], store.selectedId);
       if (node && node.kind !== 'folder' && !node.is_original) return { layer_ids: [node.id], include_existing: true };
-      showToast('请先在左侧选中一个具体图层，或切为「拆全部待拆图层」');
+      // 若当前误停在 L00 或文件夹，自动顺延到第 1 个待拆图层，绝不卡死新用户！
+      const fallback = flattenTree(store.project?.tree || []).find((l) => !l.is_original && !l.default_hidden && !l.exists)
+        || flattenTree(store.project?.tree || []).find((l) => !l.is_original && !l.default_hidden);
+      if (fallback) {
+        store.selectedId = fallback.id;
+        return { layer_ids: [fallback.id], include_existing: true };
+      }
+      showToast('请先规划拆层契约后再启动拆层');
       return null;
     }
     return { layer_ids: [], include_existing: scope === 'all_rework' };
@@ -4487,10 +4507,10 @@ async function init() {
   await loadProjectsList();
   await loadProject({ isRefresh: false, fit: true });
 
-  // 记住刷新前所在视图：在主页刷新仍留主页，在工程里刷新仍留工程！
+  // 记住刷新前所在视图：0 工程纯新用户始终进 PS 风格主页；老用户主页刷新留主页、工程刷新留工程！
   try {
     const savedView = window.location.hash === '#home' ? 'home' : (window.location.hash === '#editor' ? 'editor' : localStorage.getItem('lc_active_view'));
-    if (savedView === 'home') {
+    if ((store.projects || []).length === 0 || savedView === 'home') {
       await openHomeScreen();
     }
   } catch (e) {}
