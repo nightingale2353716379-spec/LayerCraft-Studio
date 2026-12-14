@@ -1365,8 +1365,38 @@
             </div>
           </div>
 
-          <!-- Tab 6: 数据与存储（含 PS 同款暂存盘设置） -->
+          <!-- Tab 6: 数据与存储（含自动保存还原点 + PS 同款暂存盘设置） -->
           <div class="stab-pane" data-spane="storage" hidden>
+            <div class="form-row" style="flex-direction:column;align-items:stretch;gap:8px">
+              <div><label>自动保存与定时还原点（Auto-Save）</label><small>编辑操作默认实时防崩溃写盘，同时可按周期自动写入「工程时光机」还原点；删除图层或合并图层前也会强制自动备份，关闭软件重开照样能一键恢复。</small></div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px">
+                  自动存档周期
+                  <select id="setAutoSaveInterval" class="form-input" style="width:auto;min-width:165px">
+                    <option value="0">关闭定时（仅手动 Ctrl+S 与删层保护）</option>
+                    <option value="2">每 2 分钟自动保存一次</option>
+                    <option value="5">每 5 分钟自动保存一次（推荐）</option>
+                    <option value="10">每 10 分钟自动保存一次</option>
+                    <option value="15">每 15 分钟自动保存一次</option>
+                    <option value="30">每 30 分钟自动保存一次</option>
+                  </select>
+                </label>
+                <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px">
+                  单工程保留上限
+                  <select id="setMaxCheckpoints" class="form-input" style="width:auto;min-width:128px">
+                    <option value="20">最近 20 个还原点</option>
+                    <option value="40">最近 40 个（推荐）</option>
+                    <option value="60">最近 60 个还原点</option>
+                    <option value="100">最近 100 个还原点</option>
+                  </select>
+                </label>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <small id="setAutoSaveStatusDesc" style="color:var(--text-3)">已开启 · 每 5 分钟自动存档（仅在有新改动时写入，不占冗余空间）</small>
+                <button id="btnOpenHistoryFromSettings" class="btn" type="button">打开工程时光机</button>
+              </div>
+            </div>
+
             <div class="form-row" style="flex-direction:column;align-items:stretch;gap:8px">
               <div><label>暂存盘 / 预览缓存目录（Scratch Disk）</label><small>类似 Photoshop 暂存盘：4K/5K 多图层预览 WebP 与临时运算文件将存放在此处，建议选空间充裕的非系统盘（SSD 更佳）。</small></div>
               <div id="scratchDrivesGrid" class="scratch-drives-grid"></div>

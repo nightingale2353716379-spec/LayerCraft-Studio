@@ -402,11 +402,15 @@ export const API = {
     return r.json();
   },
 
-  async createCheckpoint(projectId, label = '') {
+  async createCheckpoint(projectId, label = '', opts = {}) {
     const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/checkpoints`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label }),
+      body: JSON.stringify({
+        label,
+        tag: opts.tag || 'manual',
+        max_checkpoints: Number(opts.maxCheckpoints || 40),
+      }),
     });
     return r.json();
   },

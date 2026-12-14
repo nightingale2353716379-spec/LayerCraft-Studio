@@ -274,6 +274,7 @@ function syncUndoButtons() {
   const r = $('btnRedo');
   if (u) u.disabled = !store.undoStack.canUndo;
   if (r) r.disabled = !store.undoStack.canRedo;
+  window.__lcMarkProjectDirty?.();
 }
 
 function syncLayerStyleControls() {
@@ -3043,6 +3044,9 @@ function renderSettingsModal() {
   $('setShowcaseSpeed').value = String(cfg.showcaseIntervalMs || 700);
   if ($('setPreDeliveryGate')) $('setPreDeliveryGate').checked = cfg.preDeliveryGate !== false;
   if ($('setAutoCheckUpdate')) $('setAutoCheckUpdate').checked = cfg.autoCheckUpdate !== false;
+  if ($('setAutoSaveInterval')) $('setAutoSaveInterval').value = String(Number(cfg.autoSaveIntervalMin ?? 5));
+  if ($('setMaxCheckpoints')) $('setMaxCheckpoints').value = String(Number(cfg.maxCheckpoints ?? 40));
+  window.__lcSyncAutoSaveStatusText?.();
   if ($('setUpdateMirrorSelect')) {
     const mm = cfg.updateMirror || 'auto';
     $('setUpdateMirrorSelect').value = mm;
@@ -3841,6 +3845,27 @@ function bindUiEvents() {
     $('setAutoCheckUpdate').onchange = (e) => {
       settings.update({ autoCheckUpdate: e.target.checked });
       showToast(e.target.checked ? '已开启启动自动检测更新' : '已关闭启动自动检测更新');
+    };
+  }
+  if ($('setAutoSaveInterval')) {
+    $('setAutoSaveInterval').onchange = (e) => {
+      const mins = Number(e.target.value || 0);
+      settings.update({ autoSaveIntervalMin: mins });
+      window.__lcRestartAutoSaveTimer?.();
+      showToast(mins > 0 ? `已开启定时自动保存：每 ${mins} 分钟存一个还原点` : '已关闭定时自动保存（仍保留 Ctrl+S 与删层前自动保护）');
+    };
+  }
+  if ($('setMaxCheckpoints')) {
+    $('setMaxCheckpoints').onchange = (e) => {
+      const n = Number(e.target.value || 40);
+      settings.update({ maxCheckpoints: n });
+      showToast(`单工程还原点上限已设为最近 ${n} 个`);
+    };
+  }
+  if ($('btnOpenHistoryFromSettings')) {
+    $('btnOpenHistoryFromSettings').onclick = () => {
+      if ($('settingsModal')) $('settingsModal').hidden = true;
+      $('btnProjectHistory')?.click();
     };
   }
   if ($('btnCopyQqGroup')) {
@@ -6586,7 +6611,15 @@ async function init() {
         const row = document.createElement('div');
         row.className = 'cp-item';
         const isManual = cp.tag === 'manual';
-        const badgeTxt = isManual ? '手动保存' : cp.tag === 'before_delete' ? '删层保护' : cp.tag === 'before_merge' ? '合并保护' : '自动保护';
+        const badgeTxt = isManual
+          ? '手动保存'
+          : cp.tag === 'autosave'
+            ? '定时存档'
+            : cp.tag === 'before_delete'
+              ? '删层保护'
+              : cp.tag === 'before_merge'
+                ? '合并保护'
+                : '自动保护';
         row.innerHTML = `
           <div class="cp-item-meta">
             <div class="cp-item-title">
@@ -6626,15 +6659,63 @@ async function init() {
     }
   };
 
+  let autoSaveTimer = null;
+  let projectDirtyForAutoSave = false;
+  let lastAutoSaveTimeStr = '';
+  const syncAutoSaveStatusText = () => {
+    const el = $('setAutoSaveStatusDesc');
+    if (!el) return;
+    const mins = Number(settings.data?.autoSaveIntervalMin ?? 5);
+    if (mins <= 0) {
+      el.textContent = '已关闭定时存档（仍支持 Ctrl+S 手动存档，且删除/合并图层前始终强制自动备份）';
+    } else {
+      const tail = lastAutoSaveTimeStr ? ` · 上次自动存档：${lastAutoSaveTimeStr}` : '（仅在有新改动时写入，不占冗余空间）';
+      el.textContent = `已开启 · 每 ${mins} 分钟自动保存一次还原点${tail}`;
+    }
+  };
+  window.__lcSyncAutoSaveStatusText = syncAutoSaveStatusText;
+  window.__lcMarkProjectDirty = () => { projectDirtyForAutoSave = true; };
+
+  const restartAutoSaveTimer = () => {
+    clearInterval(autoSaveTimer);
+    autoSaveTimer = null;
+    const mins = Number(settings.data?.autoSaveIntervalMin ?? 5);
+    syncAutoSaveStatusText();
+    if (mins <= 0) return;
+    autoSaveTimer = setInterval(async () => {
+      if (!store.projectId || !projectDirtyForAutoSave) return;
+      if ($('homeScreen') && !$('homeScreen').hidden) return;
+      try {
+        const res = await API.createCheckpoint(store.projectId, `定时自动保存（每 ${mins} 分钟）`, {
+          tag: 'autosave',
+          maxCheckpoints: Number(settings.data?.maxCheckpoints ?? 40),
+        });
+        if (res?.ok) {
+          projectDirtyForAutoSave = false;
+          lastAutoSaveTimeStr = res.checkpoint?.created_at?.slice(11) || new Date().toTimeString().slice(0, 8);
+          syncAutoSaveStatusText();
+        }
+      } catch (e) {}
+    }, Math.max(1, mins) * 60 * 1000);
+  };
+  window.__lcRestartAutoSaveTimer = restartAutoSaveTimer;
+  setTimeout(restartAutoSaveTimer, 1500);
+
   const saveManualCheckpoint = async () => {
     if (!store.projectId) {
       showToast('请先打开一个工程再保存还原点');
       return;
     }
     try {
-      const res = await API.createCheckpoint(store.projectId, '手动保存点 (Ctrl+S)');
+      const res = await API.createCheckpoint(store.projectId, '手动保存点 (Ctrl+S)', {
+        tag: 'manual',
+        maxCheckpoints: Number(settings.data?.maxCheckpoints ?? 40),
+      });
       if (!res.ok) throw new Error(res.error || '保存失败');
-      showToast(`已保存工程还原点 (${res.checkpoint?.created_at?.slice(11) || ''}) · 关软件重开也能随时回退`);
+      projectDirtyForAutoSave = false;
+      lastAutoSaveTimeStr = res.checkpoint?.created_at?.slice(11) || '';
+      syncAutoSaveStatusText();
+      showToast(`已保存工程还原点 (${lastAutoSaveTimeStr}) · 关软件重开也能随时回退`);
       if ($('projectHistoryModal') && !$('projectHistoryModal').hidden) {
         await renderProjectCheckpoints();
       }

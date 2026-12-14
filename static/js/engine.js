@@ -701,16 +701,32 @@ export class CanvasEngine {
     return { bezier_paths: paths, mask_data_url };
   }
 
+  _getPenCloseTol() {
+    // 屏幕 16px 统一命中半径（高倍放大与缩小下均保持舒适且与起点双蓝圈 1:1 严格一致）
+    return 16 / Math.max(0.05, store.zoom);
+  }
+
+  _isHoveringPenCloseStart(artX, artY) {
+    if (this.penPoints.length < 3 || artX == null || artY == null) return false;
+    const p0 = this.penPoints[0];
+    return Math.hypot(artX - p0.x, artY - p0.y) <= this._getPenCloseTol();
+  }
+
   _hitTestPen(artX, artY) {
-    const tol = Math.max(4, 11 / Math.max(0.05, store.zoom));
+    // 绝对第一优先级：当已有 >= 3 个锚点且鼠标落在起点闭合圈内，无条件优先闭合，严禁被起点的短手柄截胡！
+    if (this._isHoveringPenCloseStart(artX, artY)) {
+      return { kind: 'close_start', point: this.penPoints[0], index: 0, pathRef: null, isOpen: true };
+    }
+    const tol = 11 / Math.max(0.05, store.zoom);
     const checkList = (pts, pathRef, isOpen) => {
-      // 优先命中手柄（仅对当前活跃路径或最后闭合路径）
+      // 优先命中非零且明显伸出的控制手柄（避免 1~3px 微抖短手柄遮挡锚点本身）
+      const minHandleLen = 5 / Math.max(0.05, store.zoom);
       for (let i = pts.length - 1; i >= 0; i--) {
         const p = pts[i];
-        if ((p.hxOut !== p.x || p.hyOut !== p.y) && Math.hypot(artX - p.hxOut, artY - p.hyOut) <= tol) {
+        if (Math.hypot(p.hxOut - p.x, p.hyOut - p.y) >= minHandleLen && Math.hypot(artX - p.hxOut, artY - p.hyOut) <= tol) {
           return { kind: 'handle', which: 'out', point: p, index: i, pathRef, isOpen };
         }
-        if ((p.hxIn !== p.x || p.hyIn !== p.y) && Math.hypot(artX - p.hxIn, artY - p.hyIn) <= tol) {
+        if (Math.hypot(p.hxIn - p.x, p.hyIn - p.y) >= minHandleLen && Math.hypot(artX - p.hxIn, artY - p.hyIn) <= tol) {
           return { kind: 'handle', which: 'in', point: p, index: i, pathRef, isOpen };
         }
       }
@@ -1456,8 +1472,18 @@ export class CanvasEngine {
         }
         const hit = this._hitTestPen(art.x, art.y);
         if (hit) {
-          if (hit.kind === 'anchor' && hit.isOpen && hit.index === 0 && this.penPoints.length >= 3) {
-            this.penCloseCurrentPath(ev.altKey ? 'sub' : 'add');
+          if (hit.kind === 'close_start' || (hit.kind === 'anchor' && hit.isOpen && hit.index === 0 && this.penPoints.length >= 3)) {
+            const penBefore = this.captureSelectionSnapshot();
+            if (this.penCloseCurrentPath(ev.altKey ? 'sub' : 'add')) {
+              // 支持 PS 同款「点住起点并拖动拉出最后一段平滑曲线」；直接松手则保持干净闭合
+              const closedPath = this.penClosedPaths[this.penClosedPaths.length - 1];
+              const p0 = closedPath?.points?.[0];
+              if (p0) {
+                store.isInteracting = true;
+                this.drag = { kind: 'pen_close_drag', point: p0, penBefore, moved: false };
+                this.canvas.setPointerCapture(ev.pointerId);
+              }
+            }
             return;
           }
           // PS 经典钢笔手势：Alt + 点击锚点直接折断出射切线手柄（专切头发尖角！）
@@ -1656,13 +1682,21 @@ export class CanvasEngine {
       } else if (this.drag.kind === 'marquee') {
         this.marqueeRect = { x0: this.drag.startX, y0: this.drag.startY, x1: art.x, y1: art.y, op: this.drag.op };
         this.dirty = true;
-      } else if (this.drag.kind === 'pen_place') {
+      } else if (this.drag.kind === 'pen_place' || this.drag.kind === 'pen_close_drag') {
         const pt = this.drag.point;
-        pt.hxOut = art.x;
-        pt.hyOut = art.y;
-        if (!ev.altKey) {
-          pt.hxIn = pt.x * 2 - art.x;
-          pt.hyIn = pt.y * 2 - art.y;
+        const deadzone = 4 / Math.max(0.05, store.zoom);
+        const dist = Math.hypot(art.x - pt.x, art.y - pt.y);
+        if (dist >= deadzone) {
+          this.drag.moved = true;
+          pt.hxOut = art.x;
+          pt.hyOut = art.y;
+          if (!ev.altKey) {
+            pt.hxIn = pt.x * 2 - art.x;
+            pt.hyIn = pt.y * 2 - art.y;
+          }
+        } else if (this.drag.kind === 'pen_place') {
+          pt.hxOut = pt.x; pt.hyOut = pt.y;
+          pt.hxIn = pt.x; pt.hyIn = pt.y;
         }
         this.dirty = true;
       } else if (this.drag.kind === 'pen_move_pt') {
@@ -1773,9 +1807,9 @@ export class CanvasEngine {
             this.cb.onSelectionCommitted?.(finished.op === 'sub' ? '矩形减选' : finished.op === 'add' ? '矩形加选' : '矩形选区', finished.before, this.captureSelectionSnapshot());
           }
         }
-      } else if (finished.kind === 'pen_place' || finished.kind === 'pen_move_pt' || finished.kind === 'pen_move_handle') {
-        if (finished.penBefore) {
-          const lbl = finished.kind === 'pen_place' ? '钢笔落点' : finished.kind === 'pen_move_pt' ? '移动钢笔锚点' : '调整钢笔手柄';
+      } else if (finished.kind === 'pen_place' || finished.kind === 'pen_move_pt' || finished.kind === 'pen_move_handle' || finished.kind === 'pen_close_drag') {
+        if (finished.penBefore && (finished.kind !== 'pen_close_drag' || finished.moved)) {
+          const lbl = finished.kind === 'pen_place' ? '钢笔落点' : finished.kind === 'pen_close_drag' ? '钢笔闭合曲线' : finished.kind === 'pen_move_pt' ? '移动钢笔锚点' : '调整钢笔手柄';
           this.cb.onSelectionCommitted?.(lbl, finished.penBefore, this.captureSelectionSnapshot());
         }
       } else if (finished.kind === 'annotate') {
@@ -2331,12 +2365,12 @@ export class CanvasEngine {
           ctx.fillStyle = '#38bdf8';
           ctx.fill();
         }
-        // 起点悬停闭合圆环提示（PS 同款小圆圈提示）
-        if (i === 0 && this.penPoints.length >= 3 && this.lastCursorArt && Math.hypot(this.lastCursorArt.x - p.x, this.lastCursorArt.y - p.y) <= 12 * invZ) {
+        // 起点悬停闭合圆环提示（与 _isHoveringPenCloseStart 1:1 严格同步，亮圈必可闭合！）
+        if (i === 0 && this.lastCursorArt && this._isHoveringPenCloseStart(this.lastCursorArt.x, this.lastCursorArt.y)) {
           ctx.beginPath();
-          ctx.arc(p.x, p.y, 9 * invZ, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, 10 * invZ, 0, Math.PI * 2);
           ctx.strokeStyle = '#2563eb';
-          ctx.lineWidth = 1.8 * invZ;
+          ctx.lineWidth = 2.0 * invZ;
           ctx.stroke();
         }
         ctx.fillStyle = i === this.penPoints.length - 1 ? '#2563eb' : '#ffffff';

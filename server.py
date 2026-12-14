@@ -1823,6 +1823,7 @@ def _save_project_checkpoint(
     label: str = "",
     tree_override: list[dict] | None = None,
     override_layer_versions: dict[str, str] | None = None,
+    max_keep: int = 40,
 ) -> dict:
     """将整棵图层树与各层版本指向落盘为轻量还原点（每个仅数 KB，保留最近 40 个）。"""
     cdir = _checkpoints_dir(cfg_path)
@@ -1863,13 +1864,14 @@ def _save_project_checkpoint(
         "ts": cp_payload["ts"],
         "layer_count": cp_payload["layer_count"],
     }
+    keep_n = max(10, min(120, int(max_keep or 40)))
     entries.insert(0, meta)
-    for old in entries[40:]:
+    for old in entries[keep_n:]:
         try:
             (cdir / f"{old['checkpoint_id']}.json").unlink(missing_ok=True)
         except Exception:
             pass
-    entries = entries[:40]
+    entries = entries[:keep_n]
     idx_path.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
     return meta
 
@@ -1882,7 +1884,10 @@ def api_project_checkpoints(project_id: str):
         data, cfg_path = load_project(project_id)
         if request.method == "POST":
             payload = request.get_json(silent=True) or {}
-            label = str(payload.get("label") or "").strip() or "手动保存点 (Ctrl+S)"
+            tag = re.sub(r"[^a-zA-Z0-9_]", "", str(payload.get("tag") or "manual")) or "manual"
+            max_keep = int(payload.get("max_checkpoints") or 40)
+            default_lbl = "定时自动保存" if tag == "autosave" else "手动保存点 (Ctrl+S)"
+            label = str(payload.get("label") or "").strip() or default_lbl
             # 手动保存点时给尚未落入版本库的普通图层留存兜底快照，确保将来可完整还原像素
             layers_dir = Path(data["layers_dir"])
             tree = ensure_tree(data)
@@ -1900,7 +1905,14 @@ def api_project_checkpoints(project_id: str):
                     snap = _snapshot_layer(layers_dir, lid, fpath, tag="checkpoint", note=label)
                     if snap:
                         override_vers[lid] = snap["version_id"]
-            meta = _save_project_checkpoint(cfg_path, data, tag="manual", label=label, override_layer_versions=override_vers)
+            meta = _save_project_checkpoint(
+                cfg_path,
+                data,
+                tag=tag,
+                label=label,
+                override_layer_versions=override_vers,
+                max_keep=max_keep,
+            )
             return jsonify({"ok": True, "checkpoint": meta})
 
         cdir = cfg_path.parent / "_checkpoints"

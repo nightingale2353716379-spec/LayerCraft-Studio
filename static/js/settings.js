@@ -145,6 +145,8 @@ export const DEFAULT_SETTINGS = {
   reducedMotion: false,
   preDeliveryGate: true,
   autoCheckUpdate: true,
+  autoSaveIntervalMin: 5,
+  maxCheckpoints: 40,
   updateMirror: 'auto',
   updateMirrorCustom: '',
   storage: {
