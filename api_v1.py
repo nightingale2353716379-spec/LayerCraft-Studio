@@ -929,9 +929,9 @@ def _call_ai_vision_planner(orig_path: Path, settings: dict) -> list[dict[str, A
         '{"folders":[{"name":"组名","layers":[{"id":"L01","name":"L01_中文层名","motion":"动态用途","whitelist":"白名单","blacklist":"黑名单","blend_mode":"normal"}]}]}'
     )
 
-    if provider == "gemini":
+    if provider == "gemini" or (provider not in ("gemini", "openai") and api_key.startswith("AIza")):
         m_name = model or "gemini-2.5-flash"
-        base = endpoint or "https://generativelanguage.googleapis.com/v1beta"
+        base = _normalize_gemini_base(endpoint)
         url = f"{base}/models/{m_name}:generateContent?key={api_key}"
         body = {
             "contents": [{
@@ -941,13 +941,12 @@ def _call_ai_vision_planner(orig_path: Path, settings: dict) -> list[dict[str, A
                 ]
             }]
         }
-        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
+        raw = _urlopen_json(req, timeout=60)
         text = raw["candidates"][0]["content"]["parts"][0]["text"]
     else:
         m_name = model or "gpt-4o-mini"
-        base = endpoint or "https://api.openai.com/v1"
+        base = _normalize_openai_base(endpoint)
         url = f"{base}/chat/completions"
         body = {
             "model": m_name,
@@ -966,14 +965,29 @@ def _call_ai_vision_planner(orig_path: Path, settings: dict) -> list[dict[str, A
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
+        raw = _urlopen_json(req, timeout=60)
         text = raw["choices"][0]["message"]["content"]
 
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(text or "").strip(), flags=re.IGNORECASE)
+    # 容错：有些模型会在 JSON 前后附带一句中文说明，精准截取最外层 {...} 或 [...]
+    m_obj = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", cleaned)
+    if m_obj:
+        cleaned = m_obj.group(1)
     parsed = json.loads(cleaned)
+    raw_folders = []
+    if isinstance(parsed, dict) and isinstance(parsed.get("folders"), list):
+        raw_folders = parsed["folders"]
+    elif isinstance(parsed, list):
+        # 兼容扁平数组输出：按 group 字段自动归组
+        grouped: dict[str, list] = {}
+        for item in parsed:
+            if isinstance(item, dict):
+                gname = str(item.get("group") or item.get("folder") or "AI 规划图层组")
+                grouped.setdefault(gname, []).append(item)
+        raw_folders = [{"name": k, "layers": v} for k, v in grouped.items()]
+
     folders_out = []
-    for fi, f in enumerate(parsed.get("folders") or [], 1):
+    for fi, f in enumerate(raw_folders, 1):
         kids = []
         for l in f.get("layers") or []:
             lid = re.sub(r"[^A-Za-z0-9_\-]", "", str(l.get("id") or f"L{fi:02d}")) or f"L{fi:02d}"
