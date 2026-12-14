@@ -1391,7 +1391,7 @@ export class CanvasEngine {
           points: [[art.x, art.y]],
         };
         store.isInteracting = true;
-        this.drag = { kind: 'brush', layerId: node.id, stroke, lastX: art.x, lastY: art.y };
+        this.drag = { kind: 'brush', layerId: node.id, stroke, lastX: art.x, lastY: art.y, smoothX: art.x, smoothY: art.y };
         this.canvas.setPointerCapture(ev.pointerId);
         this._stampDabOntoBuffer(mode, art.x, art.y, stroke.size, stroke.hardness, stroke.strength, stroke);
         this._brushVersion++;
@@ -1473,9 +1473,13 @@ export class CanvasEngine {
         this.dirty = true;
         this.cb.onOffsetChange?.();
       } else if (this.drag.kind === 'annotate') {
-        this._drawAnnoSegment(this.drag.lastX, this.drag.lastY, art.x, art.y);
-        this.drag.lastX = art.x;
-        this.drag.lastY = art.y;
+        const stab = Math.max(0, Math.min(7, Number(store.brushStabilizer) || 0));
+        const alpha = stab > 0 ? (1 / (1 + stab * 1.15)) : 1;
+        const tx = this.drag.lastX + (art.x - this.drag.lastX) * alpha;
+        const ty = this.drag.lastY + (art.y - this.drag.lastY) * alpha;
+        this._drawAnnoSegment(this.drag.lastX, this.drag.lastY, tx, ty);
+        this.drag.lastX = tx;
+        this.drag.lastY = ty;
       } else if (this.drag.kind === 'pen_place') {
         const pt = this.drag.point;
         pt.hxOut = art.x;
@@ -1512,11 +1516,22 @@ export class CanvasEngine {
         this.dirty = true;
       } else if (this.drag.kind === 'brush') {
         const st = this.drag.stroke;
-        if (Math.hypot(art.x - this.drag.lastX, art.y - this.drag.lastY) >= 1.5) {
-          st.points.push([art.x, art.y]);
-          this._stampBrushSegment(st.mode, this.drag.lastX, this.drag.lastY, art.x, art.y, st.size, st.hardness, st.strength, st);
-          this.drag.lastX = art.x;
-          this.drag.lastY = art.y;
+        // SAI 风格手抖修正（S-0 ~ S-7 指数平滑，低抖动且零卡顿）
+        const stab = Math.max(0, Math.min(7, Number(store.brushStabilizer) || 0));
+        let tx = art.x;
+        let ty = art.y;
+        if (stab > 0) {
+          const alpha = 1 / (1 + stab * 1.45);
+          this.drag.smoothX += (art.x - this.drag.smoothX) * alpha;
+          this.drag.smoothY += (art.y - this.drag.smoothY) * alpha;
+          tx = this.drag.smoothX;
+          ty = this.drag.smoothY;
+        }
+        if (Math.hypot(tx - this.drag.lastX, ty - this.drag.lastY) >= 1.2) {
+          st.points.push([tx, ty]);
+          this._stampBrushSegment(st.mode, this.drag.lastX, this.drag.lastY, tx, ty, st.size, st.hardness, st.strength, st);
+          this.drag.lastX = tx;
+          this.drag.lastY = ty;
         }
       }
     });
@@ -2207,5 +2222,123 @@ export class CanvasEngine {
     }
 
     ctx.restore(); // 结束 dpr 变换
+    this.cb.onFrameRendered?.();
+  }
+
+  /**
+   * SAI2 风格实时导航器缩略图渲染（直接复用离屏合成缓存 _compCanvas，零额外开销）
+   */
+  renderNavigator(navCanvas) {
+    if (!navCanvas || !store.project) return null;
+    const rect = navCanvas.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return null;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.round(rect.width * dpr);
+    const ph = Math.round(rect.height * dpr);
+    if (navCanvas.width !== pw || navCanvas.height !== ph) {
+      navCanvas.width = pw;
+      navCanvas.height = ph;
+    }
+    const nctx = navCanvas.getContext('2d');
+    nctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const W = rect.width;
+    const H = rect.height;
+    nctx.clearRect(0, 0, W, H);
+    nctx.fillStyle = this._cachedWell || '#14171d';
+    nctx.fillRect(0, 0, W, H);
+
+    const cw = store.project.canvas_width || 1;
+    const ch = store.project.canvas_height || 1;
+    const pad = 6;
+    const scale = Math.min((W - pad * 2) / cw, (H - pad * 2) / ch);
+    const dw = cw * scale;
+    const dh = ch * scale;
+    const ox = (W - dw) * 0.5;
+    const oy = (H - dh) * 0.5;
+
+    // 暗灰棋盘底
+    nctx.fillStyle = '#242934';
+    nctx.fillRect(ox, oy, dw, dh);
+
+    // 优先绘制已缓存的扁平合成图，单层或未缓存时回退原画/当前可见层
+    const origEntry = this.bitmaps.get('L00');
+    let drew = false;
+    if (this._compCanvas && this._compCanvas.width > 0 && this._compCanvas.height > 0 && this._compKey) {
+      nctx.save();
+      if (store.flipX) {
+        nctx.translate(ox + dw, oy);
+        nctx.scale(-1, 1);
+        nctx.drawImage(this._compCanvas, 0, 0, dw, dh);
+      } else {
+        nctx.drawImage(this._compCanvas, ox, oy, dw, dh);
+      }
+      nctx.restore();
+      drew = true;
+    } else if (origEntry?.bitmap) {
+      nctx.save();
+      if (store.flipX) {
+        nctx.translate(ox + dw, oy);
+        nctx.scale(-1, 1);
+        nctx.drawImage(origEntry.bitmap, 0, 0, dw, dh);
+      } else {
+        nctx.drawImage(origEntry.bitmap, ox, oy, dw, dh);
+      }
+      nctx.restore();
+      drew = true;
+    }
+
+    // 绘制边框
+    nctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    nctx.lineWidth = 1;
+    nctx.strokeRect(ox + 0.5, oy + 0.5, dw - 1, dh - 1);
+
+    // 绘制当前视口对应在原画中的红/绿高亮方框（SAI2 核心导航指示器）
+    if (drew && this.viewW > 0 && this.viewH > 0) {
+      const paneW = store.sideCompare ? this.viewW * 0.5 : this.viewW;
+      const p0 = this.screenToArtwork(0, 0);
+      const p1 = this.screenToArtwork(paneW, 0);
+      const p2 = this.screenToArtwork(paneW, this.viewH);
+      const p3 = this.screenToArtwork(0, this.viewH);
+      const minX = Math.max(0, Math.min(p0.x, p1.x, p2.x, p3.x));
+      const maxX = Math.min(cw, Math.max(p0.x, p1.x, p2.x, p3.x));
+      const minY = Math.max(0, Math.min(p0.y, p1.y, p2.y, p3.y));
+      const maxY = Math.min(ch, Math.max(p0.y, p1.y, p2.y, p3.y));
+      if (maxX > minX && maxY > minY) {
+        let rx = ox + minX * scale;
+        const rw = (maxX - minX) * scale;
+        const ry = oy + minY * scale;
+        const rh = (maxY - minY) * scale;
+        if (store.flipX) rx = ox + (cw - maxX) * scale;
+        nctx.fillStyle = 'rgba(52, 211, 153, 0.10)';
+        nctx.fillRect(rx, ry, rw, rh);
+        nctx.strokeStyle = 'rgba(0,0,0,0.75)';
+        nctx.lineWidth = 2.4;
+        nctx.strokeRect(rx, ry, rw, rh);
+        nctx.strokeStyle = '#34d399';
+        nctx.lineWidth = 1.4;
+        nctx.strokeRect(rx, ry, rw, rh);
+      }
+    }
+    return { ox, oy, dw, dh, cw, ch, scale };
+  }
+
+  /**
+   * 拖动 SAI 导航器时把主画布平滑定位到目标原画坐标中心
+   */
+  panToArtworkCenter(artX, artY) {
+    if (!store.project) return;
+    const cw = store.project.canvas_width || 1;
+    const ch = store.project.canvas_height || 1;
+    const rad = (store.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    let dx = (artX - cw * 0.5) * store.zoom;
+    let dy = (artY - ch * 0.5) * store.zoom;
+    if (store.flipX) dx = -dx;
+    const rx = dx * cos - dy * sin;
+    const ry = dx * sin + dy * cos;
+    store.panX = -rx;
+    store.panY = -ry;
+    this.dirty = true;
   }
 }

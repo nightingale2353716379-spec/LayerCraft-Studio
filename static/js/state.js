@@ -99,12 +99,14 @@ export const store = {
 
   // 视图与交互状态
   uiLayout: 'ps',         // 'ps' (PS 专业布局：左工具条+中纯净画布+右图层) | 'sai' (SAI 布局：左工具+左图层+中画布)
+  workspaceMode: 'retouch', // split | retouch | inspect | review | fx | export
   viewMode: 'onion',      // onion | wipe | black | white | green | checker
   displayMode: 'stack',   // stack | single
   sideCompare: false,     // 左右同步并排原画比对（左：原画 L00 · 右：当前拆分层实时合成）
   tool: 'hand',           // hand | move | pen | wand | paint | clone | eraser | restore | blur | eyedropper | color | annotate
   filterStatus: 'all',    // all | exists | pending_review | rework | approved
   searchQuery: '',
+  brushStabilizer: 0,     // SAI 风格手抖修正 (0..7)
 
   // 钢笔贝塞尔 & 魔棒选区细拆参数
   wandTolerance: 32,          // 魔棒颜色容差 (1..120)

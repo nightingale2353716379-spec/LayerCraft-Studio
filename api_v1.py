@@ -65,6 +65,11 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
     },
     "apiProfiles": [],               # 多套 API 方案预设 [{id, name, provider, model, planModel, apiKey, endpoint, webhookUrl}]
     "activeApiProfileId": "",
+    "workspaceMode": "retouch",      # split | retouch | inspect | review | fx | export
+    "workspaceTabs": ["split", "retouch", "inspect", "review", "fx", "export"],
+    "wsLayouts": {},                 # 各工作区记忆的面板折叠与导航器状态
+    "brushStabilizer": 0,            # SAI 风格手抖修正 0..7
+    "showNavigator": True,           # SAI 风格左上角实时导航器小窗
     "keymapPreset": "sai2",         # sai2 | photoshop | csp | custom
     "keybindings": {
         "tool_hand": "KeyH",
@@ -3395,3 +3400,66 @@ def v1_clear_preview_cache():
             except OSError:
                 pass
     return jsonify({"ok": True, "removed": removed})
+
+
+@v1_bp.route("/system/metrics", methods=["GET"])
+def v1_system_metrics():
+    """轻量实时内存与暂存盘占用监控（SAI2 底栏同款，纯标准库零依赖，<1ms）。"""
+    srv = _srv()
+    ram_pct = 0
+    ram_used_gb = 0.0
+    ram_total_gb = 0.0
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            ms = _MEMORYSTATUSEX()
+            ms.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                ram_pct = int(ms.dwMemoryLoad)
+                ram_total_gb = round(ms.ullTotalPhys / (1024 ** 3), 1)
+                ram_used_gb = round((ms.ullTotalPhys - ms.ullAvailPhys) / (1024 ** 3), 1)
+    except Exception:
+        pass
+
+    disk_drive = ""
+    disk_pct = 0
+    disk_free_gb = 0.0
+    disk_total_gb = 0.0
+    try:
+        target = srv.CACHE_DIR if srv.CACHE_DIR.exists() else srv.CACHE_DIR.parent
+        usage = shutil.disk_usage(str(target))
+        disk_total_gb = round(usage.total / (1024 ** 3), 1)
+        disk_free_gb = round(usage.free / (1024 ** 3), 1)
+        disk_pct = int(round((usage.used / max(1, usage.total)) * 100))
+        drv = os.path.splitdrive(str(srv.CACHE_DIR))[0]
+        disk_drive = drv or str(target)[:12]
+    except Exception:
+        pass
+
+    resp = jsonify({
+        "ok": True,
+        "ram_percent": ram_pct,
+        "ram_used_gb": ram_used_gb,
+        "ram_total_gb": ram_total_gb,
+        "disk_drive": disk_drive,
+        "disk_percent": disk_pct,
+        "disk_free_gb": disk_free_gb,
+        "disk_total_gb": disk_total_gb,
+        "scratch_dir": str(srv.CACHE_DIR),
+    })
+    resp.headers["Cache-Control"] = "no-store"
+    return resp

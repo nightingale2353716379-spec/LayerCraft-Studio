@@ -357,6 +357,11 @@ export const API = {
     return r.json();
   },
 
+  async getSystemMetrics() {
+    const r = await fetch('/api/v1/system/metrics', { cache: 'no-store' });
+    return r.json();
+  },
+
   thumbUrl(projectId, layer) {
     return `/api/project/${encodeURIComponent(projectId)}/thumb/${encodeURIComponent(layer.id)}?fmt=webp&v=${Math.floor(layer.mtime || 0)}`;
   },

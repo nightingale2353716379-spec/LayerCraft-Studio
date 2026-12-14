@@ -239,11 +239,21 @@ function applySettingsToDom(cfg) {
 
 function updateHeaderStats() {
   const flat = flattenTree(store.project?.tree || []).filter((l) => !l.is_original);
-  $('statTotal').textContent = flat.length;
-  $('statApproved').textContent = flat.filter((l) => l.status === 'approved').length;
-  $('statPending').textContent = flat.filter((l) => l.status === 'pending_review').length;
-  $('statRework').textContent = flat.filter((l) => l.status === 'rework').length;
+  const total = flat.length;
+  const approved = flat.filter((l) => l.status === 'approved').length;
+  const pending = flat.filter((l) => l.status === 'pending_review').length;
+  const rework = flat.filter((l) => l.status === 'rework').length;
+  $('statTotal').textContent = total;
+  $('statApproved').textContent = approved;
+  $('statPending').textContent = pending;
+  $('statRework').textContent = rework;
   $('canvasResTag').textContent = store.project ? `${store.project.canvas_width}×${store.project.canvas_height}` : '--';
+  if ($('exportReadyBadge')) {
+    const ready = total > 0 && pending === 0 && rework === 0 && approved === total;
+    $('exportReadyBadge').textContent = ready
+      ? `✅ 全部 ${approved}/${total} 层已通过验收，可直接商用交付`
+      : `通过 ${approved}/${total} 层 · 待审 ${pending} · 返工 ${rework}`;
+  }
   try {
     const title = store.project?.title;
     document.title = title ? `LayerCraft Studio - ${title}` : 'LayerCraft Studio';
@@ -417,17 +427,18 @@ async function loadLayerVersions(layerId) {
     }
     listEl.innerHTML = '';
     for (const v of vers) {
-      const row = document.createElement('div');
-      row.className = 'ver-item';
-      row.innerHTML = `
-        <div class="ver-thumb"><img src="${v.thumb_url}" alt="${v.tag}" loading="lazy" /></div>
-        <div class="ver-meta">
-          <div class="ver-note" title="${v.note}">${v.note}</div>
-          <div class="ver-sub">${v.created_at} · ${v.size_kb}KB</div>
+      const card = document.createElement('div');
+      card.className = 'ver-card';
+      const shortTime = String(v.created_at || '').slice(5, 16) || '历史快照';
+      card.innerHTML = `
+        <div class="ver-card-thumb"><img src="${v.thumb_url}" alt="${v.tag}" loading="lazy" /></div>
+        <div class="ver-card-note" title="${v.note}">${v.note || v.tag || '自动备份'}</div>
+        <div class="ver-card-foot">
+          <span>${shortTime}</span>
+          <button type="button" class="ver-card-btn">回退</button>
         </div>
-        <button class="btn" style="height:24px;padding:0 8px;font-size:11px">回退</button>
       `;
-      row.querySelector('button').onclick = async () => {
+      card.querySelector('button').onclick = async () => {
         const rb = await API.rollbackLayer(store.projectId, layerId, v.version_id);
         if (!rb.ok) {
           showToast(`回退失败：${rb.error || '未知错误'}`);
@@ -437,7 +448,7 @@ async function loadLayerVersions(layerId) {
         await loadLayerVersions(layerId);
         showToast(`已一键回退至历史版本：${v.note}`);
       };
-      listEl.appendChild(row);
+      listEl.appendChild(card);
     }
   } catch (e) {}
 }
@@ -1107,6 +1118,29 @@ function syncBrushHud() {
     const spct = Math.round((store.brushStrength ?? 1.0) * 100);
     $('brushStrengthSlider').value = String(spct);
     $('brushStrengthVal').textContent = `${spct}%`;
+  }
+  const stabVal = Math.max(0, Math.min(7, Number(store.brushStabilizer) || 0));
+  if ($('brushStabSel')) $('brushStabSel').value = String(stabVal);
+  document.querySelectorAll('#brushQuickSizes .sz-pill, #cbpSizeGrid button').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.bsz) === Math.round(store.brushSize));
+  });
+  if ($('cbpSizeSlider')) {
+    $('cbpSizeSlider').value = String(store.brushSize);
+    if ($('cbpSizeVal')) $('cbpSizeVal').textContent = `${store.brushSize}px`;
+  }
+  if ($('cbpStrSlider')) {
+    const spct = Math.round((store.brushStrength ?? 1.0) * 100);
+    $('cbpStrSlider').value = String(spct);
+    if ($('cbpStrVal')) $('cbpStrVal').textContent = `${spct}%`;
+  }
+  if ($('cbpHardSlider')) {
+    const hpct = Math.round((store.brushHardness ?? 0.72) * 100);
+    $('cbpHardSlider').value = String(hpct);
+    if ($('cbpHardVal')) $('cbpHardVal').textContent = `${hpct}%`;
+  }
+  if ($('cbpStabSlider')) {
+    $('cbpStabSlider').value = String(stabVal);
+    if ($('cbpStabVal')) $('cbpStabVal').textContent = stabVal > 0 ? `S-${stabVal}` : '关';
   }
 
   const badge = $('brushStrokeBadge');
@@ -2534,6 +2568,7 @@ function openSettingsModal(tab = 'appearance') {
   renderSettingsModal();
   switchSettingsTab(tab);
   $('settingsModal').hidden = false;
+  window.__lcRefreshStorageAndAbout?.();
 }
 
 function closeSettingsModal() {
@@ -2682,6 +2717,32 @@ function bindKeyboard() {
       ev.preventDefault();
       startInlineRename($('layerTree'), store.selectedId, treeCallbacks);
       return;
+    }
+
+    // Alt + 1~6 快速切换顶部多工作区（AI拆层 / 精修抠图 / 逐层巡检 / 验收返工 / 特效动效 / 交付打包）
+    if (!inInput && ev.altKey && !ev.ctrlKey && !ev.metaKey && /^Digit[1-6]$/.test(ev.code)) {
+      ev.preventDefault();
+      const idx = Number(ev.code.replace('Digit', '')) - 1;
+      window.__lcSwitchWorkspaceByIndex?.(idx);
+      return;
+    }
+
+    // Q 键快速弹出/关闭 SAI2 风格光标旁迷你笔刷浮窗
+    if (!inInput && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'KeyQ' && $('settingsModal').hidden && $('homeScreen').hidden) {
+      ev.preventDefault();
+      window.__lcToggleCanvasBrushPop?.();
+      return;
+    }
+
+    if (ev.code === 'Escape') {
+      if ($('canvasBrushPop') && !$('canvasBrushPop').hidden) {
+        $('canvasBrushPop').hidden = true;
+        return;
+      }
+      if ($('wsArrangePopover') && !$('wsArrangePopover').hidden) {
+        $('wsArrangePopover').hidden = true;
+        return;
+      }
     }
 
     // 新增 PS/SAI 绘图精修单键工具快捷键（N 画笔 / S 仿制图章补图 / U 模糊 / I 吸管 / C 调色）
@@ -2859,6 +2920,7 @@ function bindUiEvents() {
   $('settingsModal').onclick = (e) => { if (e.target.id === 'settingsModal') closeSettingsModal(); };
 
   // 设置面板实时搜索 + 暂存盘/数据存储 + 多套 API 预设 + 国内更新源 + 关于我们
+  window.__lcRefreshStorageAndAbout = refreshStorageAndAbout;
   async function refreshStorageAndAbout() {
     try {
       const info = await API.getStorageInfo();
@@ -5477,10 +5539,14 @@ async function init() {
     onOverlapComputed() {
       syncOverlapHud();
     },
+    onFrameRendered() {
+      window.__lcRenderNavigator?.();
+    },
   });
 
   bindUiEvents();
   initPanelResizers();
+  initWorkspaceAndSaiPanels();
   bindKeyboard();
 
   await loadProjectsList();
@@ -5683,6 +5749,422 @@ async function init() {
 
   // 低频兜底检查（仅用于外部脚本直接改 contract.json 未走 HTTP 的场景；绝不销毁已有 ImageBitmap！）
   setInterval(() => loadProject({ isRefresh: true }), 5000);
+}
+
+// ============================================================================
+// Langbai × SAI2 多工作区模式切换 + 排列顶栏 + 实时导航器 + 笔刷浮窗 + 系统监控条
+// ============================================================================
+const WS_DEFINITIONS = [
+  {
+    id: 'split',
+    icon: '🧩',
+    label: 'AI 拆层',
+    hint: 'AI 拆层区 · 规划图层契约、批量排队拆层、AI 助手与单层版本快照',
+    defaults: { layerCollapsed: false, inspectorCollapsed: true },
+  },
+  {
+    id: 'retouch',
+    icon: '🖌️',
+    label: '精修抠图',
+    hint: '精修区 · 纯正 PS/SAI 画板，按 Q 或画笔模式下右键弹出笔刷微调浮窗',
+    defaults: { layerCollapsed: false, inspectorCollapsed: true },
+  },
+  {
+    id: 'inspect',
+    icon: '🔍',
+    label: '逐层巡检',
+    hint: '逐层巡检区（防误触）· 专注三底盲审、并排原画、剥洋葱、微动与 3D 景深展开',
+    defaults: { layerCollapsed: false, inspectorCollapsed: true },
+  },
+  {
+    id: 'review',
+    icon: '✅',
+    label: '验收返工',
+    hint: '验收返工区 · 自动展开右侧验收面板，一键跑 4 步全检与自动找茬',
+    defaults: { layerCollapsed: false, inspectorCollapsed: false },
+  },
+  {
+    id: 'fx',
+    icon: '✨',
+    label: '特效动效',
+    hint: '特效动效区 · 60fps 粒子/花瓣/光团实时预演 + 导出透明 PNG 序列帧 / WebM',
+    defaults: { layerCollapsed: false, inspectorCollapsed: true },
+  },
+  {
+    id: 'export',
+    icon: '📦',
+    label: '交付打包',
+    hint: '交付打包区 · 核对验收通过率，一键导出商用嵌套 PSD / PNG ZIP / 录屏',
+    defaults: { layerCollapsed: false, inspectorCollapsed: true },
+  },
+];
+
+function initWorkspaceAndSaiPanels() {
+  const DEFAULT_TAB_IDS = WS_DEFINITIONS.map((w) => w.id);
+
+  // 1. 顶部工作区标签渲染与「排列顶栏」自定义
+  const getActiveTabOrder = () => {
+    const raw = settings.data.workspaceTabs;
+    if (!Array.isArray(raw) || raw.length === 0) return [...DEFAULT_TAB_IDS];
+    const valid = raw.filter((id) => DEFAULT_TAB_IDS.includes(id));
+    return valid.length ? valid : [...DEFAULT_TAB_IDS];
+  };
+
+  const renderWorkspaceTabs = () => {
+    const track = $('wsTabsTrack');
+    if (!track) return;
+    const activeIds = getActiveTabOrder();
+    const btnMap = new Map();
+    track.querySelectorAll('.ws-tab').forEach((b) => btnMap.set(b.dataset.wsTab, b));
+    // 先把可见的按用户顺序排好，隐藏的放后面并加 hidden
+    for (const id of activeIds) {
+      const b = btnMap.get(id);
+      if (b) {
+        b.hidden = false;
+        track.appendChild(b);
+      }
+    }
+    for (const id of DEFAULT_TAB_IDS) {
+      if (!activeIds.includes(id)) {
+        const b = btnMap.get(id);
+        if (b) {
+          b.hidden = true;
+          track.appendChild(b);
+        }
+      }
+    }
+    track.querySelectorAll('.ws-tab').forEach((b) => {
+      const isAct = b.dataset.wsTab === store.workspaceMode;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+  };
+
+  const renderWsArrangeList = () => {
+    const box = $('wsArrangeList');
+    if (!box) return;
+    const activeIds = getActiveTabOrder();
+    const hiddenIds = DEFAULT_TAB_IDS.filter((id) => !activeIds.includes(id));
+    const orderedAll = [...activeIds, ...hiddenIds];
+    box.innerHTML = '';
+    orderedAll.forEach((id, idx) => {
+      const meta = WS_DEFINITIONS.find((w) => w.id === id);
+      if (!meta) return;
+      const checked = activeIds.includes(id);
+      const row = document.createElement('div');
+      row.className = 'ws-arr-item';
+      row.innerHTML = `
+        <label>
+          <input type="checkbox" ${checked ? 'checked' : ''} />
+          <span>${meta.icon} ${meta.label}</span>
+        </label>
+        <div class="ws-arr-arrows">
+          <button type="button" data-dir="-1" title="前移">↑</button>
+          <button type="button" data-dir="1" title="后移">↓</button>
+        </div>
+      `;
+      row.querySelector('input').onchange = (e) => {
+        let next = getActiveTabOrder();
+        if (e.target.checked) {
+          if (!next.includes(id)) next.push(id);
+        } else {
+          if (next.length <= 1) {
+            e.target.checked = true;
+            showToast('至少保留 1 个工作区标签');
+            return;
+          }
+          next = next.filter((x) => x !== id);
+        }
+        settings.update({ workspaceTabs: next });
+        renderWorkspaceTabs();
+        renderWsArrangeList();
+        if (!next.includes(store.workspaceMode)) applyWorkspaceMode(next[0], { persist: true });
+      };
+      row.querySelectorAll('.ws-arr-arrows button').forEach((btn) => {
+        btn.onclick = () => {
+          const dir = Number(btn.dataset.dir);
+          const next = getActiveTabOrder();
+          const curIdx = next.indexOf(id);
+          if (curIdx < 0) return;
+          const swapIdx = curIdx + dir;
+          if (swapIdx < 0 || swapIdx >= next.length) return;
+          [next[curIdx], next[swapIdx]] = [next[swapIdx], next[curIdx]];
+          settings.update({ workspaceTabs: next });
+          renderWorkspaceTabs();
+          renderWsArrangeList();
+        };
+      });
+      box.appendChild(row);
+    });
+  };
+
+  const applyWorkspaceMode = (mode, { persist = true, silent = false } = {}) => {
+    const meta = WS_DEFINITIONS.find((w) => w.id === mode) || WS_DEFINITIONS[1];
+    const prevMode = store.workspaceMode;
+
+    // 记忆离开前的面板折叠状态
+    if (prevMode && prevMode !== meta.id && persist) {
+      const wsLayouts = { ...(settings.data.wsLayouts || {}) };
+      wsLayouts[prevMode] = {
+        layerCollapsed: $('layerPane')?.classList.contains('collapsed') || false,
+        inspectorCollapsed: $('inspectorPane')?.classList.contains('collapsed') || false,
+      };
+      settings.update({ wsLayouts });
+    }
+
+    store.workspaceMode = meta.id;
+    document.body.dataset.ws = meta.id;
+    if ($('wsModeHint')) $('wsModeHint').textContent = meta.hint;
+    renderWorkspaceTabs();
+
+    // 恢复目标工作区记忆的面板折叠状态（或启用最佳默认）
+    const saved = settings.data.wsLayouts?.[meta.id];
+    const targetLayerCol = saved ? !!saved.layerCollapsed : !!meta.defaults.layerCollapsed;
+    const targetInspCol = saved ? !!saved.inspectorCollapsed : !!meta.defaults.inspectorCollapsed;
+    setPanelCollapsed('layer', targetLayerCol, { save: false });
+    setPanelCollapsed('inspector', targetInspCol, { save: false });
+
+    // 按工作区上下文自动切换防误触工具与专属行动栏
+    if (meta.id === 'inspect' || meta.id === 'export') {
+      if (['paint', 'clone', 'eraser', 'restore', 'blur', 'pen', 'wand'].includes(store.tool)) {
+        setTool('hand');
+      }
+    }
+    if ($('exportDeckHud')) $('exportDeckHud').hidden = meta.id !== 'export';
+    if (meta.id === 'fx') {
+      toggleFxAnimHud(true);
+    } else if ($('fxAnimHud') && !$('fxAnimHud').hidden && prevMode === 'fx') {
+      toggleFxAnimHud(false);
+    }
+    if (meta.id === 'review') {
+      syncInspector(true);
+    }
+    if (persist) settings.update({ workspaceMode: meta.id });
+
+    requestAnimationFrame(() => {
+      engine?.resize?.();
+      engine?.requestRender?.();
+    });
+    if (!silent) showToast(`已切换至「${meta.icon} ${meta.label}」工作区`);
+  };
+
+  $('wsTabsTrack')?.querySelectorAll('.ws-tab').forEach((btn) => {
+    btn.onclick = () => applyWorkspaceMode(btn.dataset.wsTab, { persist: true });
+  });
+  $('btnArrangeWsTabs')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = $('wsArrangePopover');
+    if (!pop) return;
+    const nextHidden = !pop.hidden;
+    pop.hidden = nextHidden;
+    if (!nextHidden) renderWsArrangeList();
+  });
+  $('btnResetWsTabs')?.addEventListener('click', () => {
+    settings.update({ workspaceTabs: [...DEFAULT_TAB_IDS] });
+    renderWorkspaceTabs();
+    renderWsArrangeList();
+    showToast('已恢复默认工作区顶栏顺序');
+  });
+  window.addEventListener('pointerdown', (e) => {
+    const pop = $('wsArrangePopover');
+    if (pop && !pop.hidden && !e.target.closest('.ws-arrange-wrap')) pop.hidden = true;
+  });
+  window.__lcSwitchWorkspaceByIndex = (idx) => {
+    const activeIds = getActiveTabOrder();
+    if (idx >= 0 && idx < activeIds.length) {
+      applyWorkspaceMode(activeIds[idx], { persist: true });
+    }
+  };
+
+  // 交付打包台按钮直连
+  $('btnDeckExportPsd')?.addEventListener('click', () => $('btnExportPsd')?.click());
+  $('btnDeckExportZip')?.addEventListener('click', () => $('btnExportZip')?.click());
+  $('btnDeckQcGate')?.addEventListener('click', () => startQcGate('showcase'));
+  $('btnDeckRecord3d')?.addEventListener('click', () => startShowcase({ mode: 'stack' }));
+  $('btnDeckOpenOut')?.addEventListener('click', () => $('btnTopOpenOutputs')?.click());
+
+  // 2. SAI2 风格实时导航器小窗
+  const navCard = $('saiNavigatorCard');
+  const navCanvas = $('navMiniCanvas');
+  let lastNavGeo = null;
+  let navDragging = false;
+  const setNavCollapsed = (collapsed, save = true) => {
+    if (!navCard) return;
+    navCard.classList.toggle('is-collapsed', !!collapsed);
+    if ($('btnToggleNavBody')) $('btnToggleNavBody').textContent = collapsed ? '▸' : '▾';
+    if (save) settings.update({ showNavigator: !collapsed });
+    if (!collapsed) requestAnimationFrame(() => window.__lcRenderNavigator?.());
+  };
+  setNavCollapsed(settings.data.showNavigator === false, false);
+  $('btnToggleNavBody')?.addEventListener('click', () => {
+    setNavCollapsed(!navCard?.classList.contains('is-collapsed'), true);
+  });
+  $('btnNavFlip')?.addEventListener('click', () => {
+    store.flipX = !store.flipX;
+    syncToolbarStates();
+    engine?.requestRender();
+  });
+  $('btnNavFit')?.addEventListener('click', () => engine?.fitToViewport(48));
+  $('btnNavRotReset')?.addEventListener('click', () => {
+    store.rotation = 0;
+    syncToolbarStates();
+    engine?.requestRender();
+  });
+  $('navZoomSlider')?.addEventListener('input', (e) => {
+    const pct = Math.max(15, Math.min(400, Number(e.target.value) || 100));
+    engine?.setZoom(pct / 100);
+  });
+
+  const panFromNavPointer = (ev) => {
+    if (!navCanvas || !lastNavGeo || !store.project) return;
+    const rect = navCanvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    let artX = (mx - lastNavGeo.ox) / Math.max(0.0001, lastNavGeo.scale);
+    const artY = (my - lastNavGeo.oy) / Math.max(0.0001, lastNavGeo.scale);
+    if (store.flipX) artX = lastNavGeo.cw - artX;
+    artX = Math.max(0, Math.min(lastNavGeo.cw, artX));
+    const clampedY = Math.max(0, Math.min(lastNavGeo.ch, artY));
+    engine?.panToArtworkCenter(artX, clampedY);
+  };
+  if (navCanvas) {
+    navCanvas.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      navDragging = true;
+      navCanvas.setPointerCapture?.(ev.pointerId);
+      panFromNavPointer(ev);
+    });
+    navCanvas.addEventListener('pointermove', (ev) => {
+      if (navDragging) panFromNavPointer(ev);
+    });
+    const endNavDrag = () => { navDragging = false; };
+    navCanvas.addEventListener('pointerup', endNavDrag);
+    navCanvas.addEventListener('pointercancel', endNavDrag);
+  }
+  window.__lcRenderNavigator = () => {
+    if ($('navZoomBadge')) $('navZoomBadge').textContent = `${Math.round((store.zoom || 1) * 100)}%`;
+    if ($('navZoomSlider') && document.activeElement !== $('navZoomSlider')) {
+      $('navZoomSlider').value = String(Math.max(15, Math.min(400, Math.round((store.zoom || 1) * 100))));
+    }
+    if ($('btnNavFlip')) $('btnNavFlip').classList.toggle('active', !!store.flipX);
+    if ($('btnNavRotReset')) $('btnNavRotReset').textContent = `${Math.round(store.rotation || 0)}°`;
+    if (!navCanvas || navCard?.classList.contains('is-collapsed') || $('layerPane')?.classList.contains('collapsed')) return;
+    lastNavGeo = engine?.renderNavigator?.(navCanvas) || null;
+  };
+
+  // 3. SAI2 手抖修正 + 快捷笔刷尺寸矩阵 + 光标旁迷你笔刷浮窗
+  store.brushStabilizer = Math.max(0, Math.min(7, Number(settings.data.brushStabilizer) || 0));
+  const setBrushStabilizer = (val) => {
+    const v = Math.max(0, Math.min(7, Number(val) || 0));
+    store.brushStabilizer = v;
+    settings.update({ brushStabilizer: v });
+    syncBrushHud();
+  };
+  $('brushStabSel')?.addEventListener('change', (e) => {
+    setBrushStabilizer(e.target.value);
+    showToast(store.brushStabilizer > 0 ? `已开启 SAI 手抖修正 S-${store.brushStabilizer}` : '已关闭手抖修正');
+  });
+  document.querySelectorAll('#brushQuickSizes .sz-pill, #cbpSizeGrid button').forEach((btn) => {
+    btn.onclick = () => {
+      const sz = Math.max(2, Math.min(360, Number(btn.dataset.bsz) || 24));
+      store.brushSize = sz;
+      syncBrushHud();
+      engine?.requestRender();
+    };
+  });
+
+  const cbp = $('canvasBrushPop');
+  $('cbpSizeSlider')?.addEventListener('input', (e) => {
+    store.brushSize = Math.max(4, Math.min(360, Number(e.target.value) || 42));
+    syncBrushHud();
+    engine?.requestRender();
+  });
+  $('cbpStrSlider')?.addEventListener('input', (e) => {
+    store.brushStrength = Math.max(0.1, Math.min(1, (Number(e.target.value) || 100) / 100));
+    syncBrushHud();
+  });
+  $('cbpHardSlider')?.addEventListener('input', (e) => {
+    store.brushHardness = Math.max(0, Math.min(1, (Number(e.target.value) || 72) / 100));
+    syncBrushHud();
+  });
+  $('cbpStabSlider')?.addEventListener('input', (e) => setBrushStabilizer(e.target.value));
+
+  const openCanvasBrushPopAt = (clientX, clientY) => {
+    const vp = $('canvasViewport');
+    if (!cbp || !vp) return;
+    if (!['paint', 'clone', 'eraser', 'restore', 'blur'].includes(store.tool)) {
+      setTool('eraser');
+    }
+    syncBrushHud();
+    const rect = vp.getBoundingClientRect();
+    const popW = 228;
+    const popH = 196;
+    let left = (clientX - rect.left) + 14;
+    let top = (clientY - rect.top) - 24;
+    if (left + popW > rect.width - 8) left = Math.max(8, (clientX - rect.left) - popW - 14);
+    if (top + popH > rect.height - 8) top = Math.max(8, rect.height - popH - 8);
+    if (top < 8) top = 8;
+    cbp.style.left = `${Math.round(left)}px`;
+    cbp.style.top = `${Math.round(top)}px`;
+    cbp.hidden = false;
+  };
+  window.__lcToggleCanvasBrushPop = () => {
+    if (!cbp) return;
+    if (!cbp.hidden) {
+      cbp.hidden = true;
+      return;
+    }
+    const vp = $('canvasViewport');
+    const rect = vp?.getBoundingClientRect();
+    const cx = engine?.lastCursorScreen && rect ? rect.left + engine.lastCursorScreen.x : (rect ? rect.left + rect.width * 0.5 : 320);
+    const cy = engine?.lastCursorScreen && rect ? rect.top + engine.lastCursorScreen.y : (rect ? rect.top + rect.height * 0.45 : 240);
+    openCanvasBrushPopAt(cx, cy);
+  };
+  $('studioCanvas')?.addEventListener('contextmenu', (ev) => {
+    if (['paint', 'clone', 'eraser', 'restore', 'blur'].includes(store.tool)) {
+      ev.preventDefault();
+      openCanvasBrushPopAt(ev.clientX, ev.clientY);
+    }
+  });
+  window.addEventListener('pointerdown', (ev) => {
+    if (cbp && !cbp.hidden && !ev.target.closest('#canvasBrushPop')) {
+      cbp.hidden = true;
+    }
+  });
+
+  // 4. SAI2 底栏实时内存 + 暂存盘占用监控条（每 6 秒轻量轮询）
+  const applyBarState = (el, pct) => {
+    if (!el) return;
+    el.style.width = `${Math.max(2, Math.min(100, pct))}%`;
+    el.classList.toggle('warn', pct >= 72 && pct < 88);
+    el.classList.toggle('danger', pct >= 88);
+  };
+  const pollSystemMetrics = async () => {
+    if (document.hidden) return;
+    try {
+      const m = await API.getSystemMetrics();
+      if (!m?.ok) return;
+      const rPct = Number(m.ram_percent || 0);
+      const dPct = Number(m.disk_percent || 0);
+      applyBarState($('smRamFill'), rPct);
+      if ($('smRamVal')) $('smRamVal').textContent = `${rPct}%`;
+      applyBarState($('smDiskFill'), dPct);
+      if ($('smDiskLbl')) $('smDiskLbl').textContent = m.disk_drive ? `暂存盘 ${m.disk_drive}` : '暂存盘';
+      if ($('smDiskVal')) $('smDiskVal').textContent = `${dPct}%`;
+      if ($('sysMetricsPill')) {
+        $('sysMetricsPill').title = `内存：${m.ram_used_gb}/${m.ram_total_gb} GB (${rPct}%) · 暂存盘 (${m.disk_drive}) 剩余 ${m.disk_free_gb} GB · 点击切换暂存盘`;
+      }
+    } catch (e) {}
+  };
+  $('sysMetricsPill')?.addEventListener('click', () => {
+    openSettingsModal('storage');
+  });
+  pollSystemMetrics();
+  setInterval(pollSystemMetrics, 6000);
+
+  // 初始化恢复上次工作区模式（静默不弹 toast）
+  const savedWs = settings.data.workspaceMode || 'retouch';
+  applyWorkspaceMode(savedWs, { persist: false, silent: true });
 }
 
 init();

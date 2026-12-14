@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
   <link rel="icon" type="image/png" href="/static/img/logo.png?v=4.0" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=6.0" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=6.2" />
 </head>
-<body data-theme="dark" data-layout="ps" data-font-scale="md">
+<body data-theme="dark" data-layout="ps" data-font-scale="md" data-ws="retouch">
   <!-- 顶部非打扰式新版本更新通知横幅（检测到新版本时自动滑出） -->
   <div id="appUpdateBanner" class="app-upd-banner" hidden>
     <div class="app-upd-left">
@@ -322,6 +322,44 @@
     </div>
   </header>
 
+  <!-- Langbai × 达芬奇风格：顶部多工作区模式切换条 + 自定义排列顶栏（Alt+1~6 秒切） -->
+  <div id="workspaceTabBar" class="ws-tabbar" role="tablist" aria-label="专业工作区模式">
+    <div id="wsTabsTrack" class="ws-tabs-track">
+      <button type="button" class="ws-tab" data-ws-tab="split" role="tab" title="AI 拆层工作区：规划拆层契约、批量排队拆层、AI 助手对话与单层版本快照 (Alt+1)">
+        <span class="ws-ico">🧩</span><span>AI 拆层</span>
+      </button>
+      <button type="button" class="ws-tab active" data-ws-tab="retouch" role="tab" title="精修抠图工作区：纯正 PS/SAI 画板、实时导航器、手抖修正、钢笔魔棒补图与调色 (Alt+2)">
+        <span class="ws-ico">🖌️</span><span>精修抠图</span>
+      </button>
+      <button type="button" class="ws-tab" data-ws-tab="inspect" role="tab" title="逐层巡检工作区：防误触审图态，专注三底盲审、并排原画、分层展示、微动穿帮、重叠镜与 3D 展开 (Alt+3)">
+        <span class="ws-ico">🔍</span><span>逐层巡检</span>
+      </button>
+      <button type="button" class="ws-tab" data-ws-tab="review" role="tab" title="验收返工工作区：自动展开属性验收栏、4 步全检门禁、自动找茬定位与红笔打回返工 (Alt+4)">
+        <span class="ws-ico">✅</span><span>验收返工</span>
+      </button>
+      <button type="button" class="ws-tab" data-ws-tab="fx" role="tab" title="特效动效工作区：60fps 粒子/花瓣/圣光动画预演与透明 PNG 序列帧 / WebM 导出 (Alt+5)">
+        <span class="ws-ico">✨</span><span>特效动效</span>
+      </button>
+      <button type="button" class="ws-tab" data-ws-tab="export" role="tab" title="交付打包工作区：核对通过率、一键导出嵌套 PSD / PNG ZIP / 展示录屏与直达输出目录 (Alt+6)">
+        <span class="ws-ico">📦</span><span>交付打包</span>
+      </button>
+    </div>
+    <div class="ws-tabbar-right">
+      <span id="wsModeHint" class="ws-mode-hint">精修模式 · 按 Q 或右键画布随时唤出笔刷浮窗</span>
+      <div class="ws-arrange-wrap">
+        <button id="btnArrangeWsTabs" type="button" class="ws-arrange-btn" title="自定义显示、隐藏或调整顶部工作区顺序（类似 Langbai 排列顶栏）">⚙ 排列顶栏</button>
+        <div id="wsArrangePopover" class="ws-arrange-pop" hidden>
+          <div class="ws-arr-head">
+            <strong>自定义工作区顶栏</strong>
+            <button id="btnResetWsTabs" type="button" class="btn" style="height:22px;padding:0 7px;font-size:11px">恢复默认</button>
+          </div>
+          <div id="wsArrangeList" class="ws-arr-list"></div>
+          <div class="hint-text" style="font-size:11px;margin-top:6px">快捷键 Alt+1 ~ Alt+6 可随时切换工作区</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 主工作区（PS 布局：左竖排工具箱 + 中纯净画布 + 右图层与质检 | SAI 布局：左竖排工具箱 + 左图层 + 中画布 + 右质检） -->
   <main class="workspace">
     <!-- 专业竖排工具箱 Dock（零遮挡画布，按功能分类收纳） -->
@@ -406,6 +444,26 @@
         <span>图层</span>
       </button>
       <div class="pane-inner">
+      <!-- SAI2 风格实时导航器小窗（缩放 300% 修发丝时角落永远可见全图合体效果与当前视口框） -->
+      <div id="saiNavigatorCard" class="sai-nav-card">
+        <div class="sai-nav-head">
+          <span class="sai-nav-title">🧭 导航器</span>
+          <span id="navZoomBadge" class="mono-val" style="font-size:11px;color:var(--text-2)">100%</span>
+          <div class="sai-nav-acts">
+            <button id="btnNavFlip" type="button" class="sai-nav-mini-btn" title="水平镜像翻转画布 (F)">镜像</button>
+            <button id="btnNavFit" type="button" class="sai-nav-mini-btn" title="适配画布 (0)">适配</button>
+            <button id="btnToggleNavBody" type="button" class="sai-nav-mini-btn" title="展开/收起实时导航器">▾</button>
+          </div>
+        </div>
+        <div id="saiNavBody" class="sai-nav-body">
+          <canvas id="navMiniCanvas" class="nav-mini-canvas" title="点击或拖拽可极速移动画布视口"></canvas>
+          <div class="sai-nav-foot">
+            <input id="navZoomSlider" type="range" min="15" max="400" step="5" value="100" aria-label="导航器缩放" />
+            <button id="btnNavRotReset" type="button" class="sai-nav-mini-btn mono-val" title="点击复位画布旋转">0°</button>
+          </div>
+        </div>
+      </div>
+
       <div class="pane-card">
         <div class="pane-title-row">
           <div id="activeNodeName" class="active-node-pill">未选中图层</div>
@@ -718,9 +776,42 @@
             <input id="brushStrengthSlider" type="range" min="10" max="100" step="5" value="100" aria-label="画笔强度" />
             <span id="brushStrengthVal" class="mono-val">100%</span>
           </div>
-          <span id="brushStrokeBadge" class="hint-text">[ / ] 调大小</span>
+          <div class="brush-ctrl" title="SAI2 同款手抖修正：沿线稿修发丝/边缘时拉丝滑曲线">
+            <span>手抖</span>
+            <select id="brushStabSel" class="showcase-preset-sel" style="height:24px;padding:0 5px;font-size:11.5px" aria-label="SAI手抖修正">
+              <option value="0">关</option>
+              <option value="1">S-1</option>
+              <option value="2">S-2</option>
+              <option value="3">S-3</option>
+              <option value="4">S-4</option>
+              <option value="5">S-5</option>
+              <option value="6">S-6</option>
+              <option value="7">S-7</option>
+            </select>
+          </div>
+          <div class="sai-size-pills" id="brushQuickSizes" title="SAI2 快捷笔刷直径一键点选">
+            <button type="button" class="sz-pill" data-bsz="4">4</button>
+            <button type="button" class="sz-pill" data-bsz="10">10</button>
+            <button type="button" class="sz-pill" data-bsz="22">22</button>
+            <button type="button" class="sz-pill" data-bsz="42">42</button>
+            <button type="button" class="sz-pill" data-bsz="80">80</button>
+            <button type="button" class="sz-pill" data-bsz="150">150</button>
+          </div>
+          <span id="brushStrokeBadge" class="hint-text">[ / ] 或 Q</span>
           <button id="btnBrushSave" class="btn primary" disabled>保存到 PNG</button>
           <button id="btnBrushDiscard" class="btn" disabled>放弃</button>
+        </div>
+
+        <!-- 交付打包工作区专属行动台（切至「📦 交付打包」自动展开） -->
+        <div id="exportDeckHud" class="float-pill inspect-hud export-deck-hud" hidden>
+          <span class="brush-mode-tag">📦 交付打包台</span>
+          <span id="exportReadyBadge" class="showcase-Layer-tag">核对中...</span>
+          <span class="stat-sep">|</span>
+          <button id="btnDeckExportPsd" type="button" class="btn primary">📦 导出嵌套 PSD</button>
+          <button id="btnDeckExportZip" type="button" class="btn primary-soft">🗜️ 打包全部 PNG (ZIP)</button>
+          <button id="btnDeckQcGate" type="button" class="btn">🛡️ 交付前 4 步全检</button>
+          <button id="btnDeckRecord3d" type="button" class="btn">🎬 分层展示录屏</button>
+          <button id="btnDeckOpenOut" type="button" class="btn">📁 打开输出目录</button>
         </div>
 
         <!-- 实时非破坏调色栏 (C) -->
@@ -786,6 +877,43 @@
           <button id="btnLiveSplitStop" type="button" class="btn bad-btn" style="height:24px;padding:0 9px;font-size:11.5px">停止</button>
         </div>
         <canvas id="studioCanvas"></canvas>
+        <!-- SAI2 风格光标旁笔刷迷你浮窗（在画笔模式下右键画布或按 Q 弹出，调完自动收起） -->
+        <div id="canvasBrushPop" class="canvas-brush-pop" hidden>
+          <div class="cbp-head">
+            <strong id="cbpTitle">笔刷快捷微调</strong>
+            <span class="hint-text" style="font-size:10.5px">Q / Esc 关闭</span>
+          </div>
+          <div class="cbp-row">
+            <span>大小</span>
+            <input id="cbpSizeSlider" type="range" min="4" max="300" step="2" value="42" />
+            <span id="cbpSizeVal" class="mono-val">42px</span>
+          </div>
+          <div class="cbp-row">
+            <span>浓度</span>
+            <input id="cbpStrSlider" type="range" min="10" max="100" step="5" value="100" />
+            <span id="cbpStrVal" class="mono-val">100%</span>
+          </div>
+          <div class="cbp-row">
+            <span>硬度</span>
+            <input id="cbpHardSlider" type="range" min="0" max="100" step="5" value="72" />
+            <span id="cbpHardVal" class="mono-val">72%</span>
+          </div>
+          <div class="cbp-row">
+            <span>手抖</span>
+            <input id="cbpStabSlider" type="range" min="0" max="7" step="1" value="0" />
+            <span id="cbpStabVal" class="mono-val">关</span>
+          </div>
+          <div class="cbp-sizes" id="cbpSizeGrid">
+            <button type="button" data-bsz="2">2</button>
+            <button type="button" data-bsz="4">4</button>
+            <button type="button" data-bsz="8">8</button>
+            <button type="button" data-bsz="16">16</button>
+            <button type="button" data-bsz="28">28</button>
+            <button type="button" data-bsz="48">48</button>
+            <button type="button" data-bsz="80">80</button>
+            <button type="button" data-bsz="140">140</button>
+          </div>
+        </div>
         <div id="stage3dOverlay" class="stage-3d-overlay" hidden>
           <div id="stage3dScene" class="stage-3d-scene"></div>
           <div id="stage3dHoverTag" class="stage-3d-hover-tag" hidden>--</div>
@@ -816,6 +944,20 @@
           <button id="btnZoom250" class="btn">250%</button>
           <button id="btnZoom500" class="btn">500%</button>
         </div>
+        <!-- SAI2 风格右下角实时内存与暂存盘占用监控条（点击直达数据与存储/暂存盘设置） -->
+        <button id="sysMetricsPill" type="button" class="float-pill sys-metrics-pill" title="点击打开「设置 → 数据与存储」切换暂存盘或清理缓存">
+          <span class="sm-item">
+            <span class="sm-lbl">内存</span>
+            <span class="sm-bar"><i id="smRamFill" style="width:0%"></i></span>
+            <span id="smRamVal" class="mono-val">--%</span>
+          </span>
+          <span class="stat-sep">|</span>
+          <span class="sm-item">
+            <span id="smDiskLbl" class="sm-lbl">暂存盘</span>
+            <span class="sm-bar"><i id="smDiskFill" style="width:0%"></i></span>
+            <span id="smDiskVal" class="mono-val">--%</span>
+          </span>
+        </button>
       </div>
     </section>
 

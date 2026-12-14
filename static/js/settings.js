@@ -147,6 +147,11 @@ export const DEFAULT_SETTINGS = {
   },
   apiProfiles: [],
   activeApiProfileId: '',
+  workspaceMode: 'retouch',
+  workspaceTabs: ['split', 'retouch', 'inspect', 'review', 'fx', 'export'],
+  wsLayouts: {},
+  brushStabilizer: 0,
+  showNavigator: true,
   keymapPreset: 'sai2',
   keybindings: { ...KEYMAP_PRESETS.sai2.bindings },
   api: {
