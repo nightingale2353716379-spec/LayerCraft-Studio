@@ -510,31 +510,31 @@ export function renderLayerTree(containerEl, callbacks) {
       }
       meta.appendChild(sub);
 
-      // 实时进度条（排队中 / 拆层中 / 失败 / 返工均在图层名正下方直观展示！）
+      // 实时进度条（仅当前正在拆的层 / 失败层 / 返工层展开，排队层只用右侧「排队」小标，给图层名留足可读空间！）
       const prog = node.progress;
       const pState = prog?.state || '';
-      if (!isFolder && !node.is_original && prog && (pState === 'running' || pState === 'queued' || pState === 'error' || node.status === 'rework')) {
+      if (!isFolder && !node.is_original && prog && (pState === 'running' || pState === 'error' || node.status === 'rework')) {
         const bar = document.createElement('div');
         bar.className = `mini-prog ${pState === 'error' ? 'is-error' : ''}`;
         const pct = Math.max(4, Math.min(100, Number(prog.percent || (pState === 'error' ? 100 : 10))));
-        const stageTxt = prog.stage || (pState === 'queued' ? '排队中...' : (pState === 'error' ? '拆层失败' : '处理中...'));
+        const stageTxt = prog.stage || (pState === 'error' ? '拆层失败' : '处理中...');
         bar.innerHTML = `<div class="mini-prog-track"><div class="mini-prog-fill" style="width:${pct}%"></div></div><span></span>`;
         bar.querySelector('span').textContent = pState === 'error' ? stageTxt : `${pct}% · ${stageTxt}`;
         meta.appendChild(bar);
       }
       row.appendChild(meta);
 
-      // 右侧状态徽章（实时优先展示 拆层中 / 排队中 / 失败+重试）与微调按钮
+      // 右侧状态徽章（实时优先展示 拆层中 / 排队 / 失败+重试）与微调按钮
       const right = document.createElement('div');
       right.className = 'layer-right';
       if (!isFolder && !node.is_original) {
         const badge = document.createElement('span');
         if (pState === 'running') {
           badge.className = 'status-pill st-running';
-          badge.textContent = `拆层 ${Math.round(Number(prog.percent || 20))}%`;
+          badge.textContent = `${Math.round(Number(prog.percent || 20))}%`;
         } else if (pState === 'queued') {
           badge.className = 'status-pill st-queued';
-          badge.textContent = '排队中';
+          badge.textContent = '排队';
         } else if (pState === 'error') {
           badge.className = 'status-pill st-error';
           badge.textContent = '失败';

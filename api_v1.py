@@ -1316,7 +1316,7 @@ fetch('/api/v1/openapi.json').then(r=>r.json()).then(spec=>{
 # 4.5. AI 自动拆层执行引擎（Gemini / OpenAI Image API 直出 + 已知底色 Alpha 反解去毛边 + 外部 Agent 批量派单）
 # =============================================================================
 
-_SPLIT_JOBS_LOCK = threading.Lock()
+_SPLIT_JOBS_LOCK = threading.RLock()
 _SPLIT_JOBS: dict[str, dict[str, Any]] = {}
 
 
@@ -2306,7 +2306,8 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
                     job["error"] = f"本轮 {failed_count} 层拆层失败，请点击图层旁「↻ 重试」或检查 API 配置"
                 if qc_report:
                     job["qc_summary"] = qc_report.get("summary")
-                log(f"本轮任务结束（成功 {succeeded_count} 层 / 失败 {failed_count} 层）。")
+                job["logs"].append(f"[{time.strftime('%H:%M:%S')}] 本轮任务结束（成功 {succeeded_count} 层 / 失败 {failed_count} 层）。")
+                job["logs"] = job["logs"][-80:]
         publish_event("tree_changed", {"project_id": project_id, "reason": "split_batch_finished"})
         if qc_report:
             publish_event("qc_auto_checked", {
@@ -2482,7 +2483,9 @@ def v1_split_status(project_id: str):
         job = _SPLIT_JOBS.get(project_id)
         if not job:
             return jsonify({"ok": True, "running": False, "finished": False, "done_count": 0, "total_count": 0, "logs": []})
-        return jsonify({"ok": True, **job})
+        snap = dict(job)
+        snap["logs"] = list(job.get("logs") or [])
+    return jsonify({"ok": True, **snap})
 
 
 @v1_bp.route("/projects/<project_id>/split-cancel", methods=["POST"])

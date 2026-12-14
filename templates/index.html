@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
   <link rel="icon" type="image/png" href="/static/img/logo.png?v=4.0" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=5.3" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=5.5" />
 </head>
 <body data-theme="dark" data-layout="ps" data-font-scale="md">
   <!-- PS 风格软件顶部主菜单栏 -->
@@ -433,8 +433,7 @@
 
       <!-- 新手零拆分图层时的起拆引导卡（后台智能分析，零复制提示词） -->
       <div id="emptyProjectGuide" class="empty-guide-card" hidden>
-        <div class="eg-title">原画已导入 · 下一步开始拆图</div>
-        <div class="eg-desc">AI 在后台自动看图建立图层树，完成后直接一键开始拆层，每一层旁边实时显示进度：</div>
+        <div class="eg-title">原画已导入 · 开始拆图</div>
         <div class="eg-actions">
           <button id="btnGuideAiPlan" class="btn primary">✨ AI 后台智能分析并规划图层</button>
           <button id="btnGuidePlan" class="btn primary-soft">📋 选用预设拆层模板（免额度）</button>
@@ -1270,10 +1269,9 @@
         </div>
         <div class="planner-ai-bar" style="margin-bottom:10px">
           <div>
-            <strong>✨ AI 视觉后台自动分析（推荐 · 零复制指令）</strong>
-            <div class="hint-text">在后台自动识别画面前景、人物五官、发丝与背景层次，直接生成专属真剥洋葱图层树</div>
+            <strong>✨ AI 视觉智能规划</strong>
           </div>
-          <button id="btnPlanByAiVision" class="btn primary" style="flex-shrink:0">✨ 开始后台分析</button>
+          <button id="btnPlanByAiVision" class="btn primary" style="flex-shrink:0">✨ 开始分析</button>
         </div>
         <div id="plannerAiProgBox" class="planner-ai-prog" hidden>
           <div class="planner-ai-prog-head">
@@ -1283,7 +1281,7 @@
           <div class="planner-ai-prog-track"><div id="plannerAiProgFill" class="planner-ai-prog-fill"></div></div>
         </div>
         <div id="plannerAiErrBox" class="planner-ai-err" hidden></div>
-        <div class="hint-text" style="margin:8px 0 4px">或者直接套用一套零额度预设模板，随后可双击图层名自由增改：</div>
+        <div class="hint-text" style="margin:8px 0 4px">预设模板（可双击图层名自由增改）：</div>
         <div id="plannerTemplateList" class="planner-tpl-list"></div>
         <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
           <button id="btnPlannerStartPen" class="btn">跳过模板 · 直接钢笔 (P) 手工起抠</button>
@@ -1639,6 +1637,6 @@
   <!-- 小眼睛右键快捷菜单 -->
   <div id="eyeContextMenu" class="ctx-menu" role="menu" hidden></div>
 
-  <script type="module" src="/static/js/app.js?v=5.3"></script>
+  <script type="module" src="/static/js/app.js?v=5.5"></script>
 </body>
 </html>

@@ -4489,17 +4489,18 @@ function bindUiEvents() {
       const doneN = Number(st.done_count || 0);
       const totN = Math.max(1, Number(st.total_count || 1));
       const curLayerPct = Number(st.current_layer_percent || 20);
-      const overallPct = Math.min(99, Math.max(6, Math.round(((doneN + curLayerPct / 100) / totN) * 100)));
+      const overallPct = Math.min(99, Math.max(4, Math.round(((doneN + curLayerPct / 100) / totN) * 100)));
+      const remainN = Math.max(0, totN - doneN - 1);
       const curName = st.current_layer_name || st.current_layer_id || '...';
       const curStage = st.current_layer_stage ? ` · ${st.current_layer_stage}` : '';
 
       if (btnMain) {
         btnMain.classList.add('is-running');
-        btnMain.textContent = `⚡ 拆层中 ${doneN}/${totN}...`;
+        btnMain.textContent = `⚡ 拆层中 ${doneN}/${totN}`;
       }
       if (liveHud) {
         liveHud.hidden = false;
-        if ($('liveSplitText')) $('liveSplitText').textContent = `⚡ 后台拆层 ${doneN}/${totN} · ${curName} (${curLayerPct}%)${curStage}`;
+        if ($('liveSplitText')) $('liveSplitText').textContent = `⚡ 总进度 ${doneN}/${totN} (${overallPct}%) · 正在拆：${curName}${curStage}${remainN > 0 ? ` · 剩余排队 ${remainN} 层` : ''}`;
         if ($('liveSplitFill')) $('liveSplitFill').style.width = `${overallPct}%`;
       }
       if (progBox) progBox.hidden = false;
@@ -4564,14 +4565,21 @@ function bindUiEvents() {
       renderSplitJobStatus(st);
       if (st.running) {
         clearTimeout(splitPollTimer);
-        splitPollTimer = setTimeout(pollSplitStatusOnce, 1800);
+        splitPollTimer = setTimeout(pollSplitStatusOnce, 1600);
       } else if (st.finished) {
         clearTimeout(splitPollTimer);
         splitPollTimer = null;
         await loadProject({ isRefresh: false });
       }
-    } catch (e) {}
+    } catch (e) {
+      // 偶发网络抖动绝不中断轮询，2.5 秒后自动续轮防止顶部进度条假死！
+      if ($('liveSplitHud') && !$('liveSplitHud').hidden) {
+        clearTimeout(splitPollTimer);
+        splitPollTimer = setTimeout(pollSplitStatusOnce, 2500);
+      }
+    }
   }
+  window.__lcPollSplitStatus = pollSplitStatusOnce;
 
   function openSplitRunModal(opts = {}) {
     const modal = $('splitRunModal');
@@ -5018,6 +5026,8 @@ async function init() {
 
   await loadProjectsList();
   await loadProject({ isRefresh: false, fit: true });
+  // 刷新页面后自动探测是否仍有后台拆层排队任务在跑，若有立即恢复顶部横贯总进度条！
+  window.__lcPollSplitStatus?.();
 
   // 记住刷新前所在视图：首次运行或 0 工程新用户始终进 PS 风格主页；老用户主页刷新留主页、工程刷新留工程！
   try {
@@ -5068,7 +5078,11 @@ async function init() {
         renderLayerTree($('layerTree'), treeCallbacks);
         if (store.selectedId === ev.layer_id) syncInspector(false);
       }
+      if ($('liveSplitHud') && !$('liveSplitHud').hidden) window.__lcPollSplitStatus?.();
       return;
+    }
+    if (ev.reason === 'split_batch_finished' || ev.reason === 'split_done' || ev.reason === 'split_error') {
+      window.__lcPollSplitStatus?.();
     }
     // 其余增量事件拉取一次轻量元数据并仅重解码发生 mtime 变化的单层
     loadProject({ isRefresh: true });

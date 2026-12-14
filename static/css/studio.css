@@ -2803,32 +2803,31 @@ body[data-theme="sai"] .hero-pill.hero-chat.active {
   box-shadow: 0 2px 10px rgba(124, 58, 237, 0.35);
 }
 
-/* v5.0 非阻塞画布顶部后台拆层进度浮条 + 逐层实时状态微标 + 后台智能规划进度条 */
+/* v5.5 顶部横贯式总进度条（紧贴画布顶缘，展示 总进度 X/N + 百分比 + 剩余排队 + 当前层 + 日志/停止） */
 .live-split-hud {
   position: absolute;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: 8px;
+  left: 14px;
+  right: 14px;
   z-index: 26;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 12px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+  padding: 7px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
   backdrop-filter: blur(10px);
   border: 1.5px solid var(--accent);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-  max-width: min(760px, 92%);
-  font-size: 12px;
-  color: var(--text);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  font-size: 12.5px;
+  color: var(--text-1);
 }
 .live-split-hud[hidden] {
   display: none !important;
 }
 .live-split-dot {
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
@@ -2840,24 +2839,26 @@ body[data-theme="sai"] .hero-pill.hero-chat.active {
   50% { transform: scale(1.28); opacity: 0.55; }
 }
 .live-split-track {
-  width: 110px;
-  height: 6px;
+  flex: 1 1 160px;
+  min-width: 110px;
+  height: 8px;
   border-radius: 999px;
   background: var(--bg-subtle);
+  border: 1px solid var(--border);
   overflow: hidden;
-  flex-shrink: 0;
 }
 .live-split-fill {
   height: 100%;
-  width: 8%;
-  background: linear-gradient(90deg, var(--accent), #a855f7);
-  transition: width 0.25s ease;
+  width: 4%;
+  background: linear-gradient(90deg, var(--accent), #8b5cf6);
+  transition: width 0.3s ease;
 }
 .live-split-text {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-weight: 600;
+  font-weight: 700;
+  max-width: 56%;
 }
 .status-pill.st-running {
   background: rgba(124, 58, 237, 0.18);
@@ -2945,7 +2946,16 @@ body[data-theme="sai"] .status-pill.st-queued {
 }
 .layer-right {
   flex-shrink: 0;
-  max-width: 108px;
+  max-width: 96px;
+}
+.layer-thumb {
+  width: 30px;
+  height: 30px;
+}
+.status-pill {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 .eg-actions .btn,
 .inspector-body .btn {
