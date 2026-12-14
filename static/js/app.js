@@ -5571,6 +5571,9 @@ async function init() {
     }
   } catch (e) {}
 
+  // 首屏工程与界面全部挂载完毕，平滑淡出启动加载界面
+  window.__dismissBootSplash?.('准备就绪');
+
   // 首次使用仅自动弹出 1 次：弹出的瞬间即刻持久化 onboardingDone=true，无论跳过、完成、点空白还是直接关窗都绝不再重复打扰！
   try {
     if (!settings.data.onboardingDone && !localStorage.getItem('lc_onboarding_done')) {
