@@ -124,6 +124,7 @@ export const DEFAULT_SETTINGS = {
   uiLayout: 'ps',
   uiFontScale: 'md',
   quality: '2k',
+  customPreviewPx: 2200,
   maxImportPixels: 3840,
   onboardingDone: false,
   checkerSize: 16,

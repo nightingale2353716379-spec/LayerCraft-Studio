@@ -172,6 +172,25 @@ function applyUiLayout(layout) {
 const UI_SCALE_ORDER = ['sm', 'md', 'lg', 'xl'];
 const UI_SCALE_LABEL = { sm: '紧凑', md: '标准', lg: '大号', xl: '超大' };
 
+function resolvePreviewQuality(cfg = settings.data) {
+  const q = String(cfg?.quality || '2k');
+  if (q === 'custom') {
+    const px = Math.max(512, Math.min(8192, Number(cfg?.customPreviewPx) || 2200));
+    return String(px);
+  }
+  return q;
+}
+
+function formatQualityBadgeLabel(cfg = settings.data) {
+  const q = String(cfg?.quality || '2k');
+  if (q === '1440') return '1080p';
+  if (q === '2k') return '2K';
+  if (q === '3072') return '3K';
+  if (q === '3840') return '4K';
+  if (q === 'custom') return `${Math.max(512, Math.min(8192, Number(cfg?.customPreviewPx) || 2200))}px`;
+  return '2K';
+}
+
 function applySettingsToDom(cfg) {
   document.body.dataset.theme = cfg.theme || 'dark';
   const fs = cfg.uiFontScale || 'md';
@@ -182,11 +201,19 @@ function applySettingsToDom(cfg) {
   }
   setTimeout(() => { engine?.resize?.(); engine?.requestRender?.(); }, 60);
   document.body.classList.toggle('reduced-motion', !!cfg.reducedMotion);
-  $('btnQuality2k')?.classList.toggle('active', cfg.quality !== 'full');
+  const b2k = $('btnQuality2k');
+  if (b2k) {
+    b2k.classList.toggle('active', cfg.quality !== 'full');
+    b2k.textContent = formatQualityBadgeLabel(cfg);
+  }
   $('btnQualityFull')?.classList.toggle('active', cfg.quality === 'full');
   $('btnPixelated')?.classList.toggle('active', !!cfg.pixelated);
   if ($('newProjMaxPxSel') && cfg.maxImportPixels !== undefined) {
-    $('newProjMaxPxSel').value = String(cfg.maxImportPixels);
+    const sel = $('newProjMaxPxSel');
+    const vStr = String(cfg.maxImportPixels);
+    if ([...sel.options].some((o) => o.value === vStr)) {
+      sel.value = vStr;
+    }
   }
   const qcMenuBtn = $('menuToggleQcGate');
   if (qcMenuBtn) {
@@ -2255,7 +2282,7 @@ async function loadProject({ isRefresh = false, fit = false } = {}) {
       store.selectedId = first?.id || null;
     }
     engine.clearProjectBitmaps();
-    engine.syncBitmaps(proj, settings.data.quality);
+    engine.syncBitmaps(proj, resolvePreviewQuality(settings.data));
     engine.fitToViewport(48);
   } else if (changed) {
     const updatedNames = [];
@@ -2267,7 +2294,7 @@ async function loadProject({ isRefresh = false, fit = false } = {}) {
       if (mChg || sChg) updatedNames.push(l.name);
     }
     if (isRefresh && updatedNames.length > 0) showUpdateBanner(updatedNames);
-    engine.syncBitmaps(proj, settings.data.quality);
+    engine.syncBitmaps(proj, resolvePreviewQuality(settings.data));
   }
 
   if (fit) engine.fitToViewport(48);
@@ -2380,8 +2407,22 @@ function renderSettingsModal() {
   $('setThemeSelect').value = cfg.theme || 'dark';
   if ($('setLayoutSelect')) $('setLayoutSelect').value = cfg.uiLayout || store.uiLayout || 'ps';
   if ($('setFontScaleSelect')) $('setFontScaleSelect').value = cfg.uiFontScale || 'md';
-  $('setQualitySelect').value = cfg.quality || '2k';
-  if ($('setMaxImportSelect')) $('setMaxImportSelect').value = String(cfg.maxImportPixels ?? 3840);
+  const qVal = cfg.quality || '2k';
+  const knownQ = ['1440', '2k', '3072', '3840', 'full', 'custom'];
+  $('setQualitySelect').value = knownQ.includes(qVal) ? qVal : 'custom';
+  if ($('setQualityCustomPx')) {
+    $('setQualityCustomPx').value = String(Number(cfg.customPreviewPx) || (knownQ.includes(qVal) ? 2200 : Number(qVal) || 2200));
+  }
+  if ($('setQualityCustomWrap')) {
+    $('setQualityCustomWrap').hidden = $('setQualitySelect').value !== 'custom';
+  }
+  if ($('setMaxImportSelect')) {
+    const mp = Number(cfg.maxImportPixels ?? 3840);
+    const knownMp = [2560, 3840, 5440, 0];
+    $('setMaxImportSelect').value = knownMp.includes(mp) ? String(mp) : 'custom';
+    if ($('setMaxImportCustomPx')) $('setMaxImportCustomPx').value = String(mp > 0 ? mp : 3840);
+    if ($('setMaxImportCustomWrap')) $('setMaxImportCustomWrap').hidden = $('setMaxImportSelect').value !== 'custom';
+  }
   $('setCheckerSelect').value = String(cfg.checkerSize);
   $('setPixelated').checked = !!cfg.pixelated;
   $('setReducedMotion').checked = !!cfg.reducedMotion;
@@ -2686,7 +2727,13 @@ function bindUiEvents() {
   $('btnLayoutPs').onclick = () => { applyUiLayout('ps'); showToast('已切换为 Photoshop 布局：左竖排工具箱 · 中 100% 纯净画布 · 右图层与质检'); };
   $('btnLayoutSai').onclick = () => { applyUiLayout('sai'); showToast('已切换为 SAI2 布局：左工具箱 + 左图层树 · 中 100% 纯净画布 · 右质检'); };
 
-  $('btnQuality2k').onclick = () => { settings.update({ quality: '2k' }); engine.syncBitmaps(store.project, '2k'); showToast('2K 流畅预览'); };
+  $('btnQuality2k').onclick = () => {
+    const target = settings.data.quality === 'full' ? '2k' : settings.data.quality;
+    settings.update({ quality: target });
+    const rq = resolvePreviewQuality(settings.data);
+    engine.syncBitmaps(store.project, rq);
+    showToast(`已切至流畅预览 (${formatQualityBadgeLabel(settings.data)})`);
+  };
   $('btnQualityFull').onclick = () => { settings.update({ quality: 'full' }); engine.syncBitmaps(store.project, 'full'); showToast('原始 1:1 像素模式'); };
   $('btnThemeQuick').onclick = () => {
     const order = ['light', 'dark', 'sai'];
@@ -2743,8 +2790,26 @@ function bindUiEvents() {
   }
   if ($('setMaxImportSelect')) {
     $('setMaxImportSelect').onchange = (e) => {
-      settings.update({ maxImportPixels: Number(e.target.value) || 0 });
-      showToast('已更新导入原图最大像素上限');
+      const val = e.target.value;
+      const wrap = $('setMaxImportCustomWrap');
+      if (val === 'custom') {
+        if (wrap) wrap.hidden = false;
+        const cpx = Math.max(512, Math.min(16384, Number($('setMaxImportCustomPx')?.value) || 3840));
+        settings.update({ maxImportPixels: cpx });
+        showToast(`已启用自定义导入像素上限：${cpx}px`);
+      } else {
+        if (wrap) wrap.hidden = true;
+        settings.update({ maxImportPixels: Number(val) || 0 });
+        showToast('已更新导入原图最大像素上限');
+      }
+    };
+  }
+  if ($('setMaxImportCustomPx')) {
+    $('setMaxImportCustomPx').onchange = (e) => {
+      const cpx = Math.max(512, Math.min(16384, Number(e.target.value) || 3840));
+      e.target.value = String(cpx);
+      settings.update({ maxImportPixels: cpx });
+      showToast(`导入原图最大像素上限已设为 ${cpx}px`);
     };
   }
   if ($('btnOpenSetupFromSettings')) {
@@ -2753,7 +2818,34 @@ function bindUiEvents() {
       openSetupWizard();
     };
   }
-  $('setQualitySelect').onchange = (e) => { settings.update({ quality: e.target.value }); engine.syncBitmaps(store.project, e.target.value); };
+  $('setQualitySelect').onchange = (e) => {
+    const val = e.target.value;
+    const wrap = $('setQualityCustomWrap');
+    if (val === 'custom') {
+      if (wrap) wrap.hidden = false;
+      const cpx = Math.max(512, Math.min(8192, Number($('setQualityCustomPx')?.value) || settings.data.customPreviewPx || 2200));
+      settings.update({ quality: 'custom', customPreviewPx: cpx });
+      engine.syncBitmaps(store.project, String(cpx));
+      showToast(`画布预览精度已设为自定义 ${cpx}px`);
+    } else {
+      if (wrap) wrap.hidden = true;
+      settings.update({ quality: val });
+      engine.syncBitmaps(store.project, val);
+      showToast(`画布预览精度已切换为 ${formatQualityBadgeLabel(settings.data)}`);
+    }
+  };
+  if ($('setQualityCustomPx')) {
+    $('setQualityCustomPx').onchange = (e) => {
+      const cpx = Math.max(512, Math.min(8192, Number(e.target.value) || 2200));
+      e.target.value = String(cpx);
+      settings.update({ quality: 'custom', customPreviewPx: cpx });
+      engine.syncBitmaps(store.project, String(cpx));
+      showToast(`自定义画布预览精度已更新为 ${cpx}px`);
+    };
+  }
+  if ($('btnCheckUpdateManual')) {
+    $('btnCheckUpdateManual').onclick = () => window.__lcCheckAppUpdate?.({ manual: true });
+  }
   $('setCheckerSelect').onchange = (e) => settings.update({ checkerSize: Number(e.target.value) });
   $('setPixelated').onchange = (e) => settings.update({ pixelated: e.target.checked });
   $('setReducedMotion').onchange = (e) => settings.update({ reducedMotion: e.target.checked });
@@ -5089,6 +5181,90 @@ async function init() {
     // 其余增量事件拉取一次轻量元数据并仅重解码发生 mtime 变化的单层
     loadProject({ isRefresh: true });
   });
+
+  // 自动更新检测弹窗逻辑（启动静默检查一次 + 设置页手动检查）
+  let pendingUpdateInfo = null;
+  let updPollTimer = null;
+  const openUpdateModal = (info) => {
+    pendingUpdateInfo = info;
+    if ($('updNewVerTag')) $('updNewVerTag').textContent = `v${info.latest_version}`;
+    if ($('updVerMeta')) {
+      const sz = info.asset_size_mb ? ` · 更新包 ${info.asset_size_mb} MB` : '';
+      $('updVerMeta').textContent = `当前版本：v${info.current_version} → 最新版本：v${info.latest_version}${sz}`;
+    }
+    if ($('updChangelog')) $('updChangelog').textContent = info.changelog || '本次更新包含性能优化与体验修复。';
+    if ($('btnUpdateOpenGh')) $('btnUpdateOpenGh').href = info.html_url || 'https://github.com/nightingale2353716379-spec/LayerCraft-Studio/releases';
+    if ($('btnUpdateNow')) {
+      $('btnUpdateNow').disabled = !info.download_url;
+      $('btnUpdateNow').textContent = info.download_url ? '⚡ 立即下载并更新' : '暂无可直连更新包';
+    }
+    if ($('updProgressWrap')) $('updProgressWrap').hidden = true;
+    if ($('appUpdateModal')) $('appUpdateModal').hidden = false;
+  };
+  const closeUpdateModal = () => {
+    if ($('appUpdateModal')) $('appUpdateModal').hidden = true;
+  };
+  $('btnCloseUpdateModal')?.addEventListener('click', closeUpdateModal);
+  $('btnUpdateLater')?.addEventListener('click', closeUpdateModal);
+  $('btnUpdateNow')?.addEventListener('click', async () => {
+    if (!pendingUpdateInfo?.download_url) return;
+    $('btnUpdateNow').disabled = true;
+    $('btnUpdateNow').textContent = '正在下载更新...';
+    if ($('updProgressWrap')) $('updProgressWrap').hidden = false;
+    try {
+      const res = await API.startAppUpdate(pendingUpdateInfo.download_url, pendingUpdateInfo.latest_version);
+      if (!res.ok) throw new Error(res.error || '启动更新失败');
+      clearInterval(updPollTimer);
+      updPollTimer = setInterval(async () => {
+        try {
+          const st = await API.getAppUpdateStatus();
+          const pct = Number(st.progress || 0);
+          if ($('updProgressBar')) $('updProgressBar').style.width = `${pct}%`;
+          if ($('updProgressPct')) $('updProgressPct').textContent = `${pct}%`;
+          if ($('updProgressText')) $('updProgressText').textContent = st.message || '正在更新...';
+          if (st.status === 'error') {
+            clearInterval(updPollTimer);
+            $('btnUpdateNow').disabled = false;
+            $('btnUpdateNow').textContent = '重试下载更新';
+            showToast(`更新失败：${st.error || '网络异常'}`);
+          } else if (pct >= 100) {
+            clearInterval(updPollTimer);
+            showToast('更新包就绪，软件将在 3 秒后自动重启！');
+            setTimeout(() => window.location.reload(), 4500);
+          }
+        } catch (e) {
+          // 后端重启中短暂断开属于正常现象，自动轮询刷新
+          clearInterval(updPollTimer);
+          if ($('updProgressText')) $('updProgressText').textContent = '新版本正在重启，马上自动刷新页面...';
+          setTimeout(() => window.location.reload(), 3800);
+        }
+      }, 650);
+    } catch (err) {
+      $('btnUpdateNow').disabled = false;
+      $('btnUpdateNow').textContent = '重试下载更新';
+      showToast(`更新启动失败：${err.message}`);
+    }
+  });
+  window.__lcCheckAppUpdate = async ({ manual = false } = {}) => {
+    try {
+      const info = await API.checkAppUpdate();
+      if ($('setVersionDesc') && info.current_version) {
+        $('setVersionDesc').textContent = `当前版本：v${info.current_version}（自动检测 GitHub 最新版，更新保留工程与 API 配置）`;
+      }
+      if (!info.ok) {
+        if (manual) showToast(info.error || '检查更新失败，请检查网络连接');
+        return;
+      }
+      if (info.has_update) {
+        openUpdateModal(info);
+      } else if (manual) {
+        showToast(`✅ 当前已是最新版本 (v${info.current_version})`);
+      }
+    } catch (e) {
+      if (manual) showToast('检查更新失败，请稍后重试');
+    }
+  };
+  setTimeout(() => window.__lcCheckAppUpdate({ manual: false }), 2800);
 
   // 低频兜底检查（仅用于外部脚本直接改 contract.json 未走 HTTP 的场景；绝不销毁已有 ImageBitmap！）
   setInterval(() => loadProject({ isRefresh: true }), 5000);

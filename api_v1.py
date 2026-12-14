@@ -14,6 +14,7 @@ import os
 import queue
 import re
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -30,16 +31,20 @@ _SUBSCRIBERS: set[queue.Queue] = set()
 _SUB_LOCK = threading.Lock()
 _SETTINGS_LOCK = threading.RLock()
 
-_API_THIS_DIR = Path(__file__).resolve().parent
-_API_BASE_DIR = _API_THIS_DIR.parent if _API_THIS_DIR.name == "_lc_core" else _API_THIS_DIR
+if getattr(sys, "frozen", False):
+    _API_BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    _API_THIS_DIR = Path(__file__).resolve().parent
+    _API_BASE_DIR = _API_THIS_DIR.parent if _API_THIS_DIR.name == "_lc_core" else _API_THIS_DIR
 SETTINGS_PATH = _API_BASE_DIR / "user_settings.json"
 
 DEFAULT_USER_SETTINGS: dict[str, Any] = {
     "theme": "dark",                # light (柔白 Studio) | dark (专业暗灰) | sai (经典 SAI2)
     "uiLayout": "ps",               # ps (Photoshop 布局) | sai (SAI2 布局)
     "uiFontScale": "md",            # sm | md | lg | xl
-    "quality": "2k",                # 2k | full
-    "maxImportPixels": 3840,        # 2560 (2K) | 3840 (4K推荐) | 5440 (5K) | 0 (不限制)
+    "quality": "2k",                # 1440 | 2k | 3072 | 3840 | full | custom
+    "customPreviewPx": 2200,        # 自定义画布预览长边像素 (512..8192)
+    "maxImportPixels": 3840,        # 2560 (2K) | 3840 (4K推荐) | 5440 (5K) | 0 (不限制) | 自定义像素
     "onboardingDone": False,
     "checkerSize": 16,              # 8 | 16 | 24
     "pixelated": False,
@@ -2885,3 +2890,229 @@ def v1_download_fx_export(project_id: str, filename: str):
     if not target.exists():
         return jsonify({"ok": False, "error": "Export file not found"}), 404
     return send_file(target, as_attachment=True, download_name=safe_name)
+
+
+# ============================================================================
+# 自动更新系统（GitHub Releases 检测 + 保留用户工程/配置的静默热更新）
+# ============================================================================
+APP_VERSION = "0.1.1-beta"
+GITHUB_REPO = "nightingale2353716379-spec/LayerCraft-Studio"
+_UPDATE_LOCK = threading.RLock()
+_UPDATE_STATE: dict[str, Any] = {
+    "status": "idle",        # idle | downloading | extracting | applying | error
+    "progress": 0,
+    "message": "",
+    "error": None,
+    "target_version": "",
+}
+
+
+def _parse_semver_tuple(tag: str) -> tuple[int, int, int, int, str]:
+    """将 v0.1.1-beta / 0.2.0 等标签解析为可比较元组（正式版 > beta 预发布版）。"""
+    s = (tag or "").strip().lstrip("vV")
+    m = re.match(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.](.+))?$", s)
+    if not m:
+        return (0, 0, 0, 0, s)
+    maj = int(m.group(1) or 0)
+    mn = int(m.group(2) or 0)
+    pat = int(m.group(3) or 0)
+    pre = (m.group(4) or "").strip().lower()
+    is_stable = 1 if not pre else 0
+    return (maj, mn, pat, is_stable, pre)
+
+
+def _pick_best_release_asset(assets: list[dict], prefer_exe_bundle: bool) -> dict | None:
+    """优先匹配 Windows 绿色免环境包（Portable / Win64），其次匹配任意 .zip 发布包。"""
+    zips = [a for a in (assets or []) if str(a.get("name", "")).lower().endswith(".zip")]
+    if not zips:
+        return None
+    if prefer_exe_bundle:
+        for a in zips:
+            nm = str(a.get("name", "")).lower()
+            if any(k in nm for k in ("portable", "win64", "exe", "desktop", "standalone")):
+                return a
+    return zips[0]
+
+
+@v1_bp.route("/update/check", methods=["GET"])
+def v1_check_update():
+    """检查 GitHub Releases 最新版本（含 Pre-release），5 秒超时绝不阻塞启动。"""
+    import urllib.request
+    is_frozen = bool(getattr(sys, "frozen", False))
+    api_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=8"
+    try:
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": f"LayerCraft-Studio/{APP_VERSION}",
+            },
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            releases = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if not isinstance(releases, list) or not releases:
+            return jsonify({
+                "ok": True,
+                "current_version": APP_VERSION,
+                "latest_version": APP_VERSION,
+                "has_update": False,
+                "is_frozen": is_frozen,
+            })
+
+        # 过滤草稿，按版本号取最高的一版
+        valid = [r for r in releases if not r.get("draft")]
+        valid.sort(key=lambda r: _parse_semver_tuple(str(r.get("tag_name") or "")), reverse=True)
+        latest = valid[0] if valid else releases[0]
+        latest_tag = str(latest.get("tag_name") or "").strip()
+        has_update = _parse_semver_tuple(latest_tag) > _parse_semver_tuple(APP_VERSION)
+        asset = _pick_best_release_asset(latest.get("assets") or [], prefer_exe_bundle=is_frozen)
+        return jsonify({
+            "ok": True,
+            "current_version": APP_VERSION,
+            "latest_version": latest_tag.lstrip("vV") or APP_VERSION,
+            "tag_name": latest_tag,
+            "release_name": latest.get("name") or latest_tag,
+            "changelog": (latest.get("body") or "").strip()[:2400],
+            "html_url": latest.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases",
+            "download_url": (asset or {}).get("browser_download_url") or "",
+            "asset_name": (asset or {}).get("name") or "",
+            "asset_size_mb": round(((asset or {}).get("size") or 0) / (1024 * 1024), 2),
+            "has_update": has_update,
+            "is_frozen": is_frozen,
+        })
+    except Exception as exc:
+        return jsonify({
+            "ok": False,
+            "current_version": APP_VERSION,
+            "has_update": False,
+            "is_frozen": is_frozen,
+            "error": f"检查更新失败（可稍后重试或前往 GitHub 查看）：{exc}",
+        })
+
+
+@v1_bp.route("/update/status", methods=["GET"])
+def v1_update_status():
+    with _UPDATE_LOCK:
+        return jsonify({"ok": True, **_UPDATE_STATE})
+
+
+@v1_bp.route("/update/apply", methods=["POST"])
+def v1_apply_update():
+    """后台下载新版本 ZIP，校验完整性后生成自更新替换脚本（100% 保留 outputs/ 与 user_settings.json）并自动重启。"""
+    import subprocess
+    import urllib.request
+    import zipfile
+
+    payload = request.get_json(force=True) or {}
+    download_url = str(payload.get("download_url") or "").strip()
+    target_ver = str(payload.get("version") or "").strip()
+    if not download_url.startswith("https://github.com/") and not download_url.startswith("https://objects.githubusercontent.com/") and not download_url.startswith("https://release-assets.githubusercontent.com/"):
+        return jsonify({"ok": False, "error": "仅允许从官方 GitHub Releases 域名下载更新包"}), 400
+
+    with _UPDATE_LOCK:
+        if _UPDATE_STATE["status"] in ("downloading", "extracting", "applying"):
+            return jsonify({"ok": False, "error": "当前已有更新任务正在进行中"}), 409
+        _UPDATE_STATE.update({
+            "status": "downloading",
+            "progress": 2,
+            "message": "正在连接 GitHub 下载新版本...",
+            "error": None,
+            "target_version": target_ver,
+        })
+
+    app_dir = _API_BASE_DIR
+    is_frozen = bool(getattr(sys, "frozen", False))
+    cur_exe = Path(sys.executable).resolve()
+
+    def _worker():
+        upd_root = app_dir / "_update_tmp"
+        try:
+            if upd_root.exists():
+                shutil.rmtree(upd_root, ignore_errors=True)
+            upd_root.mkdir(parents=True, exist_ok=True)
+            zip_dst = upd_root / "release.zip"
+
+            req = urllib.request.Request(
+                download_url,
+                headers={"User-Agent": f"LayerCraft-Studio/{APP_VERSION}"},
+            )
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                total = int(resp.headers.get("Content-Length") or 0)
+                done = 0
+                with open(zip_dst, "wb") as fp:
+                    while True:
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        fp.write(chunk)
+                        done += len(chunk)
+                        if total > 0:
+                            pct = min(82, max(3, int(done * 82 / total)))
+                            mb_done = done / (1024 * 1024)
+                            mb_tot = total / (1024 * 1024)
+                            with _UPDATE_LOCK:
+                                _UPDATE_STATE["progress"] = pct
+                                _UPDATE_STATE["message"] = f"正在下载更新包 ({mb_done:.1f} / {mb_tot:.1f} MB)..."
+
+            with _UPDATE_LOCK:
+                _UPDATE_STATE["status"] = "extracting"
+                _UPDATE_STATE["progress"] = 86
+                _UPDATE_STATE["message"] = "正在校验并解压更新包..."
+
+            ext_dir = upd_root / "extracted"
+            ext_dir.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(zip_dst, "r") as zf:
+                bad = zf.testzip()
+                if bad is not None:
+                    raise RuntimeError(f"更新包校验损坏：{bad}")
+                zf.extractall(ext_dir)
+
+            # 若压缩包内含单层顶目录（如 LayerCraft_Studio_v0.2.0/），自动定位真正内容根
+            top_items = [p for p in ext_dir.iterdir() if p.name != "__MACOSX"]
+            src_root = top_items[0] if (len(top_items) == 1 and top_items[0].is_dir()) else ext_dir
+
+            with _UPDATE_LOCK:
+                _UPDATE_STATE["status"] = "applying"
+                _UPDATE_STATE["progress"] = 95
+                _UPDATE_STATE["message"] = "更新包就绪，即将自动替换文件并重启软件..."
+
+            # 生成 Windows 自替换重启脚本：等待主进程退出 → robocopy 覆盖软件文件（严格排除 outputs / user_settings.json / _update_tmp）→ 自动拉起新版！
+            if os.name == "nt":
+                relaunch = f'start "" "{cur_exe}"' if is_frozen else f'start "" "{app_dir / "start_studio.bat"}"'
+                bat_path = upd_root / "apply_update.bat"
+                bat_text = (
+                    "@echo off\r\n"
+                    "chcp 65001 >nul\r\n"
+                    "timeout /t 2 /nobreak >nul\r\n"
+                    f'robocopy "{src_root}" "{app_dir}" /E /IS /IT /XD outputs .preview_cache _update_tmp .venv .git /XF user_settings.json >nul\r\n'
+                    f"{relaunch}\r\n"
+                    "timeout /t 2 /nobreak >nul\r\n"
+                    f'rmdir /s /q "{upd_root}" >nul 2>nul\r\n'
+                )
+                bat_path.write_bytes(bat_text.encode("utf-8"))
+
+                with _UPDATE_LOCK:
+                    _UPDATE_STATE["progress"] = 100
+                    _UPDATE_STATE["message"] = "正在重启以应用新版本，请稍候 3 秒..."
+
+                time.sleep(0.8)
+                subprocess.Popen(
+                    ["cmd.exe", "/c", str(bat_path)],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0),
+                    close_fds=True,
+                )
+                time.sleep(0.4)
+                os._exit(0)
+            else:
+                with _UPDATE_LOCK:
+                    _UPDATE_STATE["status"] = "error"
+                    _UPDATE_STATE["error"] = "当前自动替换脚本仅支持 Windows，请手动解压覆盖。"
+        except Exception as exc:
+            with _UPDATE_LOCK:
+                _UPDATE_STATE["status"] = "error"
+                _UPDATE_STATE["error"] = str(exc)
+                _UPDATE_STATE["message"] = f"更新失败：{exc}"
+
+    threading.Thread(target=_worker, daemon=True, name="lc-auto-updater").start()
+    return jsonify({"ok": True, "status": "downloading"})

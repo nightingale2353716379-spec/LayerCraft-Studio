@@ -76,6 +76,20 @@ export class CanvasEngine {
     this._pickCanvas.height = 1;
     this._pickCtx = this._pickCanvas.getContext('2d', { willReadFrequently: true });
 
+    // 60fps 离屏扁平化合成缓存（拖拽/滚轮缩放时只做 1 次 blit，不再每帧重绘 16~50 层！）
+    this._compCanvas = document.createElement('canvas');
+    this._compCtx = this._compCanvas.getContext('2d');
+    this._compKey = '';
+    this._bitmapVersion = 0;
+    this._brushVersion = 0;
+    this._cachedThemeKey = '';
+    this._cachedWellBg = '#e4e3de';
+    this._interactingUntil = 0;
+    this._settleTimer = null;
+    this._pendingCursor = null;
+    this._cursorRaf = 0;
+    this._activeQuality = '2k';
+
     this.dirty = true;
     this.dpr = window.devicePixelRatio || 1;
     this.viewW = 800;
@@ -129,6 +143,8 @@ export class CanvasEngine {
     }
     this.bitmaps.clear();
     this.inflight.clear();
+    this._bitmapVersion++;
+    this._compKey = '';
     this.clearAnnotation();
     this.clearBrushEdits();
     this.clearSelection();
@@ -839,6 +855,7 @@ export class CanvasEngine {
     this.brushStrokes = [];
     this.brushCanvas.width = 1;
     this.brushCanvas.height = 1;
+    this._brushVersion++;
     this.dirty = true;
     this.cb.onBrushStateChange?.();
   }
@@ -880,6 +897,7 @@ export class CanvasEngine {
     for (const st of this.brushStrokes) {
       this._renderStrokeOntoBuffer(st);
     }
+    this._brushVersion++;
     this.dirty = true;
     this.cb.onBrushStateChange?.();
   }
@@ -1007,6 +1025,7 @@ export class CanvasEngine {
       const t = i / steps;
       this._stampDabOntoBuffer(mode, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, size, hardness, strength, extra);
     }
+    this._brushVersion++;
     this.dirty = true;
   }
 
@@ -1072,6 +1091,7 @@ export class CanvasEngine {
    */
   syncBitmaps(proj, quality) {
     if (!proj) return;
+    this._activeQuality = String(quality || '2k');
     this.syncAnnotationSize(proj.canvas_width, proj.canvas_height);
     const flat = flattenTree(proj.tree || []);
     const activeIds = new Set();
@@ -1098,6 +1118,7 @@ export class CanvasEngine {
           }
           const prev = this.bitmaps.get(l.id);
           this.bitmaps.set(l.id, { key, bitmap: bmp });
+          this._bitmapVersion++;
           if (prev && prev.bitmap && prev.bitmap !== bmp) {
             try { prev.bitmap.close?.(); } catch (e) {}
           }
@@ -1120,6 +1141,7 @@ export class CanvasEngine {
       if (!activeIds.has(lid)) {
         try { entry.bitmap?.close?.(); } catch (e) {}
         this.bitmaps.delete(lid);
+        this._bitmapVersion++;
       }
     }
     this.dirty = true;
@@ -1215,14 +1237,25 @@ export class CanvasEngine {
     return getDescendantLayerIds(node).filter((id) => byId[id] && !byId[id].is_original && byId[id].exists);
   }
 
+  _markInteracting() {
+    this._interactingUntil = performance.now() + 140;
+    clearTimeout(this._settleTimer);
+    this._settleTimer = setTimeout(() => {
+      this.dirty = true;
+    }, 155);
+  }
+
   _bindPointer() {
     this.canvas.addEventListener('wheel', (ev) => {
       ev.preventDefault();
+      this._markInteracting();
       const rect = this.canvas.getBoundingClientRect();
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;
-      const dir = (ev.deltaY < 0 ? 1 : -1) * (this.settings.data.invertWheelZoom ? -1 : 1);
-      const factor = dir > 0 ? 1.14 : 1 / 1.14;
+      // 指数丝滑缩放：同时顺滑兼容鼠标滚轮与笔记本触控板双指捏合
+      const inv = this.settings.data.invertWheelZoom ? -1 : 1;
+      const rawDelta = Math.max(-180, Math.min(180, ev.deltaY));
+      const factor = Math.exp((-rawDelta * inv) * 0.00145);
       this.setZoom(store.zoom * factor, sx, sy);
     }, { passive: false });
 
@@ -1361,6 +1394,7 @@ export class CanvasEngine {
         this.drag = { kind: 'brush', layerId: node.id, stroke, lastX: art.x, lastY: art.y };
         this.canvas.setPointerCapture(ev.pointerId);
         this._stampDabOntoBuffer(mode, art.x, art.y, stroke.size, stroke.hardness, stroke.strength, stroke);
+        this._brushVersion++;
         this.dirty = true;
         return;
       }
@@ -1400,7 +1434,17 @@ export class CanvasEngine {
       const art = this.screenToArtwork(sx, sy);
       this.lastCursorArt = art;
       this.lastCursorScreen = { x: sx, y: sy };
-      this.cb.onCursorMove?.(Math.round(art.x), Math.round(art.y));
+      // 节流坐标文字 DOM 更新到 rAF，避免高回报率鼠标每毫秒强制改写 DOM
+      this._pendingCursor = { x: Math.round(art.x), y: Math.round(art.y) };
+      if (!this._cursorRaf) {
+        this._cursorRaf = requestAnimationFrame(() => {
+          this._cursorRaf = 0;
+          if (this._pendingCursor) {
+            this.cb.onCursorMove?.(this._pendingCursor.x, this._pendingCursor.y);
+            this._pendingCursor = null;
+          }
+        });
+      }
 
       if (!this.drag) {
         this._updateCursor(sx, sy);
@@ -1411,6 +1455,7 @@ export class CanvasEngine {
       }
 
       if (this.drag.kind === 'pan') {
+        this._markInteracting();
         store.panX = this.drag.startPanX + (sx - this.drag.startX);
         store.panY = this.drag.startPanY + (sy - this.drag.startY);
         this.dirty = true;
@@ -1613,16 +1658,16 @@ export class CanvasEngine {
     ctx.translate(-cw / 2, -ch / 2);
 
     ctx.imageSmoothingEnabled = !this.settings.data.pixelated;
-    ctx.imageSmoothingQuality = 'high';
+    const isInteractingFast = this.drag?.kind === 'pan' || performance.now() < this._interactingUntil;
+    ctx.imageSmoothingQuality = isInteractingFast ? 'low' : 'high';
 
-    // 画板投影与外框
-    ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.22)';
-    ctx.shadowBlur = 24 / store.zoom;
-    ctx.shadowOffsetY = 6 / store.zoom;
-    ctx.fillStyle = '#222';
-    ctx.fillRect(0, 0, cw, ch);
-    ctx.restore();
+    // 极轻量画板投影外框（彻底移除 4K/5K 巨幅矩形上的 ctx.shadowBlur，根治集显/笔记本掉帧！）
+    const px = 1 / Math.max(0.05, store.zoom);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+    ctx.fillRect(4 * px, 6 * px, cw, ch);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.34)';
+    ctx.lineWidth = px;
+    ctx.strokeRect(-0.5 * px, -0.5 * px, cw + px, ch + px);
 
     // 裁剪到画布边界内并绘制底色
     ctx.save();
@@ -1631,6 +1676,7 @@ export class CanvasEngine {
     ctx.clip();
 
     const vm = store.viewMode;
+    const hasSolidBg = (vm === 'black' || vm === 'white' || vm === 'green');
     if (vm === 'black') {
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, cw, ch);
@@ -1661,58 +1707,120 @@ export class CanvasEngine {
       const selectedNode = findNode(proj.tree, store.selectedId);
       const selectedLeafSet = new Set(getDescendantLayerIds(selectedNode));
 
+      // 构建当前可见图层列表与缓存指纹：图层内容/属性未变时，平移/缩放全程只做 1 次离屏 blit！
+      const drawList = [];
+      const activeQ = String(this._activeQuality || '2k');
+      let sig = `${store.projectId}|${cw}x${ch}|${activeQ}|${vm}|${store.displayMode}|${store.sideCompare ? 1 : 0}|${this._bitmapVersion}|${this._brushVersion}`;
+      const cp = store.colorPreview;
+      if (cp?.active) {
+        sig += `|cp:${cp.layerId}:${cp.hue}:${cp.saturation}:${cp.brightness}:${cp.contrast}:${cp.warmth}`;
+      }
+
       for (const l of ordered) {
         if (!l.exists) continue;
         const entry = this.bitmaps.get(l.id);
         if (!entry?.bitmap) continue;
 
         if (l.is_original) {
-          // 双栏比对模式右侧只看纯分层；非洋葱皮模式下仅当用户显式选中且点亮 L00（例如从原画继续钢笔/魔棒拆层）才显示 L00
           const explicitShowOrig = (store.selectedId === l.id) && !store.hiddenNodes.has(l.id);
           if (store.sideCompare || (vm !== 'onion' && !explicitShowOrig)) continue;
           const st = computeEffectiveLayerStyle(l.id);
           if (st.hidden) continue;
           const op = Math.max(0, Math.min(1, store.origOpacity));
           if (op <= 0.005) continue;
-          ctx.globalAlpha = op;
-          ctx.globalCompositeOperation = BLEND_TO_GCO[st.blendMode] || 'source-over';
-          ctx.drawImage(entry.bitmap, 0, 0, cw, ch);
+          const gco = BLEND_TO_GCO[st.blendMode] || 'source-over';
+          drawList.push({ l, srcImg: entry.bitmap, off: { dx: 0, dy: 0 }, op, gco, isOrig: true });
+          sig += `|O:${op.toFixed(3)}:${gco}`;
           continue;
         }
 
-        if (store.displayMode === 'single') {
-          if (!selectedLeafSet.has(l.id)) continue;
-        }
+        if (store.displayMode === 'single' && !selectedLeafSet.has(l.id)) continue;
         const st = computeEffectiveLayerStyle(l.id);
         if (st.hidden || st.opacity <= 0.002) continue;
 
         const off = store.offsets[l.id] || { dx: 0, dy: 0 };
-        ctx.globalAlpha = st.opacity;
-        ctx.globalCompositeOperation = BLEND_TO_GCO[st.blendMode] || 'source-over';
-        const srcImg = (this.brushLayerId === l.id && (this.brushStrokes.length > 0 || this.drag?.kind === 'brush'))
-          ? this.brushCanvas
-          : entry.bitmap;
+        const gco = BLEND_TO_GCO[st.blendMode] || 'source-over';
+        const isBrush = (this.brushLayerId === l.id && (this.brushStrokes.length > 0 || this.drag?.kind === 'brush'));
+        const srcImg = isBrush ? this.brushCanvas : entry.bitmap;
+        drawList.push({ l, srcImg, off, op: st.opacity, gco, isOrig: false });
+        sig += `|${l.id}:${st.opacity.toFixed(3)}:${gco}:${off.dx},${off.dy}:${isBrush ? 1 : 0}`;
+      }
 
-        // 实时非破坏调色预览滤镜（选中层调色时 60fps 零延迟预览）
-        const cp = store.colorPreview;
-        const applyColFilter = cp?.active && cp.layerId === l.id && (cp.hue || cp.saturation || cp.brightness || cp.contrast || cp.warmth);
-        if (applyColFilter) {
-          const bri = Math.max(0.1, 1 + (cp.brightness || 0) / 100);
-          const con = Math.max(0.1, 1 + (cp.contrast || 0) / 100);
-          const sat = Math.max(0, 1 + (cp.saturation || 0) / 100);
-          const hue = (cp.hue || 0) + (cp.warmth ? -cp.warmth * 0.14 : 0);
-          const sep = cp.warmth > 0 ? Math.min(0.6, cp.warmth / 160) : 0;
-          ctx.filter = `hue-rotate(${hue}deg) saturate(${sat}) brightness(${bri}) contrast(${con})${sep > 0 ? ` sepia(${sep})` : ''}`;
+      const useDirectDraw = !!store.fxAnim?.playing || drawList.length <= 1;
+      if (!useDirectDraw) {
+        let maxCompSide = Math.max(cw, ch);
+        if (activeQ !== 'full') {
+          const parsedQ = parseInt(activeQ, 10);
+          const cap = Number.isFinite(parsedQ) && parsedQ >= 512 ? Math.min(8192, parsedQ) : 2200;
+          maxCompSide = Math.min(maxCompSide, cap);
+        }
+        const compScale = Math.min(1.0, maxCompSide / Math.max(cw, ch));
+        const tw = Math.max(64, Math.round(cw * compScale));
+        const th = Math.max(64, Math.round(ch * compScale));
+        sig += `|sz:${tw}x${th}`;
+
+        if (this._compKey !== sig || this._compCanvas.width !== tw || this._compCanvas.height !== th) {
+          if (this._compCanvas.width !== tw || this._compCanvas.height !== th) {
+            this._compCanvas.width = tw;
+            this._compCanvas.height = th;
+          }
+          const cctx = this._compCtx;
+          cctx.setTransform(1, 0, 0, 1, 0, 0);
+          cctx.globalAlpha = 1;
+          cctx.globalCompositeOperation = 'source-over';
+          cctx.filter = 'none';
+          cctx.clearRect(0, 0, tw, th);
+          if (hasSolidBg) {
+            cctx.fillStyle = vm === 'black' ? '#000000' : (vm === 'white' ? '#ffffff' : '#00ff00');
+            cctx.fillRect(0, 0, tw, th);
+          }
+          cctx.imageSmoothingEnabled = true;
+          cctx.imageSmoothingQuality = 'high';
+
+          for (const item of drawList) {
+            cctx.globalAlpha = item.op;
+            cctx.globalCompositeOperation = item.gco;
+            const applyColFilter = !item.isOrig && cp?.active && cp.layerId === item.l.id && (cp.hue || cp.saturation || cp.brightness || cp.contrast || cp.warmth);
+            if (applyColFilter) {
+              const bri = Math.max(0.1, 1 + (cp.brightness || 0) / 100);
+              const con = Math.max(0.1, 1 + (cp.contrast || 0) / 100);
+              const sat = Math.max(0, 1 + (cp.saturation || 0) / 100);
+              const hue = (cp.hue || 0) + (cp.warmth ? -cp.warmth * 0.14 : 0);
+              const sep = cp.warmth > 0 ? Math.min(0.6, cp.warmth / 160) : 0;
+              cctx.filter = `hue-rotate(${hue}deg) saturate(${sat}) brightness(${bri}) contrast(${con})${sep > 0 ? ` sepia(${sep})` : ''}`;
+            }
+            cctx.drawImage(item.srcImg, item.off.dx * compScale, item.off.dy * compScale, tw, th);
+            if (applyColFilter) cctx.filter = 'none';
+          }
+          cctx.globalAlpha = 1;
+          cctx.globalCompositeOperation = 'source-over';
+          this._compKey = sig;
         }
 
-        // 阶段三：特效层 60fps 实时动画预览
-        const fxCfg = store.fxAnim?.playing ? store.fxAnim.configs?.[l.id] : null;
-        if (fxCfg?.enabled) {
-          this._drawFxAnimatedLayer(ctx, l.id, srcImg, off, cw, ch, st.opacity, fxCfg);
-        } else {
-          ctx.drawImage(srcImg, off.dx, off.dy, cw, ch);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.drawImage(this._compCanvas, 0, 0, cw, ch);
+      } else {
+        for (const item of drawList) {
+          ctx.globalAlpha = item.op;
+          ctx.globalCompositeOperation = item.gco;
+          const applyColFilter = !item.isOrig && cp?.active && cp.layerId === item.l.id && (cp.hue || cp.saturation || cp.brightness || cp.contrast || cp.warmth);
+          if (applyColFilter) {
+            const bri = Math.max(0.1, 1 + (cp.brightness || 0) / 100);
+            const con = Math.max(0.1, 1 + (cp.contrast || 0) / 100);
+            const sat = Math.max(0, 1 + (cp.saturation || 0) / 100);
+            const hue = (cp.hue || 0) + (cp.warmth ? -cp.warmth * 0.14 : 0);
+            const sep = cp.warmth > 0 ? Math.min(0.6, cp.warmth / 160) : 0;
+            ctx.filter = `hue-rotate(${hue}deg) saturate(${sat}) brightness(${bri}) contrast(${con})${sep > 0 ? ` sepia(${sep})` : ''}`;
+          }
+          const fxCfg = (!item.isOrig && store.fxAnim?.playing) ? store.fxAnim.configs?.[item.l.id] : null;
+          if (fxCfg?.enabled) {
+            this._drawFxAnimatedLayer(ctx, item.l.id, item.srcImg, item.off, cw, ch, item.op, fxCfg);
+          } else {
+            ctx.drawImage(item.srcImg, item.off.dx, item.off.dy, cw, ch);
+          }
+          if (applyColFilter) ctx.filter = 'none';
         }
-        if (applyColFilter) ctx.filter = 'none';
       }
 
       // 卷帘对比模式（单栏模式生效）
@@ -1994,9 +2102,13 @@ export class CanvasEngine {
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // 1. 视口中性背景（跟随当前主题 CSS 变量）
-    const wellBg = getComputedStyle(document.body).getPropertyValue('--canvas-well').trim() || '#e4e3de';
-    ctx.fillStyle = wellBg;
+    // 1. 视口中性背景（按主题缓存，绝不在 60fps 循环里每帧调 getComputedStyle）
+    const curThemeKey = `${document.body.dataset.theme || ''}|${document.body.dataset.layout || ''}`;
+    if (curThemeKey !== this._cachedThemeKey) {
+      this._cachedThemeKey = curThemeKey;
+      this._cachedWellBg = getComputedStyle(document.body).getPropertyValue('--canvas-well').trim() || '#e4e3de';
+    }
+    ctx.fillStyle = this._cachedWellBg;
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
     const proj = store.project;

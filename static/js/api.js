@@ -280,11 +280,31 @@ export const API = {
   },
 
   layerImageUrl(projectId, layer, quality = '2k') {
-    const fmt = quality === 'full' ? '' : '&fmt=webp';
+    const q = String(quality || '2k');
+    const fmt = q === 'full' ? '' : '&fmt=webp';
     if (layer.is_original) {
-      return `/api/project/${encodeURIComponent(projectId)}/image/original?quality=${quality}${fmt}&v=${Math.floor(layer.mtime || 0)}`;
+      return `/api/project/${encodeURIComponent(projectId)}/image/original?quality=${encodeURIComponent(q)}${fmt}&v=${Math.floor(layer.mtime || 0)}`;
     }
-    return `/api/project/${encodeURIComponent(projectId)}/image/layer/${encodeURIComponent(layer.id)}?quality=${quality}${fmt}&v=${Math.floor(layer.mtime || 0)}`;
+    return `/api/project/${encodeURIComponent(projectId)}/image/layer/${encodeURIComponent(layer.id)}?quality=${encodeURIComponent(q)}${fmt}&v=${Math.floor(layer.mtime || 0)}`;
+  },
+
+  async checkAppUpdate() {
+    const r = await fetch('/api/v1/update/check');
+    return r.json();
+  },
+
+  async startAppUpdate(downloadUrl, versionTag) {
+    const r = await fetch('/api/v1/update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ download_url: downloadUrl, version: versionTag }),
+    });
+    return r.json();
+  },
+
+  async getAppUpdateStatus() {
+    const r = await fetch('/api/v1/update/status');
+    return r.json();
   },
 
   thumbUrl(projectId, layer) {

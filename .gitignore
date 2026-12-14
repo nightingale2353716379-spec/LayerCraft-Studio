@@ -2,6 +2,11 @@
 outputs/
 .preview_cache/
 dist_beta/
+dist_desktop/
+_pyinstaller_build/
+_update_tmp/
+.build_venv/
+*.spec
 user_settings.json
 *.env
 .env*

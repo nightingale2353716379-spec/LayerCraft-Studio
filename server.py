@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import zipfile
@@ -33,18 +34,25 @@ from api_v1 import publish_event, v1_bp
 from auto_sort import auto_sort_project_tree
 from qc_scanner import auto_fix_project_issues, scan_project_defects
 
-_THIS_DIR = Path(__file__).resolve().parent
-BASE_DIR = _THIS_DIR.parent if _THIS_DIR.name == "_lc_core" else _THIS_DIR
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+    RESOURCE_DIR = BASE_DIR if (BASE_DIR / "templates").exists() else Path(getattr(sys, "_MEIPASS", BASE_DIR))
+else:
+    _THIS_DIR = Path(__file__).resolve().parent
+    BASE_DIR = _THIS_DIR.parent if _THIS_DIR.name == "_lc_core" else _THIS_DIR
+    RESOURCE_DIR = BASE_DIR
 _env_outputs = os.environ.get("LAYERCRAFT_OUTPUTS_DIR", "").strip()
 if _env_outputs:
     OUTPUTS_DIR = Path(_env_outputs)
-elif (BASE_DIR.parent / "outputs").exists():
+elif not getattr(sys, "frozen", False) and (BASE_DIR.parent / "outputs").exists():
     OUTPUTS_DIR = BASE_DIR.parent / "outputs"
 else:
     OUTPUTS_DIR = BASE_DIR / "outputs"
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 ROOT_DIR = OUTPUTS_DIR.parent
 TEMPLATES_PROJ_DIR = BASE_DIR / "template_projects"
+if not TEMPLATES_PROJ_DIR.exists() and (RESOURCE_DIR / "template_projects").exists():
+    TEMPLATES_PROJ_DIR = RESOURCE_DIR / "template_projects"
 CACHE_DIR = BASE_DIR / ".preview_cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -78,8 +86,8 @@ ensure_official_templates_seeded()
 
 app = Flask(
     __name__,
-    template_folder=str(BASE_DIR / "templates"),
-    static_folder=str(BASE_DIR / "static"),
+    template_folder=str(RESOURCE_DIR / "templates"),
+    static_folder=str(RESOURCE_DIR / "static"),
 )
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
@@ -408,14 +416,34 @@ def api_project(project_id: str):
         return jsonify({"error": str(e)}), 404
 
 
+def _resolve_preview_max_w(quality: str) -> int:
+    """将画布预览精度参数（full / 2k / 1440 / 3072 / 自定义像素数）解析为最大长边像素。"""
+    q = (quality or "2k").strip().lower()
+    if q in ("full", "1:1", "0"):
+        return 0
+    if q in ("2k", "preview"):
+        return 2200
+    if q in ("1080p", "1k"):
+        return 1440
+    if q == "3k":
+        return 3072
+    if q == "4k":
+        return 3840
+    try:
+        v = int(float(q))
+        return max(512, min(8192, v))
+    except Exception:
+        return 2200
+
+
 @app.route("/api/project/<project_id>/image/original")
 def api_original_image(project_id: str):
     data, _ = load_project(project_id)
     src = Path(data["original_image"])
     if not src.exists():
         return jsonify({"error": "Original image not found"}), 404
-    quality = request.args.get("quality", "2k")
-    max_w = 0 if quality == "full" else 2200
+    quality = request.args.get("max_side") or request.args.get("quality", "2k")
+    max_w = _resolve_preview_max_w(quality)
     target = get_cached_image_path(src, max_w)
     return _send_image_cached(target, bool(request.args.get("v")))
 
@@ -430,8 +458,8 @@ def api_layer_image(project_id: str, layer_id: str):
     src = layers_dir / node["filename"]
     if not src.exists():
         return jsonify({"error": "Layer PNG not generated yet"}), 404
-    quality = request.args.get("quality", "2k")
-    max_w = 0 if quality == "full" else 2200
+    quality = request.args.get("max_side") or request.args.get("quality", "2k")
+    max_w = _resolve_preview_max_w(quality)
     target = get_cached_image_path(src, max_w)
     return _send_image_cached(target, bool(request.args.get("v")))
 

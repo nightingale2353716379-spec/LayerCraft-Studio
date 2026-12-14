@@ -1065,20 +1065,41 @@
             </select>
           </div>
           <div class="form-row">
-            <div><label for="setQualitySelect">默认工作画布预览精度</label><small>2K WebP 缓存极速流畅，1:1 原像素适合终审发丝与微米级边缘</small></div>
-            <select id="setQualitySelect" class="form-input">
-              <option value="2k">2K 极速流畅缓存（推荐）</option>
-              <option value="full">1:1 原始全分辨率</option>
-            </select>
+            <div><label for="setQualitySelect">默认工作画布预览精度</label><small>支持常用预设与自定义长边像素（512~8192px），低配电脑调小即享 60fps 极速流畅，终审可切 1:1</small></div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+              <select id="setQualitySelect" class="form-input" style="min-width:210px">
+                <option value="1440">1080p 轻量极速（≤1440px · 低配流畅）</option>
+                <option value="2k">2K 极速流畅缓存（≤2200px · 推荐）</option>
+                <option value="3072">3K 清晰平衡（≤3072px）</option>
+                <option value="3840">4K 超清预览（≤3840px）</option>
+                <option value="full">1:1 原始全分辨率</option>
+                <option value="custom">自定义长边像素...</option>
+              </select>
+              <div id="setQualityCustomWrap" hidden style="display:flex;align-items:center;gap:4px">
+                <input id="setQualityCustomPx" class="form-input" type="number" min="512" max="8192" step="64" value="2200" style="width:92px" title="自定义预览最大长边像素 (512~8192)" />
+                <span style="font-size:12px;color:var(--text-muted)">px</span>
+              </div>
+            </div>
           </div>
           <div class="form-row">
-            <div><label for="setMaxImportSelect">导入原图最大像素上限</label><small>超限时自动等比无损缩小；原图偏小时仅提醒，绝不强行放大糊图</small></div>
-            <select id="setMaxImportSelect" class="form-input">
-              <option value="2560">2K 上限 (长边 ≤ 2560px · 轻量省内存)</option>
-              <option value="3840">4K 上限 (长边 ≤ 3840px · 推荐标准)</option>
-              <option value="5440">5K 上限 (长边 ≤ 5440px · 旗舰壁纸)</option>
-              <option value="0">不限制 · 100% 保留原图尺寸</option>
-            </select>
+            <div><label for="setMaxImportSelect">导入原图最大像素上限</label><small>超限时自动等比无损缩小；原图偏小时仅提醒，绝不强行放大糊图（支持自定义像素）</small></div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+              <select id="setMaxImportSelect" class="form-input" style="min-width:210px">
+                <option value="2560">2K 上限 (长边 ≤ 2560px · 轻量省内存)</option>
+                <option value="3840">4K 上限 (长边 ≤ 3840px · 推荐标准)</option>
+                <option value="5440">5K 上限 (长边 ≤ 5440px · 旗舰壁纸)</option>
+                <option value="0">不限制 · 100% 保留原图尺寸</option>
+                <option value="custom">自定义像素上限...</option>
+              </select>
+              <div id="setMaxImportCustomWrap" hidden style="display:flex;align-items:center;gap:4px">
+                <input id="setMaxImportCustomPx" class="form-input" type="number" min="512" max="16384" step="64" value="3840" style="width:92px" title="自定义导入最大长边像素 (512~16384)" />
+                <span style="font-size:12px;color:var(--text-muted)">px</span>
+              </div>
+            </div>
+          </div>
+          <div class="form-row">
+            <div><label>软件版本与自动更新</label><small id="setVersionDesc">检测 GitHub 最新版本并支持保留工程配置一键热更新</small></div>
+            <button id="btnCheckUpdateManual" class="btn primary" type="button">🔄 检查新版本</button>
           </div>
           <div class="form-row">
             <div><label>新手初始化配置引导</label><small>随时重新打开 30 秒引导卡片，可视化选择色调、布局、字体与像素标准</small></div>
@@ -1641,6 +1662,35 @@
   <!-- 小眼睛右键快捷菜单 -->
   <div id="eyeContextMenu" class="ctx-menu" role="menu" hidden></div>
 
-  <script type="module" src="/static/js/app.js?v=5.6"></script>
+  <!-- 自动更新弹窗（启动静默检测 / 设置页手动检测） -->
+  <div id="appUpdateModal" class="modal-mask" hidden>
+    <div class="modal-card" style="width:min(500px,92vw)">
+      <div class="modal-head">
+        <h3>🎉 检测到新版本 <span id="updNewVerTag" style="color:var(--accent)"></span></h3>
+        <button id="btnCloseUpdateModal" class="btn" type="button">✕</button>
+      </div>
+      <div class="modal-body" style="padding:14px 18px;display:flex;flex-direction:column;gap:10px">
+        <div id="updVerMeta" style="font-size:12.5px;color:var(--text-muted)">当前版本：- → 最新版本：-</div>
+        <div id="updChangelog" style="max-height:180px;overflow:auto;padding:10px 12px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:12px;line-height:1.6;white-space:pre-wrap"></div>
+        <div id="updProgressWrap" hidden style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;justify-content:space-between;font-size:12px">
+            <span id="updProgressText">正在下载更新包...</span>
+            <strong id="updProgressPct">0%</strong>
+          </div>
+          <div style="height:7px;border-radius:999px;background:var(--surface-2);overflow:hidden">
+            <div id="updProgressBar" style="height:100%;width:0%;background:var(--accent);transition:width .2s"></div>
+          </div>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-muted)">🔒 更新会自动保留你的全部本地工程（outputs）与 API 配置（user_settings.json），不会丢失任何文件。</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;flex-wrap:wrap">
+          <button id="btnUpdateLater" class="btn" type="button">暂不更新</button>
+          <a id="btnUpdateOpenGh" class="btn" href="#" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center">前往 GitHub 下载</a>
+          <button id="btnUpdateNow" class="btn primary" type="button">⚡ 立即下载并更新</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/js/app.js?v=5.8"></script>
 </body>
 </html>
