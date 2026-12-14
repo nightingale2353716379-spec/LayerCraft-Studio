@@ -96,6 +96,7 @@ export const store = {
   project: null,
   versionToken: null,
   selectedId: null,
+  selectedIds: new Set(),  // PS 多选图层集合（Ctrl+点复选 / Shift+点连选，支持 Ctrl+G 编组与 Ctrl+E 合并）
 
   // 视图与交互状态
   uiLayout: 'ps',         // 'ps' (PS 专业布局：左工具条+中画布+右统一面板) | 'sai' (SAI 布局：左工具+左统一面板+中画布)

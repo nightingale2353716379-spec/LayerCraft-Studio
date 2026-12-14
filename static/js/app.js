@@ -1089,6 +1089,397 @@ async function runExtractSublayer(modeOverride = null) {
   }
 }
 
+// ============================================================================
+// Photoshop 核心选区与图层操作对齐（Del 挖空 / Ctrl+J 复制层 / Ctrl+E 合并 / Ctrl+G 编组 / Ctrl+[] 调序）
+// ============================================================================
+function _findParentListAndIdx(nodes, targetId) {
+  if (!Array.isArray(nodes)) return null;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n.id === targetId) return { list: nodes, index: i, node: n };
+    if (n.kind === 'folder' && Array.isArray(n.children)) {
+      const hit = _findParentListAndIdx(n.children, targetId);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function _isDescendantNode(parentNode, targetId) {
+  if (!parentNode || parentNode.kind !== 'folder' || !Array.isArray(parentNode.children)) return false;
+  for (const ch of parentNode.children) {
+    if (ch.id === targetId || _isDescendantNode(ch, targetId)) return true;
+  }
+  return false;
+}
+
+function _getEffectiveSelectedIds() {
+  const tree = store.project?.tree || [];
+  const raw = store.selectedIds && store.selectedIds.size > 0
+    ? [...store.selectedIds]
+    : (store.selectedId ? [store.selectedId] : []);
+  // 过滤掉不存在、原画层、以及父文件夹已被同时选中的子节点
+  const valid = raw.filter((id) => {
+    const n = findNode(tree, id);
+    return n && !n.is_original;
+  });
+  return valid.filter((id) => !valid.some((otherId) => {
+    if (otherId === id) return false;
+    const other = findNode(tree, otherId);
+    return _isDescendantNode(other, id);
+  }));
+}
+
+async function clearActiveSelectionPixels() {
+  const node = findNode(store.project?.tree || [], store.selectedId);
+  if (!node || node.kind === 'folder' || node.is_original || !node.exists) {
+    showToast('请先选中一个普通已出图图层，再按 Delete 清空选区内像素');
+    return;
+  }
+  const sum = engine?.getSelectionSummary?.();
+  if (!sum?.hasActiveSelection) {
+    showToast('当前没有活跃选区（可用钢笔转选区或 M 框选后再按 Delete 挖空）');
+    return;
+  }
+  const projectIdSnap = store.projectId;
+  const layerIdSnap = node.id;
+  const layerNameSnap = node.name;
+  window.__lcSuppressRefresh?.(3200);
+  try {
+    const payload = engine.getSelectionPayload();
+    const res = await API.clearSelectionPixels(projectIdSnap, layerIdSnap, {
+      ...payload,
+      invert: !!store.selInvert,
+      feather_px: Number(store.selFeather ?? 0),
+      antialias: !!store.selAntialias,
+    });
+    if (!res.ok) throw new Error(res.error || '清空选区失败');
+    await loadProject({ isRefresh: false });
+    await engine.reloadLayerBitmap(store.project, layerIdSnap, settings.data.quality);
+    engine.requestRender();
+
+    store.undoStack.push({
+      label: `清空选区像素 ${layerNameSnap}`,
+      undo: async () => {
+        if (!res.before_version_id) return;
+        window.__lcSuppressRefresh?.(2600);
+        await API.rollbackLayer(projectIdSnap, layerIdSnap, res.before_version_id);
+        await loadProject({ isRefresh: false });
+        await engine.reloadLayerBitmap(store.project, layerIdSnap, settings.data.quality);
+        engine.requestRender();
+      },
+      redo: async () => {
+        if (!res.after_version_id) return;
+        window.__lcSuppressRefresh?.(2600);
+        await API.rollbackLayer(projectIdSnap, layerIdSnap, res.after_version_id);
+        await loadProject({ isRefresh: false });
+        await engine.reloadLayerBitmap(store.project, layerIdSnap, settings.data.quality);
+        engine.requestRender();
+      },
+    });
+    syncUndoButtons();
+    showToast(`已清空「${layerNameSnap}」选区内像素（Ctrl+Z 可撤销 · Ctrl+D 取消选区）`);
+  } catch (err) {
+    showToast(`清空选区像素失败：${err.message}`);
+  }
+}
+
+async function duplicateCurrentLayer(targetId = null) {
+  const id = targetId || store.selectedId;
+  const node = findNode(store.project?.tree || [], id);
+  if (!node || node.kind === 'folder' || !node.exists) {
+    showToast('请先选中一个已有像素的图层再复制 (Ctrl+J)');
+    return;
+  }
+  const projectIdSnap = store.projectId;
+  const beforeTree = structuredClone(store.project?.tree || []);
+  const prevSelectedId = store.selectedId;
+  window.__lcSuppressRefresh?.(3200);
+  try {
+    const res = await API.duplicateLayer(projectIdSnap, node.id);
+    if (!res.ok) throw new Error(res.error || '复制图层失败');
+    await loadProject({ isRefresh: false });
+    const afterTree = structuredClone(store.project?.tree || []);
+    store.selectedId = res.new_layer_id;
+    store.selectedIds = new Set([res.new_layer_id]);
+    renderLayerTree($('layerTree'), treeCallbacks);
+    syncInspector(true);
+    syncLayerStyleControls();
+    engine.requestRender();
+
+    store.undoStack.push({
+      label: `复制图层 ${res.new_name}`,
+      undo: async () => {
+        window.__lcSuppressRefresh?.(2600);
+        await API.saveTree(projectIdSnap, beforeTree);
+        store.selectedId = prevSelectedId;
+        store.selectedIds = prevSelectedId ? new Set([prevSelectedId]) : new Set();
+        await loadProject({ isRefresh: false });
+      },
+      redo: async () => {
+        window.__lcSuppressRefresh?.(2600);
+        await API.saveTree(projectIdSnap, afterTree);
+        store.selectedId = res.new_layer_id;
+        store.selectedIds = new Set([res.new_layer_id]);
+        await loadProject({ isRefresh: false });
+      },
+    });
+    syncUndoButtons();
+    showToast(`已复制图层「${res.new_name}」(Ctrl+J · Ctrl+Z 可撤销)`);
+  } catch (err) {
+    showToast(`复制图层失败：${err.message}`);
+  }
+}
+
+async function mergeSelectedOrDownLayers(targetId = null) {
+  const tree = store.project?.tree || [];
+  const flat = flattenTree(tree).filter((l) => !l.is_original && l.exists);
+  // 优先检查多选（至少 2 个普通已出图图层）
+  const multiLayerIds = [...(store.selectedIds || [])].filter((id) => {
+    const n = findNode(tree, id);
+    return n && n.kind !== 'folder' && !n.is_original && n.exists;
+  });
+
+  let mergeIds = [];
+  if (!targetId && multiLayerIds.length >= 2) {
+    mergeIds = multiLayerIds;
+  } else {
+    const curId = targetId || store.selectedId;
+    const idx = flat.findIndex((l) => l.id === curId);
+    if (idx < 0) {
+      showToast('请先选中一个普通图层再向下合并 (Ctrl+E)');
+      return;
+    }
+    if (idx >= flat.length - 1) {
+      showToast('当前已是最底层，下方没有可合并的普通图层');
+      return;
+    }
+    mergeIds = [flat[idx].id, flat[idx + 1].id];
+  }
+
+  const projectIdSnap = store.projectId;
+  const beforeTree = structuredClone(tree);
+  const prevSelectedId = store.selectedId;
+  window.__lcSuppressRefresh?.(3200);
+  try {
+    const res = await API.mergeLayers(projectIdSnap, mergeIds);
+    if (!res.ok) throw new Error(res.error || '合并图层失败');
+    await loadProject({ isRefresh: false });
+    const afterTree = structuredClone(store.project?.tree || []);
+    await engine.reloadLayerBitmap(store.project, res.target_layer_id, settings.data.quality);
+    store.selectedId = res.target_layer_id;
+    store.selectedIds = new Set([res.target_layer_id]);
+    renderLayerTree($('layerTree'), treeCallbacks);
+    syncInspector(true);
+    syncLayerStyleControls();
+    engine.requestRender();
+
+    store.undoStack.push({
+      label: `合并 ${res.merged_count} 个图层至 ${res.target_name}`,
+      undo: async () => {
+        window.__lcSuppressRefresh?.(2600);
+        if (res.before_version_id) {
+          await API.rollbackLayer(projectIdSnap, res.target_layer_id, res.before_version_id);
+        }
+        await API.saveTree(projectIdSnap, beforeTree);
+        store.selectedId = prevSelectedId;
+        store.selectedIds = prevSelectedId ? new Set([prevSelectedId]) : new Set();
+        await loadProject({ isRefresh: false });
+        await engine.reloadLayerBitmap(store.project, res.target_layer_id, settings.data.quality);
+        engine.requestRender();
+      },
+      redo: async () => {
+        window.__lcSuppressRefresh?.(2600);
+        if (res.after_version_id) {
+          await API.rollbackLayer(projectIdSnap, res.target_layer_id, res.after_version_id);
+        }
+        await API.saveTree(projectIdSnap, afterTree);
+        store.selectedId = res.target_layer_id;
+        store.selectedIds = new Set([res.target_layer_id]);
+        await loadProject({ isRefresh: false });
+        await engine.reloadLayerBitmap(store.project, res.target_layer_id, settings.data.quality);
+        engine.requestRender();
+      },
+    });
+    syncUndoButtons();
+    showToast(`已将 ${res.merged_count} 个图层合并至「${res.target_name}」(Ctrl+E · Ctrl+Z 可撤销)`);
+  } catch (err) {
+    showToast(`合并图层失败：${err.message}`);
+  }
+}
+
+async function groupSelectedLayers() {
+  const ids = _getEffectiveSelectedIds();
+  if (!ids.length) {
+    showToast('请先选中 1 个或多个普通图层后再编组 (Ctrl+G)');
+    return;
+  }
+  const projectIdSnap = store.projectId;
+  const beforeTree = structuredClone(store.project?.tree || []);
+  const cloned = structuredClone(beforeTree);
+  // 定位最先选中的节点作为新文件夹插入点
+  const anchorLoc = _findParentListAndIdx(cloned, ids[0]);
+  if (!anchorLoc) return;
+
+  const extracted = [];
+  const collectInOrder = (list) => {
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      if (ids.includes(n.id)) {
+        extracted.push(n);
+      } else if (n.kind === 'folder' && Array.isArray(n.children)) {
+        collectInOrder(n.children);
+      }
+    }
+  };
+  collectInOrder(cloned);
+  if (!extracted.length) return;
+
+  const folderId = `F_${Date.now().toString(36).slice(-6)}`;
+  const folderName = extracted.length === 1 ? `${extracted[0].name} 组` : `新建分组 (${extracted.length})`;
+  const newFolder = {
+    kind: 'folder',
+    id: folderId,
+    name: folderName,
+    collapsed: false,
+    opacity: 100,
+    blend_mode: 'normal',
+    children: extracted,
+  };
+
+  // 先在锚点插入，再移除原有位置节点（通过占位索引避免偏移错位）
+  anchorLoc.list.splice(anchorLoc.index, 0, newFolder);
+  const removeOld = (list) => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const n = list[i];
+      if (n.id === folderId) continue;
+      if (ids.includes(n.id)) {
+        list.splice(i, 1);
+      } else if (n.kind === 'folder' && Array.isArray(n.children)) {
+        removeOld(n.children);
+      }
+    }
+  };
+  removeOld(cloned);
+
+  window.__lcSuppressRefresh?.(2600);
+  store.project.tree = cloned;
+  store.selectedId = folderId;
+  store.selectedIds = new Set([folderId]);
+  await API.saveTree(projectIdSnap, cloned);
+  renderLayerTree($('layerTree'), treeCallbacks);
+  syncInspector(true);
+  engine.requestRender();
+
+  const afterTree = structuredClone(cloned);
+  store.undoStack.push({
+    label: `编组 ${folderName}`,
+    undo: async () => {
+      window.__lcSuppressRefresh?.(2600);
+      await API.saveTree(projectIdSnap, beforeTree);
+      store.selectedId = ids[0];
+      store.selectedIds = new Set(ids);
+      await loadProject({ isRefresh: false });
+    },
+    redo: async () => {
+      window.__lcSuppressRefresh?.(2600);
+      await API.saveTree(projectIdSnap, afterTree);
+      store.selectedId = folderId;
+      store.selectedIds = new Set([folderId]);
+      await loadProject({ isRefresh: false });
+    },
+  });
+  syncUndoButtons();
+  showToast(`已编组为「${folderName}」(Ctrl+G · Ctrl+Shift+G 可解散)`);
+}
+
+async function ungroupFolder(targetId = null) {
+  const id = targetId || store.selectedId;
+  const node = findNode(store.project?.tree || [], id);
+  if (!node || node.kind !== 'folder') {
+    showToast('请先选中一个文件夹分组再解散编组 (Ctrl+Shift+G)');
+    return;
+  }
+  const projectIdSnap = store.projectId;
+  const beforeTree = structuredClone(store.project?.tree || []);
+  const cloned = structuredClone(beforeTree);
+  const loc = _findParentListAndIdx(cloned, node.id);
+  if (!loc) return;
+  const children = Array.isArray(loc.node.children) ? loc.node.children : [];
+  loc.list.splice(loc.index, 1, ...children);
+
+  window.__lcSuppressRefresh?.(2600);
+  store.project.tree = cloned;
+  const childIds = children.map((c) => c.id);
+  store.selectedId = childIds[0] || null;
+  store.selectedIds = new Set(childIds);
+  await API.saveTree(projectIdSnap, cloned);
+  renderLayerTree($('layerTree'), treeCallbacks);
+  syncInspector(true);
+  engine.requestRender();
+
+  const afterTree = structuredClone(cloned);
+  store.undoStack.push({
+    label: `解散分组 ${node.name}`,
+    undo: async () => {
+      window.__lcSuppressRefresh?.(2600);
+      await API.saveTree(projectIdSnap, beforeTree);
+      store.selectedId = node.id;
+      store.selectedIds = new Set([node.id]);
+      await loadProject({ isRefresh: false });
+    },
+    redo: async () => {
+      window.__lcSuppressRefresh?.(2600);
+      await API.saveTree(projectIdSnap, afterTree);
+      store.selectedId = childIds[0] || null;
+      store.selectedIds = new Set(childIds);
+      await loadProject({ isRefresh: false });
+    },
+  });
+  syncUndoButtons();
+  showToast(`已解散分组「${node.name}」(Ctrl+Shift+G · Ctrl+Z 可撤销)`);
+}
+
+async function moveSelectedLayerZOrder(dir) {
+  const id = store.selectedId;
+  const node = findNode(store.project?.tree || [], id);
+  if (!node || node.is_original) return;
+  const projectIdSnap = store.projectId;
+  const beforeTree = structuredClone(store.project?.tree || []);
+  const cloned = structuredClone(beforeTree);
+  const loc = _findParentListAndIdx(cloned, id);
+  if (!loc) return;
+  const targetIdx = loc.index + dir;
+  if (targetIdx < 0 || targetIdx >= loc.list.length) return;
+  // 不要越过 L00 原画顶层参考
+  if (loc.list[targetIdx]?.is_original) return;
+  const [item] = loc.list.splice(loc.index, 1);
+  loc.list.splice(targetIdx, 0, item);
+
+  window.__lcSuppressRefresh?.(2400);
+  store.project.tree = cloned;
+  await API.saveTree(projectIdSnap, cloned);
+  renderLayerTree($('layerTree'), treeCallbacks);
+  engine.requestRender();
+
+  const afterTree = structuredClone(cloned);
+  store.undoStack.push({
+    label: `${dir < 0 ? '上移' : '下移'}图层 ${node.name}`,
+    undo: async () => {
+      window.__lcSuppressRefresh?.(2400);
+      await API.saveTree(projectIdSnap, beforeTree);
+      await loadProject({ isRefresh: false });
+    },
+    redo: async () => {
+      window.__lcSuppressRefresh?.(2400);
+      await API.saveTree(projectIdSnap, afterTree);
+      await loadProject({ isRefresh: false });
+    },
+  });
+  syncUndoButtons();
+  showToast(`已${dir < 0 ? '上移' : '下移'}图层「${node.name}」(${dir < 0 ? 'Ctrl+]' : 'Ctrl+['})`);
+}
+
 function syncToolbarStates() {
   const vmSel = $('viewModeSelect');
   if (vmSel && vmSel.value !== store.viewMode) vmSel.value = store.viewMode;
@@ -1439,6 +1830,17 @@ const treeCallbacks = {
   onEyeContextMenu(ev, node) {
     openEyeContextMenu(ev, node);
   },
+  onLoadLayerSelection(node, ev) {
+    if (!node || node.kind === 'folder' || !node.exists) return;
+    const opMode = ev?.altKey ? 'sub' : (ev?.shiftKey ? 'add' : 'replace');
+    if (engine?.loadSelectionFromLayerAlpha?.(node.id, opMode)) {
+      syncSelectHud();
+      const opTxt = opMode === 'add' ? '添加到选区' : opMode === 'sub' ? '从选区减去' : '载入不透明像素选区';
+      showToast(`已${opTxt}：「${node.name}」（Del 可在其他层挖空 · Ctrl+D 取消）`);
+    } else {
+      showToast(`无法载入「${node.name}」选区（图层可能全透明或尚未加载完毕）`);
+    }
+  },
   onRetryLayer(node) {
     if (!node || !store.projectId) return;
     store.selectedId = node.id;
@@ -1482,7 +1884,7 @@ function openEyeContextMenu(ev, node) {
 
   const head = document.createElement('div');
   head.className = 'ctx-head';
-  head.textContent = `眼睛快捷操作 · ${node.name}`;
+  head.textContent = `图层操作 · ${node.name}`;
   menu.appendChild(head);
 
   const addItem = (label, onClick, { kbd = '', primary = false } = {}) => {
@@ -1514,10 +1916,48 @@ function openEyeContextMenu(ev, node) {
     menu.appendChild(s);
   };
 
+  // PS 高频图层编辑操作置顶
+  if (node.kind !== 'folder' && node.exists) {
+    addItem('复制图层', () => {
+      duplicateCurrentLayer(node.id);
+    }, { kbd: 'Ctrl+J', primary: true });
+    addItem('载入图层透明选区', () => {
+      treeCallbacks.onLoadLayerSelection(node, {});
+    }, { kbd: 'Ctrl+点缩略图' });
+  }
+  if (!node.is_original) {
+    const multiCount = [...(store.selectedIds || [])].filter((id) => {
+      const n = findNode(store.project?.tree || [], id);
+      return n && n.kind !== 'folder' && !n.is_original && n.exists;
+    }).length;
+    if (node.kind !== 'folder' && node.exists) {
+      addItem(multiCount >= 2 ? `合并选中的 ${multiCount} 个图层` : '向下合并图层', () => {
+        mergeSelectedOrDownLayers(multiCount >= 2 ? null : node.id);
+      }, { kbd: 'Ctrl+E' });
+    }
+    if (node.kind === 'folder') {
+      addItem('解散分组', () => {
+        ungroupFolder(node.id);
+      }, { kbd: 'Ctrl+⇧+G' });
+    } else {
+      addItem('编组为文件夹', () => {
+        if (!store.selectedIds?.has(node.id)) {
+          store.selectedId = node.id;
+          store.selectedIds = new Set([node.id]);
+        }
+        groupSelectedLayers();
+      }, { kbd: 'Ctrl+G' });
+    }
+    addItem('重命名', () => {
+      startInlineRename($('layerTree'), node.id, treeCallbacks);
+    }, { kbd: 'F2' });
+    addSep();
+  }
+
   addItem('显示所有图层', () => {
     if (showcase.active) stopShowcase({ restore: false, silent: true });
     showAllLayers(treeCallbacks);
-  }, { primary: true });
+  });
 
   addItem('隐藏所有图层', () => {
     if (showcase.active) stopShowcase({ restore: false, silent: true });
@@ -2755,9 +3195,12 @@ function bindKeyboard() {
       return;
     }
 
-    // PS 全局选区快捷键（任意工具下均生效：Ctrl+D 取消选区，Ctrl+Shift+I 反选，Ctrl+Enter 路径转蚂蚁线，Ctrl+J 复制，Ctrl+Shift+J 剪切）
+    // PS 全局选区、图层与视图快捷键（任意工具下均生效，100% 对齐 Photoshop 肌肉记忆）
     if (!inInput && $('settingsModal')?.hidden && $('homeScreen')?.hidden) {
       const selSum = engine?.getSelectionSummary?.() || {};
+      const noPopup = $('newProjModal')?.hidden && $('plannerModal')?.hidden && $('newLayerModal')?.hidden
+        && $('importPsdModal')?.hidden && $('exportModal')?.hidden;
+
       if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.code === 'KeyD') {
         if (selSum.openPts > 0 || selSum.closedCount > 0 || selSum.hasWand) {
           ev.preventDefault();
@@ -2780,21 +3223,72 @@ function bindKeyboard() {
           ev.preventDefault();
           const op = ev.altKey ? 'sub' : (ev.shiftKey ? 'add' : 'new');
           if (engine.convertPenPathToSelection(op)) {
-            const msgMap = { new: '已建立蚂蚁线选区（Ctrl+J 复制 · Ctrl+Shift+J 剪切 · Ctrl+D 取消）', add: '已添加到现有选区', sub: '已从现有选区减去' };
+            const msgMap = { new: '已建立蚂蚁线选区（Ctrl+J 复制 · Ctrl+Shift+J 剪切 · Del 挖空 · Ctrl+D 取消）', add: '已添加到现有选区', sub: '已从现有选区减去' };
             showToast(msgMap[op]);
           }
           return;
         }
       }
-      if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyJ') {
+      // PS Ctrl+J：有选区时复制到新层，无选区时直接复制整层；Ctrl+Shift+J 剪切选区到新层
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.code === 'KeyJ' && noPopup) {
+        ev.preventDefault();
         if (selSum.canExtract) {
-          ev.preventDefault();
           await runExtractSublayer(ev.shiftKey ? 'cut' : 'copy');
+        } else if (!ev.shiftKey) {
+          await duplicateCurrentLayer();
+        } else {
+          showToast('剪切到新层 (Ctrl+Shift+J) 需要先有活跃选区');
+        }
+        return;
+      }
+      // PS Ctrl+E：向下合并 / 合并选中图层
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.code === 'KeyE' && noPopup) {
+        ev.preventDefault();
+        await mergeSelectedOrDownLayers();
+        return;
+      }
+      // PS Ctrl+G / Ctrl+Shift+G：编组 / 解散分组
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.code === 'KeyG' && noPopup) {
+        ev.preventDefault();
+        if (ev.shiftKey) {
+          await ungroupFolder();
+        } else {
+          await groupSelectedLayers();
+        }
+        return;
+      }
+      // PS Ctrl+[ / Ctrl+]：下移 / 上移图层顺序
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && (ev.code === 'BracketLeft' || ev.code === 'BracketRight') && noPopup) {
+        ev.preventDefault();
+        await moveSelectedLayerZOrder(ev.code === 'BracketLeft' ? 1 : -1);
+        return;
+      }
+      // PS Ctrl+0 适配视口 / Ctrl+1 100% 原始像素 / Ctrl++ 与 Ctrl+- 缩放画布
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && noPopup) {
+        if (ev.code === 'Digit0' || ev.code === 'Numpad0') {
+          ev.preventDefault();
+          engine.fitToViewport(48);
+          showToast('画布已适配视口 (Ctrl+0)');
+          return;
+        }
+        if (ev.code === 'Digit1' || ev.code === 'Numpad1') {
+          ev.preventDefault();
+          engine.setZoom(1.0);
+          showToast('100% 原始像素视图 (Ctrl+1)');
+          return;
+        }
+        if (ev.code === 'Equal' || ev.code === 'NumpadAdd') {
+          ev.preventDefault();
+          engine.setZoom(store.zoom * 1.25);
+          return;
+        }
+        if (ev.code === 'Minus' || ev.code === 'NumpadSubtract') {
+          ev.preventDefault();
+          engine.setZoom(store.zoom / 1.25);
           return;
         }
       }
-      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'KeyM'
-        && $('newProjModal')?.hidden && $('plannerModal')?.hidden && $('newLayerModal')?.hidden && $('importPsdModal')?.hidden) {
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'KeyM' && noPopup) {
         ev.preventDefault();
         setTool('marquee');
         showToast('矩形选框工具 (M)：拖拽建立选区 · 单击空白取消选区 · Shift加选 · Alt减选');
@@ -2819,15 +3313,29 @@ function bindKeyboard() {
       }
     }
 
-    // Delete 键快速删除当前选中的非 L00 图层/分组（无未闭合钢笔路径、不在输入框、无弹窗打开时，支持 Ctrl+Z 撤销）
-    if (!inInput && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'Delete'
+    // PS 真实 Delete / Backspace 优先级：1. 清空活跃选区内像素 -> 2. 删除工作路径 -> 3. Delete 键删除选中的图层/多选图层
+    if (!inInput && !ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.code === 'Delete' || ev.code === 'Backspace')
       && $('settingsModal')?.hidden && $('homeScreen')?.hidden && $('exportModal')?.hidden
       && $('newProjModal')?.hidden && $('plannerModal')?.hidden && $('newLayerModal')?.hidden) {
-      const selNode = findNode(store.project?.tree || [], store.selectedId);
-      if (selNode && !selNode.is_original) {
+      const selSum = engine?.getSelectionSummary?.() || {};
+      if (selSum.hasActiveSelection) {
         ev.preventDefault();
-        window.__lcDeleteLayerNode?.(selNode.id);
+        await clearActiveSelectionPixels();
         return;
+      }
+      if (selSum.hasWorkingPath) {
+        ev.preventDefault();
+        engine.deleteWorkingPenPath();
+        showToast('已删除当前钢笔路径');
+        return;
+      }
+      if (ev.code === 'Delete') {
+        const effIds = _getEffectiveSelectedIds();
+        if (effIds.length > 0) {
+          ev.preventDefault();
+          window.__lcDeleteLayerNode?.(effIds.length > 1 ? effIds : effIds[0]);
+          return;
+        }
       }
     }
 
@@ -4777,6 +5285,9 @@ function bindUiEvents() {
     if (sum.canExtract) {
       addItem('通过拷贝的图层（复制到新层）', () => runExtractSublayer('copy'), { kbd: 'Ctrl+J' });
       addItem('通过剪切的图层（剪切到新层）', () => runExtractSublayer('cut'), { kbd: 'Ctrl+⇧+J' });
+      if (sum.hasActiveSelection) {
+        addItem('清空选区内像素（挖空透明）', () => clearActiveSelectionPixels(), { kbd: 'Del' });
+      }
       addItem(store.selInvert ? '取消反选' : '选择反向（反选）', () => { store.selInvert = !store.selInvert; syncSelectHud(); }, { kbd: 'Ctrl+⇧+I' });
       addSep();
     }
@@ -5667,39 +6178,54 @@ function bindUiEvents() {
     }
   };
 
-  const deleteLayerNodeById = async (targetId = null) => {
-    const id = targetId || store.selectedId;
-    const node = findNode(store.project?.tree || [], id);
-    if (!node || node.is_original) {
+  const deleteLayerNodeById = async (targetIdOrIds = null) => {
+    const rawList = Array.isArray(targetIdOrIds)
+      ? targetIdOrIds
+      : [targetIdOrIds || store.selectedId];
+    const nodes = rawList
+      .map((id) => findNode(store.project?.tree || [], id))
+      .filter((n) => n && !n.is_original);
+    if (!nodes.length) {
       showToast('请先选中一个普通图层或分组（原画参考 L00 不可删除）');
       return;
     }
-    const kindTxt = node.kind === 'folder' ? '分组及其子图层' : '图层';
-    if (!window.confirm(`确定从图层树中删除${kindTxt}「${node.name}」吗？（支持 Ctrl+Z 撤销恢复）`)) return;
+    const labelText = nodes.length === 1
+      ? `${nodes[0].kind === 'folder' ? '分组及其子图层' : '图层'}「${nodes[0].name}」`
+      : `选中的 ${nodes.length} 个图层/分组`;
+    if (!window.confirm(`确定从图层树中删除${labelText}吗？（支持 Ctrl+Z 撤销恢复）`)) return;
     const beforeTree = structuredClone(store.project?.tree || []);
     const projectIdSnap = store.projectId;
+    const deletedIds = nodes.map((n) => n.id);
+    window.__lcSuppressRefresh?.(3000);
     try {
-      const res = await API.deleteLayerNode(projectIdSnap, node.id);
-      if (!res.ok) throw new Error(res.error || '删除失败');
-      if (store.selectedId === node.id) store.selectedId = null;
+      for (const n of nodes) {
+        const res = await API.deleteLayerNode(projectIdSnap, n.id);
+        if (!res.ok) throw new Error(res.error || '删除失败');
+      }
+      if (deletedIds.includes(store.selectedId)) store.selectedId = null;
+      if (store.selectedIds) deletedIds.forEach((id) => store.selectedIds.delete(id));
       await loadProject({ isRefresh: false });
       const afterTree = structuredClone(store.project?.tree || []);
       store.undoStack.push({
-        label: `删除 ${node.name}`,
+        label: `删除 ${nodes.length === 1 ? nodes[0].name : `${nodes.length} 个图层`}`,
         undo: async () => {
+          window.__lcSuppressRefresh?.(2600);
           await API.saveTree(projectIdSnap, beforeTree);
-          store.selectedId = node.id;
+          store.selectedId = deletedIds[0];
+          store.selectedIds = new Set(deletedIds);
           await loadProject({ isRefresh: false });
         },
         redo: async () => {
+          window.__lcSuppressRefresh?.(2600);
           await API.saveTree(projectIdSnap, afterTree);
           store.selectedId = null;
+          store.selectedIds = new Set();
           await loadProject({ isRefresh: false });
         },
       });
       syncUndoButtons();
       syncEmptyProjectGuide();
-      showToast(`已删除「${node.name}」（按 Ctrl+Z 可撤销恢复）`);
+      showToast(`已删除${labelText}（按 Ctrl+Z 可撤销恢复）`);
     } catch (err) {
       showToast(`删除失败：${err.message}`);
     }

@@ -4278,6 +4278,10 @@ body[data-theme="sai"] .dock-btn.active {
   gap: 6px !important;
   border-radius: 6px !important;
 }
+.layer-row.multi-selected {
+  background: var(--accent-soft) !important;
+  outline: 1px dashed var(--border-selected);
+}
 .layer-thumb {
   width: 24px !important;
   height: 24px !important;

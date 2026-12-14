@@ -171,7 +171,32 @@ export const API = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    return r.json();
+    return parseJsonSafe(r);
+  },
+
+  async clearSelectionPixels(projectId, layerId, payload) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/clear-selection`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(r);
+  },
+
+  async duplicateLayer(projectId, layerId) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layer/${encodeURIComponent(layerId)}/duplicate`, {
+      method: 'POST',
+    });
+    return parseJsonSafe(r);
+  },
+
+  async mergeLayers(projectId, layerIds) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/layers/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ layer_ids: layerIds }),
+    });
+    return parseJsonSafe(r);
   },
 
   async antialiasLayer(projectId, layerId, { strength = 1.0, defringe = true } = {}) {

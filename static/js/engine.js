@@ -787,20 +787,78 @@ export class CanvasEngine {
           maskData[(idx + w) * 4] < 128;
         const p = idx * 4;
         if (isEdge) {
-          out[p] = 52;
-          out[p + 1] = 211;
-          out[p + 2] = 153;
+          // 纯正 PS 黑白蚂蚁线边缘（彻底去掉糊住画面的绿罩！）
+          const stripe = (((x + y) >> 2) & 1) === 0;
+          out[p] = stripe ? 255 : 15;
+          out[p + 1] = stripe ? 255 : 15;
+          out[p + 2] = stripe ? 255 : 15;
           out[p + 3] = 245;
-        } else {
-          out[p] = 16;
-          out[p + 1] = 185;
-          out[p + 2] = 129;
-          out[p + 3] = 72;
         }
       }
     }
     this.selTintCtx.putImageData(outImg, 0, 0);
     this.hasWandMask = count > 0;
+  }
+
+  /**
+   * PS 神技：Ctrl + 点击图层缩略图，瞬间把该图层全部非透明像素轮廓载入为蚂蚁线选区！
+   * 支持 opMode: 'replace' (Ctrl+点) | 'add' (Ctrl+Shift+点) | 'sub' (Ctrl+Alt+点)
+   */
+  loadSelectionFromLayerAlpha(layerId, opMode = 'replace') {
+    const proj = store.project;
+    if (!proj || !layerId) return false;
+    const entry = this.bitmaps.get(layerId);
+    const bmp = entry?.bitmap;
+    if (!bmp) return false;
+
+    const maxSide = 1600;
+    const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
+
+    const tmp = document.createElement('canvas');
+    tmp.width = w;
+    tmp.height = h;
+    const tctx = tmp.getContext('2d', { willReadFrequently: true });
+    tctx.clearRect(0, 0, w, h);
+    tctx.drawImage(bmp, 0, 0, w, h);
+    const px = tctx.getImageData(0, 0, w, h).data;
+
+    const beforeSnap = this.captureSelectionSnapshot();
+    if (opMode === 'replace' || !this.hasWandMask || this.selCanvas.width !== w || this.selCanvas.height !== h) {
+      this.selCanvas.width = w;
+      this.selCanvas.height = h;
+      this.selCtx.clearRect(0, 0, w, h);
+      if (opMode === 'replace') {
+        this.penPoints = [];
+        this.penClosedPaths = [];
+        store.selInvert = false;
+      }
+    }
+    const curImg = this.selCtx.getImageData(0, 0, w, h);
+    const cur = curImg.data;
+    let count = 0;
+    for (let i = 0; i < w * h; i++) {
+      const hasAlpha = px[i * 4 + 3] > 12;
+      if (!hasAlpha) continue;
+      const p = i * 4;
+      if (opMode === 'sub') {
+        cur[p] = cur[p + 1] = cur[p + 2] = cur[p + 3] = 0;
+      } else {
+        cur[p] = cur[p + 1] = cur[p + 2] = cur[p + 3] = 255;
+        count++;
+      }
+    }
+    this.selCtx.putImageData(curImg, 0, 0);
+    this._rebuildSelTint();
+    this.dirty = true;
+    this.cb.onSelectionChange?.();
+    this.cb.onSelectionCommitted?.(
+      opMode === 'add' ? '加选图层像素' : opMode === 'sub' ? '减选图层像素' : '载入图层选区',
+      beforeSnap,
+      this.captureSelectionSnapshot()
+    );
+    return count > 0 || opMode === 'sub';
   }
 
   _runMagicWand(artX, artY, opMode = 'replace') {
@@ -1753,7 +1811,7 @@ export class CanvasEngine {
     }
     if (store.tool === 'move') this.canvas.style.cursor = 'move';
     else if (['eraser', 'restore', 'paint', 'clone', 'blur'].includes(store.tool)) this.canvas.style.cursor = 'none';
-    else if (['pen', 'wand', 'annotate', 'eyedropper'].includes(store.tool)) this.canvas.style.cursor = 'crosshair';
+    else if (['pen', 'wand', 'marquee', 'annotate', 'eyedropper'].includes(store.tool)) this.canvas.style.cursor = 'crosshair';
     else this.canvas.style.cursor = 'grab';
   }
 

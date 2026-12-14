@@ -415,12 +415,13 @@ export function renderLayerTree(containerEl, callbacks) {
       if (!matchesFilter(node)) continue;
       const isFolder = node.kind === 'folder';
       const isSelected = store.selectedId === node.id;
+      const isMultiSel = !isSelected && store.selectedIds?.has(node.id);
       const isHidden = store.hiddenNodes.has(node.id);
       const isSolo = store.soloTargetId === node.id;
       const isShowcaseCur = store.showcaseCurrentId === node.id;
 
       const row = document.createElement('div');
-      row.className = `layer-row ${isFolder ? 'is-folder' : 'is-layer'} ${isSelected ? 'selected' : ''} ${isHidden ? 'is-hidden' : ''} ${node.is_original ? 'is-original' : ''} ${isSolo ? 'is-solo' : ''} ${isShowcaseCur ? 'is-showcase-current' : ''}`;
+      row.className = `layer-row ${isFolder ? 'is-folder' : 'is-layer'} ${isSelected ? 'selected' : ''} ${isMultiSel ? 'multi-selected' : ''} ${isHidden ? 'is-hidden' : ''} ${node.is_original ? 'is-original' : ''} ${isSolo ? 'is-solo' : ''} ${isShowcaseCur ? 'is-showcase-current' : ''}`;
       row.style.setProperty('--depth', String(depth));
       row.dataset.nodeId = node.id;
       row.draggable = true;
@@ -525,6 +526,7 @@ export function renderLayerTree(containerEl, callbacks) {
       } else {
         const thumb = document.createElement('div');
         thumb.className = 'layer-thumb';
+        thumb.title = 'Ctrl + 点击缩略图：载入该图层不透明像素为选区（Shift加选 / Alt减选）';
         if (node.exists) {
           const img = document.createElement('img');
           img.loading = 'lazy';
@@ -532,6 +534,13 @@ export function renderLayerTree(containerEl, callbacks) {
           img.src = API.thumbUrl(store.projectId, node);
           thumb.appendChild(img);
         }
+        thumb.onclick = (ev) => {
+          if (ev.ctrlKey || ev.metaKey) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            callbacks.onLoadLayerSelection?.(node, ev);
+          }
+        };
         row.appendChild(thumb);
       }
 
@@ -659,11 +668,39 @@ export function renderLayerTree(containerEl, callbacks) {
       right.appendChild(movers);
       row.appendChild(right);
 
-      // 选中行（已选中行不再重建 DOM，彻底保留原生双击改名手感！）
+      // PS 选中与多选（Ctrl+点击复选 / Shift+点击连选；单击已选行不重建 DOM 保留双击改名手感）
       row.onclick = (ev) => {
         if (ev.target?.classList?.contains('inline-rename')) return;
-        if (store.selectedId === node.id) return;
+        if (!store.selectedIds) store.selectedIds = new Set();
+        if (ev.ctrlKey || ev.metaKey) {
+          if (store.selectedIds.has(node.id) && store.selectedIds.size > 1) {
+            store.selectedIds.delete(node.id);
+            if (store.selectedId === node.id) store.selectedId = [...store.selectedIds][0] || null;
+          } else {
+            if (store.selectedId) store.selectedIds.add(store.selectedId);
+            store.selectedIds.add(node.id);
+            store.selectedId = node.id;
+          }
+          saveProjectMemory();
+          callbacks.onSelectChange?.();
+          return;
+        }
+        if (ev.shiftKey && store.selectedId && store.selectedId !== node.id) {
+          const visibleIds = [...containerEl.querySelectorAll('.layer-row')].map((el) => el.dataset.nodeId).filter(Boolean);
+          const a = visibleIds.indexOf(store.selectedId);
+          const b = visibleIds.indexOf(node.id);
+          if (a >= 0 && b >= 0) {
+            const [lo, hi] = a < b ? [a, b] : [b, a];
+            store.selectedIds = new Set(visibleIds.slice(lo, hi + 1));
+            store.selectedId = node.id;
+            saveProjectMemory();
+            callbacks.onSelectChange?.();
+            return;
+          }
+        }
+        if (store.selectedId === node.id && store.selectedIds.size <= 1) return;
         store.selectedId = node.id;
+        store.selectedIds = new Set([node.id]);
         saveProjectMemory();
         callbacks.onSelectChange?.();
       };

@@ -1568,6 +1568,219 @@ def api_extract_sublayer(project_id: str, layer_id: str):
     })
 
 
+@app.route("/api/project/<project_id>/layer/<layer_id>/clear-selection", methods=["POST"])
+@app.route("/api/v1/projects/<project_id>/layers/<layer_id>/clear-selection", methods=["POST"])
+def api_clear_selection_pixels(project_id: str, layer_id: str):
+    """PS 经典 Delete/Backspace 逻辑：将当前图层选区内的像素无损清空变透明，自动留存前后快照支持 Ctrl+Z/Ctrl+Y。"""
+    import cv2
+    payload = request.get_json(force=True) or {}
+    bezier_paths = payload.get("bezier_paths") or []
+    mask_data_url = payload.get("mask_data_url") or ""
+    invert = bool(payload.get("invert", False))
+    feather_px = float(np.clip(payload.get("feather_px", 0.0), 0.0, 20.0))
+    antialias = bool(payload.get("antialias", True))
+
+    if not bezier_paths and not mask_data_url.startswith("data:image/png;base64,"):
+        return jsonify({"ok": False, "error": "当前没有活跃选区"}), 400
+
+    with _LOCK:
+        data, cfg_path = load_project(project_id)
+        tree = ensure_tree(data)
+        node = find_node_in_tree(tree, layer_id)
+        if node is None or node.get("kind") == "folder" or node.get("is_original"):
+            return jsonify({"ok": False, "error": "请选择普通拆分图层（原画参考 L00 不可直接挖空）"}), 400
+        layers_dir = Path(data["layers_dir"])
+        fpath = layers_dir / node.get("filename", "")
+        if not fpath.exists():
+            return jsonify({"ok": False, "error": "图层 PNG 不存在"}), 404
+
+        cw = int(data.get("canvas_width", 1920))
+        ch = int(data.get("canvas_height", 1080))
+        src_im = Image.open(fpath).convert("RGBA")
+        if src_im.size != (cw, ch):
+            src_im = src_im.resize((cw, ch), Image.LANCZOS)
+        src_arr = np.array(src_im, dtype=np.float32)
+
+        sel_mask = np.zeros((ch, cw), dtype=np.float32)
+        if mask_data_url.startswith("data:image/png;base64,"):
+            raw = base64.b64decode(mask_data_url.split(",", 1)[1])
+            m_im = Image.open(io.BytesIO(raw)).convert("L")
+            if m_im.size != (cw, ch):
+                m_im = m_im.resize((cw, ch), Image.LANCZOS)
+            sel_mask = np.maximum(sel_mask, np.asarray(m_im, dtype=np.float32) / 255.0)
+        if bezier_paths:
+            sel_mask = np.maximum(sel_mask, _rasterize_bezier_paths(bezier_paths, cw, ch))
+        if invert:
+            sel_mask = 1.0 - sel_mask
+
+        if feather_px >= 0.35:
+            sel_mask = cv2.GaussianBlur(sel_mask, (0, 0), float(feather_px))
+        elif antialias:
+            sel_mask = cv2.GaussianBlur(sel_mask, (0, 0), 0.5)
+
+        cleared_px = int(((sel_mask > 0.1) & (src_arr[..., 3] > 4.0)).sum())
+        snap_before = _snapshot_layer(layers_dir, layer_id, fpath, tag="before_del_sel", note="删除选区像素前备份")
+        src_arr[..., 3] = src_arr[..., 3] * (1.0 - np.clip(sel_mask, 0.0, 1.0))
+        out_u8 = np.clip(np.round(src_arr), 0, 255).astype(np.uint8)
+        out_u8[out_u8[..., 3] == 0, :3] = 0
+        tmp = fpath.with_suffix(".delsel.tmp.png")
+        Image.fromarray(out_u8, "RGBA").save(tmp, compress_level=1)
+        os.replace(tmp, fpath)
+        mtime = fpath.stat().st_mtime
+        snap_after = _snapshot_layer(layers_dir, layer_id, fpath, tag="after_del_sel", note="删除选区像素后状态")
+
+    publish_event("layer_updated", {"project_id": project_id, "layer_id": layer_id, "reason": "brush_baked", "mtime": mtime})
+    return jsonify({
+        "ok": True,
+        "layer_id": layer_id,
+        "cleared_pixels": cleared_px,
+        "before_version_id": snap_before.get("version_id") if snap_before else None,
+        "after_version_id": snap_after.get("version_id") if snap_after else None,
+        "mtime": mtime,
+    })
+
+
+@app.route("/api/project/<project_id>/layer/<layer_id>/duplicate", methods=["POST"])
+@app.route("/api/v1/projects/<project_id>/layers/<layer_id>/duplicate", methods=["POST"])
+def api_duplicate_layer(project_id: str, layer_id: str):
+    """PS 经典 Ctrl+J（无选区时）：直接复制当前图层并插在原图层正上方。"""
+    with _LOCK:
+        data, cfg_path = load_project(project_id)
+        tree = ensure_tree(data)
+        loc = _find_parent_and_index(tree, layer_id)
+        if loc is None:
+            return jsonify({"ok": False, "error": f"找不到图层 {layer_id}"}), 404
+        parent_list, src_idx, _ = loc
+        src_node = parent_list[src_idx]
+        if src_node.get("kind") == "folder":
+            return jsonify({"ok": False, "error": "暂不支持直接复制整个文件夹，请选中单个图层"}), 400
+
+        layers_dir = Path(data["layers_dir"])
+        layers_dir.mkdir(parents=True, exist_ok=True)
+        is_orig = bool(src_node.get("is_original"))
+        src_path = Path(data["original_image"]) if is_orig else (layers_dir / src_node.get("filename", ""))
+        if not src_path.exists():
+            return jsonify({"ok": False, "error": "源图层文件不存在"}), 404
+
+        existing_ids = {n.get("id") for n in flatten_layers(tree)}
+        base_id = "L01" if is_orig else layer_id
+        k = 1
+        while f"{base_id}_C{k:02d}" in existing_ids:
+            k += 1
+        new_id = f"{base_id}_C{k:02d}"
+        base_name = (src_node.get("name") or layer_id).strip()
+        new_name = f"{base_name} 副本" if not base_name.endswith("副本") else f"{base_name}{k}"
+        safe_fn = re.sub(r'[\\/:*?"<>|\s]+', "_", new_name)[:36] or new_id
+        new_filename = f"{new_id}_{safe_fn}.png"
+        dst_path = layers_dir / new_filename
+
+        if is_orig:
+            Image.open(src_path).convert("RGBA").save(dst_path, compress_level=1)
+        else:
+            shutil.copy2(src_path, dst_path)
+
+        new_node = {
+            "kind": "layer",
+            "id": new_id,
+            "name": new_name,
+            "filename": new_filename,
+            "motion": src_node.get("motion", ""),
+            "whitelist": src_node.get("whitelist", ""),
+            "blacklist": src_node.get("blacklist", ""),
+            "blend_mode": src_node.get("blend_mode", "normal"),
+            "opacity": int(src_node.get("opacity", 100)),
+            "status": "pending_review",
+            "review_note": "",
+            "progress": {"state": "done", "percent": 100, "stage": "已复制图层"},
+        }
+        insert_idx = src_idx + 1 if is_orig else src_idx
+        parent_list.insert(insert_idx, new_node)
+        data["tree"] = strip_runtime_fields(tree)
+        data.pop("layers", None)
+        data["updated_at"] = int(time.time())
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    publish_event("tree_changed", {"project_id": project_id, "reason": "sublayer_extracted", "new_layer_id": new_id})
+    return jsonify({"ok": True, "new_layer_id": new_id, "new_name": new_name})
+
+
+@app.route("/api/project/<project_id>/layers/merge", methods=["POST"])
+@app.route("/api/v1/projects/<project_id>/layers/merge", methods=["POST"])
+def api_merge_layers(project_id: str):
+    """PS 经典 Ctrl+E（向下合并 / 合并选中图层）：按真实 Z 序和透明度合成至最底层目标，自动备份支持 Ctrl+Z。"""
+    payload = request.get_json(force=True) or {}
+    layer_ids = [str(x) for x in (payload.get("layer_ids") or []) if x]
+    if len(layer_ids) < 2:
+        return jsonify({"ok": False, "error": "至少需要 2 个图层才能合并"}), 400
+
+    with _LOCK:
+        data, cfg_path = load_project(project_id)
+        tree = ensure_tree(data)
+        flat = [l for l in flatten_layers(tree) if not l.get("is_original")]
+        # 按树中自顶向下的真实渲染顺序排列选中图层（tree[0] 最顶层，末尾最底层）
+        id_set = set(layer_ids)
+        ordered = [l for l in flat if l.get("id") in id_set]
+        if len(ordered) < 2:
+            return jsonify({"ok": False, "error": "未找到足够的可合并普通图层"}), 400
+
+        target_node = ordered[-1]  # 最底层作为合并接收目标（与 PS Ctrl+E 向下合并完全一致）
+        upper_nodes = ordered[:-1]
+        layers_dir = Path(data["layers_dir"])
+        target_path = layers_dir / target_node.get("filename", "")
+        if not target_path.exists():
+            return jsonify({"ok": False, "error": f"目标图层文件不存在：{target_node.get('id')}"}), 404
+
+        cw = int(data.get("canvas_width", 1920))
+        ch = int(data.get("canvas_height", 1080))
+        snap_before = _snapshot_layer(layers_dir, target_node["id"], target_path, tag="before_merge", note=f"合并 {len(ordered)} 层前备份")
+
+        # 自底向上叠合（先底后顶，严格遵守图层不透明度）
+        comp = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        for n in reversed(ordered):
+            p = layers_dir / n.get("filename", "")
+            if not p.exists():
+                continue
+            im = Image.open(p).convert("RGBA")
+            if im.size != (cw, ch):
+                im = im.resize((cw, ch), Image.LANCZOS)
+            op = max(0.0, min(1.0, float(n.get("opacity", 100)) / 100.0))
+            if op < 0.999:
+                arr = np.array(im, dtype=np.float32)
+                arr[..., 3] *= op
+                im = Image.fromarray(np.clip(np.round(arr), 0, 255).astype(np.uint8), "RGBA")
+            comp = Image.alpha_composite(comp, im)
+
+        tmp = target_path.with_suffix(".merge.tmp.png")
+        comp.save(tmp, compress_level=1)
+        os.replace(tmp, target_path)
+        target_node["opacity"] = 100
+        mtime = target_path.stat().st_mtime
+        snap_after = _snapshot_layer(layers_dir, target_node["id"], target_path, tag="after_merge", note=f"合并 {len(ordered)} 层后状态")
+
+        # 从图层树中移除已被合并进去的上层节点
+        for un in upper_nodes:
+            loc = _find_parent_and_index(tree, un["id"])
+            if loc is not None:
+                p_list, idx, _ = loc
+                p_list.pop(idx)
+
+        data["tree"] = strip_runtime_fields(tree)
+        data.pop("layers", None)
+        data["updated_at"] = int(time.time())
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    publish_event("tree_changed", {"project_id": project_id, "reason": "tree_saved"})
+    return jsonify({
+        "ok": True,
+        "target_layer_id": target_node["id"],
+        "target_name": target_node.get("name", target_node["id"]),
+        "merged_count": len(ordered),
+        "before_version_id": snap_before.get("version_id") if snap_before else None,
+        "after_version_id": snap_after.get("version_id") if snap_after else None,
+        "mtime": mtime,
+    })
+
+
 @app.route("/api/project/<project_id>/annotate", methods=["POST"])
 def api_save_annotation(project_id: str):
     """保存用户在画布上圈选标注的「下一个拆哪里 / 返工位置」，并合成叠底图供助手直读。"""
