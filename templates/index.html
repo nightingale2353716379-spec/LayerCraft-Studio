@@ -422,7 +422,10 @@
       </div>
       <div class="dock-sep"></div>
       <div class="dock-group">
-        <button class="dock-btn" data-tool="pen" title="PS 贝塞尔钢笔选区 (P) · 抠后自动补洞">
+        <button class="dock-btn" data-tool="marquee" title="矩形选框工具 (M) · 拖拽拉选区 / 单击取消选区 / Shift加选 / Alt减选">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-dasharray="3 2.5"><rect x="3" y="4" width="18" height="16" rx="1"/></svg>
+        </button>
+        <button class="dock-btn" data-tool="pen" title="PS 贝塞尔钢笔 (P) · 右键或 Ctrl+Enter 建立选区 · Alt 折断手柄">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
         </button>
         <button class="dock-btn" data-tool="wand" title="魔棒容差选区 (W) · Shift加选 / Alt减选">
@@ -936,9 +939,10 @@
         </div>
 
         <div id="selectToolbar" class="float-pill select-hud" hidden>
-          <span id="selModeTag" class="brush-mode-tag">钢笔选区</span>
+          <span id="selModeTag" class="brush-mode-tag">钢笔路径</span>
           <div id="selPenBox" class="sel-subbox">
-            <span id="selPenStatus" class="hint-text">单击折点 · 拖拽平滑曲线 · 点起点闭合</span>
+            <span id="selPenStatus" class="hint-text">右键或 Ctrl+Enter 建立选区 · Alt 断手柄</span>
+            <button id="btnPenMakeSel" class="btn primary-soft" disabled title="PS 建立选区弹窗（可设羽化半径、新建/添加到选区/从选区减去 · 快捷 Ctrl+Enter）">建立选区</button>
             <button id="btnPenClose" class="btn" disabled>闭合路径</button>
             <button id="btnPenUndoPt" class="btn" disabled>退一点</button>
           </div>
@@ -952,17 +956,18 @@
           <select id="selTargetSlotSel" class="showcase-preset-sel" aria-label="拆出目标槽位">
             <option value="">→ 新建独立子层</option>
           </select>
-          <input id="selNewNameInput" class="search-input sel-name-in" type="text" placeholder="新子层名..." />
-          <label class="sel-chk"><input id="selAaChk" type="checkbox" checked />抗锯齿</label>
-          <select id="selFillHoleSel" class="showcase-preset-sel" aria-label="原层挖空处理">
-            <option value="fast_local" selected>剪切 + 自动补洞</option>
-            <option value="none">剪切（留缺口）</option>
+          <input id="selNewNameInput" class="search-input sel-name-in" type="text" placeholder="新图层名..." />
+          <label class="sel-chk"><input id="selAaChk" type="checkbox" checked />消除锯齿</label>
+          <select id="selFillHoleSel" class="showcase-preset-sel" aria-label="原层处理模式">
+            <option value="none" selected>剪切（PS 默认留缺口）</option>
+            <option value="fast_local">剪切 + 无黑边补洞</option>
             <option value="queue_ai">剪切 + AI 补洞</option>
-            <option value="copy">仅复制拆层</option>
+            <option value="copy">仅复制 (Ctrl+J)</option>
           </select>
-          <button id="btnSelInvert" class="btn">反选</button>
-          <button id="btnSelExtract" class="btn primary" disabled title="PS 快捷：Ctrl+J 复制选区到新层 · Ctrl+Shift+J 剪切选区到新层">拆为子层</button>
-          <button id="btnSelClear" class="btn" disabled>清空</button>
+          <button id="btnSelInvert" class="btn" title="反选 (Ctrl+Shift+I)">反选</button>
+          <button id="btnSelCopyLayer" class="btn" disabled title="PS 经典 Ctrl+J：将选区复制到新图层（原层不变）">复制层 ^J</button>
+          <button id="btnSelExtract" class="btn primary" disabled title="PS 经典 Ctrl+Shift+J：将选区剪切到新图层">剪切层 ^⇧J</button>
+          <button id="btnSelClear" class="btn" disabled title="PS 经典 Ctrl+D：取消选区并清空路径">取消选区 ^D</button>
         </div>
 
         <div id="brushToolbar" class="float-pill brush-hud" hidden>
@@ -1895,8 +1900,38 @@
     </div>
   </div>
 
-  <!-- 小眼睛右键快捷菜单 -->
+  <!-- 小眼睛/图层右键快捷菜单 & PS 钢笔/选区画布右键菜单 -->
   <div id="eyeContextMenu" class="ctx-menu" role="menu" hidden></div>
+  <div id="penContextMenu" class="ctx-menu" role="menu" hidden></div>
+
+  <!-- PS 经典「建立选区」精简弹窗（羽化半径 / 消除锯齿 / 新建·添加·减去） -->
+  <div id="makeSelectionModal" class="modal-backdrop" hidden>
+    <div class="modal-dialog narrow" style="max-width:340px" role="dialog" aria-labelledby="makeSelHeading">
+      <div class="modal-head" style="padding:12px 16px">
+        <h3 id="makeSelHeading" style="font-size:14px;margin:0">建立选区</h3>
+        <button id="btnCloseMakeSel" type="button" class="btn" style="height:26px;padding:0 8px;font-size:12px">取消</button>
+      </div>
+      <form id="makeSelectionForm" class="modal-body" style="padding:14px 16px;gap:12px">
+        <div class="form-row" style="padding:8px 10px">
+          <label for="msFeatherInput">羽化半径 (像素)</label>
+          <input id="msFeatherInput" class="form-input" type="number" min="0" max="20" step="0.5" value="0" style="min-width:86px;width:86px;height:28px" />
+        </div>
+        <label class="sel-chk" style="font-size:12.5px;padding-left:2px">
+          <input id="msAntialiasChk" type="checkbox" checked />消除锯齿 (推荐)
+        </label>
+        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:7px">
+          <div style="font-size:11.5px;font-weight:700;color:var(--text-2)">操作</div>
+          <label class="sel-chk" style="font-size:12.5px"><input type="radio" name="msOp" value="new" checked />新建选区 (Ctrl+Enter)</label>
+          <label class="sel-chk" style="font-size:12.5px"><input type="radio" name="msOp" value="add" />添加到选区 (Ctrl+Shift+Enter)</label>
+          <label class="sel-chk" style="font-size:12.5px"><input type="radio" name="msOp" value="sub" />从选区中减去 (Ctrl+Alt+Enter)</label>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+          <button id="btnCancelMakeSel" type="button" class="btn">取消</button>
+          <button type="submit" class="btn primary" style="padding:0 18px">确定</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <!-- 自动更新弹窗（启动静默检测 / 设置页手动检测） -->
   <div id="appUpdateModal" class="modal-mask" hidden>

@@ -816,14 +816,21 @@ def api_apply_layer_brush(project_id: str, layer_id: str):
 
         out_u8 = np.clip(np.round(layer_arr), 0, 255).astype(np.uint8)
         out_u8[out_u8[..., 3] == 0, :3] = 0
-        _snapshot_layer(Path(data["layers_dir"]), layer_id, fpath, tag="before_brush", note=f"画笔保存前备份 ({len(strokes)} 笔)")
+        snap_before = _snapshot_layer(Path(data["layers_dir"]), layer_id, fpath, tag="before_brush", note=f"画笔保存前备份 ({len(strokes)} 笔)")
         tmp = fpath.with_suffix(".brush.tmp.png")
         Image.fromarray(out_u8, "RGBA").save(tmp, compress_level=1)
         os.replace(tmp, fpath)
         mtime = fpath.stat().st_mtime
+        snap_after = _snapshot_layer(Path(data["layers_dir"]), layer_id, fpath, tag="after_brush", note=f"画笔保存后状态 ({len(strokes)} 笔)")
 
     publish_event("layer_updated", {"project_id": project_id, "layer_id": layer_id, "reason": "brush_baked", "mtime": mtime})
-    return jsonify({"ok": True, "applied_strokes": len(strokes), "mtime": mtime})
+    return jsonify({
+        "ok": True,
+        "applied_strokes": len(strokes),
+        "mtime": mtime,
+        "before_version_id": snap_before.get("version_id") if snap_before else None,
+        "after_version_id": snap_after.get("version_id") if snap_after else None,
+    })
 
 
 @app.route("/api/project/<project_id>/layer/<layer_id>/color-adjust", methods=["POST"])

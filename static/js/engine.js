@@ -512,6 +512,7 @@ export class CanvasEngine {
       penPoints: this.penPoints.map((p) => ({ ...p })),
       penClosedPaths: this.penClosedPaths.map((path) => ({
         mode: path.mode,
+        isSelection: !!path.isSelection,
         points: path.points.map((p) => ({ ...p })),
       })),
       hasWandMask: !!this.hasWandMask,
@@ -533,6 +534,7 @@ export class CanvasEngine {
     this.penPoints = (snap.penPoints || []).map((p) => ({ ...p }));
     this.penClosedPaths = (snap.penClosedPaths || []).map((path) => ({
       mode: path.mode,
+      isSelection: !!path.isSelection,
       points: (path.points || []).map((p) => ({ ...p })),
     }));
     store.selInvert = !!snap.selInvert;
@@ -572,11 +574,20 @@ export class CanvasEngine {
   }
 
   getSelectionSummary() {
+    const workingClosedCount = this.penClosedPaths.filter((p) => !p.isSelection).length;
+    const selectionCount = this.penClosedPaths.filter((p) => !!p.isSelection).length;
+    const hasWorkingPath = this.penPoints.length > 0 || workingClosedCount > 0;
+    const hasActiveSelection = selectionCount > 0 || this.hasWandMask;
     return {
       openPts: this.penPoints.length,
+      workingClosedCount,
+      selectionCount,
       closedCount: this.penClosedPaths.length,
       hasWand: this.hasWandMask,
+      hasWorkingPath,
+      hasActiveSelection,
       canClose: this.penPoints.length >= 3,
+      canMakeSelection: this.penPoints.length >= 3 || workingClosedCount > 0,
       canExtract: this.penClosedPaths.length > 0 || this.hasWandMask || this.penPoints.length >= 3,
     };
   }
@@ -587,11 +598,62 @@ export class CanvasEngine {
     this.penClosedPaths.push({
       points: this.penPoints.map((p) => ({ ...p })),
       mode,
+      isSelection: false,
     });
     this.penPoints = [];
     this.dirty = true;
     this.cb.onSelectionChange?.();
     this.cb.onSelectionCommitted?.('钢笔闭合路径', before, this.captureSelectionSnapshot());
+    return true;
+  }
+
+  convertPenPathToSelection(op = 'new', { feather, antialias } = {}) {
+    const working = this.penClosedPaths.filter((p) => !p.isSelection);
+    if (this.penPoints.length >= 3) {
+      working.push({ points: this.penPoints.map((p) => ({ ...p })), mode: 'add', isSelection: false });
+    }
+    if (!working.length) return false;
+    const before = this.captureSelectionSnapshot();
+    if (typeof feather === 'number' && Number.isFinite(feather)) {
+      store.selFeather = Math.max(0, Math.min(20, feather));
+    }
+    if (typeof antialias === 'boolean') {
+      store.selAntialias = antialias;
+    }
+    const existingSels = this.penClosedPaths.filter((p) => !!p.isSelection);
+    const mode = op === 'sub' ? 'sub' : 'add';
+    const converted = working.map((p) => ({
+      points: p.points.map((pt) => ({ ...pt })),
+      mode,
+      isSelection: true,
+    }));
+    if (op === 'new') {
+      this.penClosedPaths = converted;
+      this.hasWandMask = false;
+      this.selCanvas.width = 1;
+      this.selCanvas.height = 1;
+      this.selTintCanvas.width = 1;
+      this.selTintCanvas.height = 1;
+    } else {
+      this.penClosedPaths = [...existingSels, ...converted];
+    }
+    this.penPoints = [];
+    this.dirty = true;
+    this.cb.onSelectionChange?.();
+    const lbl = op === 'add' ? '添加到选区' : op === 'sub' ? '从选区减去' : '建立选区';
+    this.cb.onSelectionCommitted?.(lbl, before, this.captureSelectionSnapshot());
+    return true;
+  }
+
+  deleteWorkingPenPath() {
+    const hasWorking = this.penPoints.length > 0 || this.penClosedPaths.some((p) => !p.isSelection);
+    if (!hasWorking) return false;
+    const before = this.captureSelectionSnapshot();
+    this.penPoints = [];
+    this.penClosedPaths = this.penClosedPaths.filter((p) => !!p.isSelection);
+    this.dirty = true;
+    this.cb.onSelectionChange?.();
+    this.cb.onSelectionCommitted?.('删除当前路径', before, this.captureSelectionSnapshot());
     return true;
   }
 
@@ -1091,6 +1153,45 @@ export class CanvasEngine {
   /**
    * 增量同步所有已出图层的 ImageBitmap：仅加载新增或 mtime 变化的那几层，绝不销毁未变图层。
    */
+  async reloadLayerBitmap(proj, layerId, quality) {
+    if (!proj || !layerId) return false;
+    const node = findNode(proj.tree || [], layerId);
+    if (!node || !node.exists) return false;
+    const url = API.layerImageUrl(store.projectId, node, quality);
+    const key = `${store.projectId}|${node.id}|${url}`;
+    const pidSnapshot = store.projectId;
+    try {
+      const r = await fetch(url, { cache: 'no-store' });
+      if (!r.ok) return false;
+      const blob = await r.blob();
+      const bmp = await createImageBitmap(blob);
+      if (store.projectId !== pidSnapshot) {
+        bmp.close?.();
+        return false;
+      }
+      const prev = this.bitmaps.get(node.id);
+      this.bitmaps.set(node.id, { key, bitmap: bmp });
+      this._bitmapVersion++;
+      if (prev && prev.bitmap && prev.bitmap !== bmp) {
+        try { prev.bitmap.close?.(); } catch (e) {}
+      }
+      this.dirty = true;
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  consumeSavedBrushStrokes(layerId, count) {
+    if (this.brushLayerId !== layerId) return;
+    if (count >= this.brushStrokes.length) {
+      this.clearBrushEdits();
+    } else {
+      this.brushStrokes.splice(0, count);
+      this.rebuildBrushPreview();
+    }
+  }
+
   syncBitmaps(proj, quality) {
     if (!proj) return;
     this._activeQuality = String(quality || '2k');
@@ -1343,6 +1444,17 @@ export class CanvasEngine {
         return;
       }
 
+      if (store.tool === 'marquee') {
+        const before = this.captureSelectionSnapshot();
+        const op = ev.altKey ? 'sub' : (ev.shiftKey ? 'add' : 'new');
+        store.isInteracting = true;
+        this.marqueeRect = { x0: art.x, y0: art.y, x1: art.x, y1: art.y, op };
+        this.drag = { kind: 'marquee', startX: art.x, startY: art.y, op, before };
+        this.canvas.setPointerCapture(ev.pointerId);
+        this.dirty = true;
+        return;
+      }
+
       if (store.tool === 'wand') {
         const opMode = ev.altKey ? 'sub' : (ev.shiftKey ? 'add' : 'replace');
         this._runMagicWand(art.x, art.y, opMode);
@@ -1483,6 +1595,9 @@ export class CanvasEngine {
         this._drawAnnoSegment(this.drag.lastX, this.drag.lastY, tx, ty);
         this.drag.lastX = tx;
         this.drag.lastY = ty;
+      } else if (this.drag.kind === 'marquee') {
+        this.marqueeRect = { x0: this.drag.startX, y0: this.drag.startY, x1: art.x, y1: art.y, op: this.drag.op };
+        this.dirty = true;
       } else if (this.drag.kind === 'pen_place') {
         const pt = this.drag.point;
         pt.hxOut = art.x;
@@ -1567,6 +1682,39 @@ export class CanvasEngine {
         this.brushStrokes.push(finished.stroke);
         this.cb.onBrushStrokeCommitted?.(finished.layerId, finished.stroke);
         this.cb.onBrushStateChange?.();
+      } else if (finished.kind === 'marquee') {
+        const mr = this.marqueeRect;
+        this.marqueeRect = null;
+        if (mr) {
+          const x0 = Math.min(mr.x0, mr.x1);
+          const y0 = Math.min(mr.y0, mr.y1);
+          const x1 = Math.max(mr.x0, mr.x1);
+          const y1 = Math.max(mr.y0, mr.y1);
+          if ((x1 - x0) < 3 && (y1 - y0) < 3) {
+            // PS 经典习惯：矩形选框单击画布空白处直接取消选区！
+            if (finished.op === 'new') this.clearSelection({ recordUndo: true });
+          } else {
+            const rectPts = [
+              { x: x0, y: y0, hxIn: x0, hyIn: y0, hxOut: x0, hyOut: y0 },
+              { x: x1, y: y0, hxIn: x1, hyIn: y0, hxOut: x1, hyOut: y0 },
+              { x: x1, y: y1, hxIn: x1, hyIn: y1, hxOut: x1, hyOut: y1 },
+              { x: x0, y: y1, hxIn: x0, hyIn: y1, hxOut: x0, hyOut: y1 },
+            ];
+            const item = { points: rectPts, mode: finished.op === 'sub' ? 'sub' : 'add', isSelection: true };
+            if (finished.op === 'new') {
+              this.penClosedPaths = [item];
+              this.hasWandMask = false;
+              this.selCanvas.width = 1;
+              this.selCanvas.height = 1;
+              this.selTintCanvas.width = 1;
+              this.selTintCanvas.height = 1;
+            } else {
+              this.penClosedPaths.push(item);
+            }
+            this.cb.onSelectionChange?.();
+            this.cb.onSelectionCommitted?.(finished.op === 'sub' ? '矩形减选' : finished.op === 'add' ? '矩形加选' : '矩形选区', finished.before, this.captureSelectionSnapshot());
+          }
+        }
       } else if (finished.kind === 'pen_place' || finished.kind === 'pen_move_pt' || finished.kind === 'pen_move_handle') {
         if (finished.penBefore) {
           const lbl = finished.kind === 'pen_place' ? '钢笔落点' : finished.kind === 'pen_move_pt' ? '移动钢笔锚点' : '调整钢笔手柄';
@@ -2000,44 +2148,87 @@ export class CanvasEngine {
       }
     };
 
-    // 2. 已闭合钢笔路径（实心淡绿填充 + 白底虚线描边）
+    // 2. 已闭合路径（区分 PS 蚂蚁线选区 vs PS 蓝色矢量路径，彻底去掉糊住线条的绿罩！）
+    let hasAnts = false;
     for (const item of this.penClosedPaths) {
       const pts = item.points;
       if (pts.length < 3) continue;
       tracePath(pts, true);
-      ctx.fillStyle = item.mode === 'sub' ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.24)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-      ctx.lineWidth = 2.6 * invZ;
-      ctx.stroke();
-      ctx.setLineDash([7 * invZ, 5 * invZ]);
-      ctx.lineDashOffset = -((performance.now() * 0.025) % 24) * invZ;
-      ctx.strokeStyle = item.mode === 'sub' ? '#ef4444' : '#059669';
-      ctx.lineWidth = 1.6 * invZ;
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.lineDashOffset = 0;
 
-      if (store.tool === 'pen') {
-        const sq = 4 * invZ;
-        for (const p of pts) {
-          ctx.fillStyle = '#ffffff';
-          ctx.strokeStyle = '#059669';
-          ctx.lineWidth = 1.3 * invZ;
-          ctx.fillRect(p.x - sq, p.y - sq, sq * 2, sq * 2);
-          ctx.strokeRect(p.x - sq, p.y - sq, sq * 2, sq * 2);
+      if (item.isSelection) {
+        hasAnts = true;
+        // 纯正 PS 黑白滚动蚂蚁线（零绿罩遮挡发丝与首饰！）
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+        ctx.lineWidth = 1.6 * invZ;
+        ctx.stroke();
+        ctx.setLineDash([5 * invZ, 5 * invZ]);
+        ctx.lineDashOffset = -((performance.now() * 0.022) % 20) * invZ;
+        ctx.strokeStyle = item.mode === 'sub' ? '#ef4444' : '#111827';
+        ctx.lineWidth = 1.4 * invZ;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineDashOffset = 0;
+      } else {
+        // PS 矢量闭合路径：清爽 1.2px PS 蓝细线 + 微白描边，零填充遮挡
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+        ctx.lineWidth = 2.2 * invZ;
+        ctx.stroke();
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 1.25 * invZ;
+        ctx.stroke();
+
+        if (store.tool === 'pen') {
+          const sq = 3.2 * invZ;
+          for (const p of pts) {
+            ctx.fillStyle = '#ffffff';
+            ctx.strokeStyle = '#2563eb';
+            ctx.lineWidth = 1.2 * invZ;
+            ctx.fillRect(p.x - sq, p.y - sq, sq * 2, sq * 2);
+            ctx.strokeRect(p.x - sq, p.y - sq, sq * 2, sq * 2);
+          }
         }
       }
     }
 
-    // 3. 正在绘制的钢笔开放路径 + 橡皮筋曲线预览 + 锚点手柄
+    // 实时矩形选框拖拽预览 (M)
+    if (this.marqueeRect) {
+      hasAnts = true;
+      const x0 = Math.min(this.marqueeRect.x0, this.marqueeRect.x1);
+      const y0 = Math.min(this.marqueeRect.y0, this.marqueeRect.y1);
+      const rw = Math.abs(this.marqueeRect.x1 - this.marqueeRect.x0);
+      const rh = Math.abs(this.marqueeRect.y1 - this.marqueeRect.y0);
+      ctx.beginPath();
+      ctx.rect(x0, y0, rw, rh);
+      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+      ctx.lineWidth = 1.6 * invZ;
+      ctx.stroke();
+      ctx.setLineDash([5 * invZ, 5 * invZ]);
+      ctx.lineDashOffset = -((performance.now() * 0.022) % 20) * invZ;
+      ctx.strokeStyle = this.marqueeRect.op === 'sub' ? '#ef4444' : '#111827';
+      ctx.lineWidth = 1.4 * invZ;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineDashOffset = 0;
+    }
+
+    // 蚂蚁线低功耗缓慢滚动定时器（每 150ms 触发一帧，零 CPU 负担）
+    if (hasAnts && !this._antsTimer) {
+      this._antsTimer = setTimeout(() => {
+        this._antsTimer = 0;
+        if (this.penClosedPaths.some((p) => p.isSelection) || this.marqueeRect) {
+          this.dirty = true;
+        }
+      }, 150);
+    }
+
+    // 3. 正在绘制的钢笔开放路径（纯正 PS 蓝细线 + 锚点手柄）
     if (this.penPoints.length > 0) {
       tracePath(this.penPoints, false);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.lineWidth = 2.8 * invZ;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.lineWidth = 2.2 * invZ;
       ctx.stroke();
-      ctx.strokeStyle = '#10b981';
-      ctx.lineWidth = 1.6 * invZ;
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = 1.25 * invZ;
       ctx.stroke();
 
       // 实时橡皮筋预览曲线到光标
@@ -2046,15 +2237,15 @@ export class CanvasEngine {
         ctx.beginPath();
         ctx.moveTo(last.x, last.y);
         ctx.bezierCurveTo(last.hxOut, last.hyOut, this.lastCursorArt.x, this.lastCursorArt.y, this.lastCursorArt.x, this.lastCursorArt.y);
-        ctx.setLineDash([5 * invZ, 4 * invZ]);
-        ctx.strokeStyle = '#34d399';
-        ctx.lineWidth = 1.4 * invZ;
+        ctx.setLineDash([4 * invZ, 4 * invZ]);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.15 * invZ;
         ctx.stroke();
         ctx.setLineDash([]);
       }
 
-      const sq = 4.5 * invZ;
-      const hr = 3.5 * invZ;
+      const sq = 3.5 * invZ;
+      const hr = 3.0 * invZ;
       for (let i = 0; i < this.penPoints.length; i++) {
         const p = this.penPoints[i];
         // 绘制贝塞尔切线手柄
@@ -2063,7 +2254,7 @@ export class CanvasEngine {
           ctx.moveTo(p.x, p.y);
           ctx.lineTo(p.hxIn, p.hyIn);
           ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 1.1 * invZ;
+          ctx.lineWidth = 1.0 * invZ;
           ctx.stroke();
           ctx.beginPath();
           ctx.arc(p.hxIn, p.hyIn, hr, 0, Math.PI * 2);
@@ -2075,24 +2266,24 @@ export class CanvasEngine {
           ctx.moveTo(p.x, p.y);
           ctx.lineTo(p.hxOut, p.hyOut);
           ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 1.1 * invZ;
+          ctx.lineWidth = 1.0 * invZ;
           ctx.stroke();
           ctx.beginPath();
           ctx.arc(p.hxOut, p.hyOut, hr, 0, Math.PI * 2);
           ctx.fillStyle = '#38bdf8';
           ctx.fill();
         }
-        // 起点悬停闭合光环提示
+        // 起点悬停闭合圆环提示（PS 同款小圆圈提示）
         if (i === 0 && this.penPoints.length >= 3 && this.lastCursorArt && Math.hypot(this.lastCursorArt.x - p.x, this.lastCursorArt.y - p.y) <= 12 * invZ) {
           ctx.beginPath();
-          ctx.arc(p.x, p.y, 10 * invZ, 0, Math.PI * 2);
-          ctx.strokeStyle = '#10b981';
-          ctx.lineWidth = 2 * invZ;
+          ctx.arc(p.x, p.y, 9 * invZ, 0, Math.PI * 2);
+          ctx.strokeStyle = '#2563eb';
+          ctx.lineWidth = 1.8 * invZ;
           ctx.stroke();
         }
-        ctx.fillStyle = i === 0 ? '#10b981' : '#ffffff';
-        ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 1.4 * invZ;
+        ctx.fillStyle = i === this.penPoints.length - 1 ? '#2563eb' : '#ffffff';
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 1.2 * invZ;
         ctx.fillRect(p.x - sq, p.y - sq, sq * 2, sq * 2);
         ctx.strokeRect(p.x - sq, p.y - sq, sq * 2, sq * 2);
       }

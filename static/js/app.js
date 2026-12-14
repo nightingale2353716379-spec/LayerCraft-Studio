@@ -943,13 +943,23 @@ async function runQcAutoScan() {
 function syncSelectHud() {
   const hud = $('selectToolbar');
   if (!hud) return;
-  const sum = engine?.getSelectionSummary?.() || { openPts: 0, closedCount: 0, hasWand: false, canClose: false, canExtract: false };
-  const isSelTool = store.tool === 'pen' || store.tool === 'wand';
+  const sum = engine?.getSelectionSummary?.() || {
+    openPts: 0, workingClosedCount: 0, selectionCount: 0, closedCount: 0,
+    hasWand: false, hasWorkingPath: false, hasActiveSelection: false,
+    canClose: false, canMakeSelection: false, canExtract: false,
+  };
+  const isSelTool = store.tool === 'pen' || store.tool === 'wand' || store.tool === 'marquee';
   hud.hidden = !(isSelTool || sum.canExtract || sum.openPts > 0);
   if (hud.hidden) return;
 
-  const isPen = store.tool === 'pen' || (store.tool !== 'wand' && !sum.hasWand);
-  $('selModeTag').textContent = store.tool === 'pen' ? '钢笔贝塞尔 (P)' : store.tool === 'wand' ? '魔棒选区 (W)' : '当前选区';
+  const isPen = store.tool === 'pen' || (store.tool !== 'wand' && store.tool !== 'marquee' && sum.hasWorkingPath);
+  $('selModeTag').textContent = store.tool === 'pen'
+    ? '钢笔路径 (P)'
+    : store.tool === 'marquee'
+      ? '矩形选框 (M)'
+      : store.tool === 'wand'
+        ? '魔棒选区 (W)'
+        : '当前选区';
   $('selPenBox').hidden = !isPen;
   $('selWandBox').hidden = store.tool !== 'wand';
   $('wandTolSlider').value = String(store.wandTolerance);
@@ -960,14 +970,18 @@ function syncSelectHud() {
   $('btnSelInvert').classList.toggle('active', !!store.selInvert);
 
   if (sum.openPts > 0) {
-    $('selPenStatus').textContent = `已放 ${sum.openPts} 锚点${sum.canClose ? '（点绿起点或按 Enter 闭合）' : '（继续点选，拖拽拉弧线）'}`;
-  } else if (sum.closedCount > 0) {
-    $('selPenStatus').textContent = `已闭合 ${sum.closedCount} 条路径 · 可拖锚点/手柄微调`;
+    $('selPenStatus').textContent = `路径 ${sum.openPts} 点${sum.canClose ? '（点起点闭合 · Ctrl+Enter 建选区）' : '（继续点选 · 拖拽拉弧线）'}`;
+  } else if (sum.workingClosedCount > 0) {
+    $('selPenStatus').textContent = `已闭合路径 · 右键或 Ctrl+Enter 建立蚂蚁线选区`;
+  } else if (sum.hasActiveSelection) {
+    $('selPenStatus').textContent = `蚂蚁线选区就绪 · Ctrl+J 复制 · Ctrl+Shift+J 剪切 · Ctrl+D 取消`;
   } else {
-    $('selPenStatus').textContent = '单击折点 · 拖拽平滑曲线 · 点起点闭合';
+    $('selPenStatus').textContent = '右键/Ctrl+Enter 建选区 · Alt 断手柄';
   }
+  if ($('btnPenMakeSel')) $('btnPenMakeSel').disabled = !sum.canMakeSelection;
   $('btnPenClose').disabled = !sum.canClose;
-  $('btnPenUndoPt').disabled = !(sum.openPts > 0 || sum.closedCount > 0);
+  $('btnPenUndoPt').disabled = !(sum.openPts > 0 || sum.workingClosedCount > 0);
+  if ($('btnSelCopyLayer')) $('btnSelCopyLayer').disabled = !sum.canExtract;
   $('btnSelExtract').disabled = !sum.canExtract;
   $('btnSelClear').disabled = !(sum.openPts > 0 || sum.closedCount > 0 || sum.hasWand);
 }
@@ -984,7 +998,7 @@ async function runExtractSublayer(modeOverride = null) {
     return;
   }
   // PS 肌肉记忆：Ctrl+J 复制到新层 (copy)，Ctrl+Shift+J 剪切到新层 (cut)
-  let effectiveFillHole = store.selFillHole || 'fast_local';
+  let effectiveFillHole = store.selFillHole || 'none';
   if (modeOverride === 'copy') {
     effectiveFillHole = 'copy';
   } else if (modeOverride === 'cut') {
@@ -999,6 +1013,7 @@ async function runExtractSublayer(modeOverride = null) {
   const btn = $('btnSelExtract');
   btn.disabled = true;
   btn.textContent = effectiveFillHole === 'copy' ? '正在复制选区...' : '正在剪切拆出...';
+  window.__lcSuppressRefresh?.(3200);
   try {
     const payload = engine.getSelectionPayload();
     const targetSlotId = $('selTargetSlotSel')?.value || '';
@@ -1007,10 +1022,10 @@ async function runExtractSublayer(modeOverride = null) {
       new_name: $('selNewNameInput').value.trim(),
       target_layer_id: targetSlotId,
       invert: !!store.selInvert,
-      feather_px: Number(store.selFeather ?? 0.8),
+      feather_px: Number(store.selFeather ?? 0),
       antialias: !!store.selAntialias,
       fill_hole: effectiveFillHole,
-      wrap_folder: true,
+      wrap_folder: false,
     });
     if (!res.ok) throw new Error(res.error || '拆出失败');
     engine.clearSelection();
@@ -1069,7 +1084,7 @@ async function runExtractSublayer(modeOverride = null) {
   } catch (err) {
     showToast(`拆出失败：${err.message}`);
   } finally {
-    btn.textContent = '拆为子层';
+    btn.textContent = '剪切层 ^⇧J';
     syncSelectHud();
   }
 }
@@ -2367,9 +2382,18 @@ async function loadProjectsList(selectId = null) {
   }
 }
 
-async function loadProject({ isRefresh = false, fit = false } = {}) {
+let suppressRefreshUntil = 0;
+let brushSavingActive = false;
+window.__lcSuppressRefresh = (ms = 2500) => {
+  suppressRefreshUntil = Math.max(suppressRefreshUntil, Date.now() + ms);
+};
+
+async function loadProject({ isRefresh = false, fit = false, silentBanner = false } = {}) {
   if (!store.projectId) return;
-  if (isRefresh && store.isInteracting) return; // 拖拽期间绝不打断
+  // 本地画笔未落盘、正在自动保存、刚做完本地操作或正在拖拽时，绝不用后台轮询覆盖画面导致回退！
+  if (isRefresh && (store.isInteracting || brushSavingActive || (engine?.brushStrokes?.length > 0) || Date.now() < suppressRefreshUntil)) {
+    return;
+  }
 
   let proj;
   try {
@@ -2437,7 +2461,7 @@ async function loadProject({ isRefresh = false, fit = false } = {}) {
       const sChg = prev && prev.status !== l.status;
       if (mChg || sChg) updatedNames.push(l.name);
     }
-    if (isRefresh && updatedNames.length > 0) showUpdateBanner(updatedNames);
+    if (isRefresh && !silentBanner && updatedNames.length > 0) showUpdateBanner(updatedNames);
     engine.syncBitmaps(proj, resolvePreviewQuality(settings.data));
   }
 
@@ -2731,23 +2755,65 @@ function bindKeyboard() {
       return;
     }
 
-    // PS 钢笔 / 魔棒选区快捷操作：Ctrl+J 复制选区到新层，Ctrl+Shift+J 剪切选区到新层，Backspace 退锚点，Enter 闭合路径
-    if (!inInput && (store.tool === 'pen' || store.tool === 'wand' || engine?.getSelectionSummary?.().canExtract)) {
+    // PS 全局选区快捷键（任意工具下均生效：Ctrl+D 取消选区，Ctrl+Shift+I 反选，Ctrl+Enter 路径转蚂蚁线，Ctrl+J 复制，Ctrl+Shift+J 剪切）
+    if (!inInput && $('settingsModal')?.hidden && $('homeScreen')?.hidden) {
+      const selSum = engine?.getSelectionSummary?.() || {};
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.code === 'KeyD') {
+        if (selSum.openPts > 0 || selSum.closedCount > 0 || selSum.hasWand) {
+          ev.preventDefault();
+          engine.clearSelection({ recordUndo: true });
+          showToast('已取消选区 (Ctrl+D · Ctrl+Z 可恢复)');
+          return;
+        }
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && ev.code === 'KeyI') {
+        if (selSum.canExtract) {
+          ev.preventDefault();
+          store.selInvert = !store.selInvert;
+          syncSelectHud();
+          showToast(store.selInvert ? '已反选当前选区 (Ctrl+Shift+I)' : '已取消反选');
+          return;
+        }
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.code === 'Enter') {
+        if (selSum.canMakeSelection) {
+          ev.preventDefault();
+          const op = ev.altKey ? 'sub' : (ev.shiftKey ? 'add' : 'new');
+          if (engine.convertPenPathToSelection(op)) {
+            const msgMap = { new: '已建立蚂蚁线选区（Ctrl+J 复制 · Ctrl+Shift+J 剪切 · Ctrl+D 取消）', add: '已添加到现有选区', sub: '已从现有选区减去' };
+            showToast(msgMap[op]);
+          }
+          return;
+        }
+      }
       if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyJ') {
+        if (selSum.canExtract) {
+          ev.preventDefault();
+          await runExtractSublayer(ev.shiftKey ? 'cut' : 'copy');
+          return;
+        }
+      }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'KeyM'
+        && $('newProjModal')?.hidden && $('plannerModal')?.hidden && $('newLayerModal')?.hidden && $('importPsdModal')?.hidden) {
         ev.preventDefault();
-        await runExtractSublayer(ev.shiftKey ? 'cut' : 'copy');
+        setTool('marquee');
+        showToast('矩形选框工具 (M)：拖拽建立选区 · 单击空白取消选区 · Shift加选 · Alt减选');
         return;
       }
-      if (store.tool === 'pen' && (ev.code === 'Backspace' || ev.code === 'Delete')) {
+    }
+
+    // 钢笔路径退锚点 & 普通 Enter 闭合路径
+    if (!inInput && store.tool === 'pen') {
+      if (ev.code === 'Backspace' || ev.code === 'Delete') {
         if (engine.penUndoLastPoint()) {
           ev.preventDefault();
           return;
         }
       }
-      if (store.tool === 'pen' && ev.code === 'Enter' && !ev.ctrlKey && !ev.metaKey) {
+      if (ev.code === 'Enter' && !ev.ctrlKey && !ev.metaKey) {
         if (engine.penCloseCurrentPath('add')) {
           ev.preventDefault();
-          showToast('钢笔路径已闭合：Ctrl+J 复制到新层 · Ctrl+Shift+J 剪切到新层');
+          showToast('路径已闭合：按 Ctrl+Enter 建立蚂蚁线选区，或右键画布选择「建立选区...」');
           return;
         }
       }
@@ -2820,6 +2886,14 @@ function bindKeyboard() {
     }
 
     if (ev.code === 'Escape') {
+      if ($('penContextMenu') && !$('penContextMenu').hidden) {
+        $('penContextMenu').hidden = true;
+        return;
+      }
+      if ($('makeSelectionModal') && !$('makeSelectionModal').hidden) {
+        $('makeSelectionModal').hidden = true;
+        return;
+      }
       if ($('exportModal') && !$('exportModal').hidden) {
         $('exportModal').hidden = true;
         return;
@@ -4619,11 +4693,110 @@ function bindUiEvents() {
     syncSelectHud();
     showToast(store.selInvert ? '已开启反选（将拆出选区外部）' : '已取消反选');
   };
-  $('btnSelExtract').onclick = runExtractSublayer;
+  // PS 经典「建立选区」弹窗 + 画布右键菜单 + 快捷按钮
+  const closePenContextMenu = () => {
+    if ($('penContextMenu')) $('penContextMenu').hidden = true;
+  };
+  const openMakeSelectionModal = () => {
+    closePenContextMenu();
+    const sum = engine?.getSelectionSummary?.() || {};
+    if (!sum.canMakeSelection) {
+      showToast('请先用钢笔点出至少 3 个锚点形成路径');
+      return;
+    }
+    if ($('msFeatherInput')) $('msFeatherInput').value = String(store.selFeather ?? 0);
+    if ($('msAntialiasChk')) $('msAntialiasChk').checked = !!store.selAntialias;
+    // 对齐 PS：如果画布上已有蚂蚁线选区，默认勾选「添加到选区」方便连续拼合选区！
+    const defaultOp = sum.hasActiveSelection ? 'add' : 'new';
+    document.querySelectorAll('input[name="msOp"]').forEach((r) => {
+      r.checked = r.value === defaultOp;
+    });
+    if ($('makeSelectionModal')) $('makeSelectionModal').hidden = false;
+  };
+  if ($('btnPenMakeSel')) $('btnPenMakeSel').onclick = openMakeSelectionModal;
+  if ($('btnCloseMakeSel')) $('btnCloseMakeSel').onclick = () => { $('makeSelectionModal').hidden = true; };
+  if ($('btnCancelMakeSel')) $('btnCancelMakeSel').onclick = () => { $('makeSelectionModal').hidden = true; };
+  if ($('makeSelectionModal')) {
+    $('makeSelectionModal').onclick = (e) => { if (e.target.id === 'makeSelectionModal') $('makeSelectionModal').hidden = true; };
+  }
+  if ($('makeSelectionForm')) {
+    $('makeSelectionForm').onsubmit = (e) => {
+      e.preventDefault();
+      const feather = Number($('msFeatherInput')?.value || 0);
+      const antialias = !!$('msAntialiasChk')?.checked;
+      const op = document.querySelector('input[name="msOp"]:checked')?.value || 'new';
+      $('makeSelectionModal').hidden = true;
+      if (engine.convertPenPathToSelection(op, { feather, antialias })) {
+        syncSelectHud();
+        const txt = op === 'add' ? '已添加到选区' : op === 'sub' ? '已从选区减去' : '已建立蚂蚁线选区';
+        showToast(`${txt}（羽化 ${feather}px · Ctrl+J 复制 · Ctrl+Shift+J 剪切 · Ctrl+D 取消）`);
+      }
+    };
+  }
+  if ($('btnSelCopyLayer')) $('btnSelCopyLayer').onclick = () => runExtractSublayer('copy');
+  $('btnSelExtract').onclick = () => runExtractSublayer('cut');
   $('btnSelClear').onclick = () => {
     engine.clearSelection({ recordUndo: true });
-    showToast('已清空选区（Ctrl+Z 可恢复）');
+    showToast('已取消选区 (Ctrl+D · Ctrl+Z 可恢复)');
   };
+
+  // 画布右键 PS 钢笔 / 选区快捷菜单
+  $('studioCanvas')?.addEventListener('contextmenu', (ev) => {
+    const sum = engine?.getSelectionSummary?.() || {};
+    const inSelCtx = ['pen', 'marquee', 'wand'].includes(store.tool) || sum.hasWorkingPath || sum.hasActiveSelection;
+    if (!inSelCtx) return;
+    ev.preventDefault();
+    const menu = $('penContextMenu');
+    if (!menu) return;
+    menu.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'ctx-head';
+    head.textContent = sum.hasWorkingPath ? '钢笔路径 · PS 快捷菜单' : '当前选区 · PS 快捷菜单';
+    menu.appendChild(head);
+
+    const addItem = (label, onClick, { kbd = '', primary = false, disabled = false } = {}) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `ctx-item ${primary ? 'primary-item' : ''}`;
+      b.disabled = !!disabled;
+      b.innerHTML = `<span class="ctx-item-left">${label}</span>${kbd ? `<span class="ctx-kbd">${kbd}</span>` : ''}`;
+      b.onclick = (e) => { e.stopPropagation(); closePenContextMenu(); onClick(); };
+      menu.appendChild(b);
+    };
+    const addSep = () => { const s = document.createElement('div'); s.className = 'ctx-sep'; menu.appendChild(s); };
+
+    if (sum.canMakeSelection) {
+      addItem('建立选区...', openMakeSelectionModal, { kbd: '弹窗设置', primary: true });
+      addItem('快速新建选区', () => { engine.convertPenPathToSelection('new'); showToast('已建立蚂蚁线选区'); }, { kbd: 'Ctrl+Enter' });
+      if (sum.hasActiveSelection) {
+        addItem('添加到现有选区', () => { engine.convertPenPathToSelection('add'); showToast('已添加到选区'); }, { kbd: 'Ctrl+⇧+Enter' });
+        addItem('从现有选区减去', () => { engine.convertPenPathToSelection('sub'); showToast('已从选区减去'); }, { kbd: 'Ctrl+Alt+Enter' });
+      }
+      addSep();
+    }
+    if (sum.canExtract) {
+      addItem('通过拷贝的图层（复制到新层）', () => runExtractSublayer('copy'), { kbd: 'Ctrl+J' });
+      addItem('通过剪切的图层（剪切到新层）', () => runExtractSublayer('cut'), { kbd: 'Ctrl+⇧+J' });
+      addItem(store.selInvert ? '取消反选' : '选择反向（反选）', () => { store.selInvert = !store.selInvert; syncSelectHud(); }, { kbd: 'Ctrl+⇧+I' });
+      addSep();
+    }
+    if (sum.hasWorkingPath) {
+      addItem('删除当前钢笔路径', () => { engine.deleteWorkingPenPath(); showToast('已删除当前路径'); }, { kbd: 'Del' });
+    }
+    if (sum.hasActiveSelection || sum.hasWorkingPath) {
+      addItem('取消选区', () => { engine.clearSelection({ recordUndo: true }); showToast('已取消选区 (Ctrl+D)'); }, { kbd: 'Ctrl+D' });
+    }
+
+    menu.hidden = false;
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(ev.clientX + 4, window.innerWidth - rect.width - 10))}px`;
+    menu.style.top = `${Math.max(8, Math.min(ev.clientY + 4, window.innerHeight - rect.height - 10))}px`;
+  });
+  window.addEventListener('pointerdown', (e) => {
+    if ($('penContextMenu') && !$('penContextMenu').hidden && !e.target.closest('#penContextMenu')) {
+      closePenContextMenu();
+    }
+  });
 
   // 一键图层边缘抗锯齿（仅平滑轮廓 2~3px 亚像素边 + 去溢色，内部纹理零模糊）
   $('btnAntialiasLayer').onclick = async () => {
@@ -4685,36 +4858,77 @@ function bindUiEvents() {
     engine.clearBrushEdits();
     showToast('已放弃未保存的画笔涂抹');
   };
-  // 画笔 900ms 防抖静默自动保存到 5K 原图 PNG（零打断画师心流，保留备份）
+  // 画笔 900ms 防抖静默自动保存到 5K 原图 PNG（零回退竞态：等新图解码完成后才移除已存笔触，并保留真实 Ctrl+Z 撤销！）
   let brushAutoSaveTimer = null;
-  let brushSavingNow = false;
   const flushBrushAutoSave = async ({ manual = false } = {}) => {
     clearTimeout(brushAutoSaveTimer);
-    if (brushSavingNow) return;
+    if (brushSavingActive) return;
     const st = engine?.getBrushState?.();
     if (!st || !st.layerId || st.strokeCount === 0) return;
-    brushSavingNow = true;
+
+    const projectIdSnap = store.projectId;
+    const targetLayerId = st.layerId;
+    const sentCount = st.strokes.length;
+    const strokesToSend = st.strokes.slice(0, sentCount);
+
+    brushSavingActive = true;
+    window.__lcSuppressRefresh?.(4000);
     const badge = $('brushStrokeBadge');
     if (badge) {
       badge.textContent = '正在无损保存...';
       badge.classList.add('saving');
     }
     try {
-      const savedCount = st.strokeCount;
-      const res = await API.applyBrush(store.projectId, st.layerId, st.strokes);
+      const res = await API.applyBrush(projectIdSnap, targetLayerId, strokesToSend);
       if (!res.ok) throw new Error(res.error || '自动保存失败');
-      engine.clearBrushEdits();
-      await loadProject({ isRefresh: true });
+
+      // 拉取最新元数据并等待该单层最新 WebP 位图解码进内存后，再精准移除已提交的 sentCount 笔（零回闪、零丢笔！）
+      const proj = await API.getProject(projectIdSnap);
+      if (store.projectId === projectIdSnap) {
+        store.project = proj;
+        store.versionToken = proj.version_token;
+        const snap = {};
+        for (const l of flattenTree(proj.tree)) {
+          snap[l.id] = { mtime: l.mtime || 0, status: l.status, exists: !!l.exists };
+        }
+        store.prevSnap = snap;
+        await engine.reloadLayerBitmap(proj, targetLayerId, resolvePreviewQuality(settings.data));
+        engine.consumeSavedBrushStrokes(targetLayerId, sentCount);
+        window.__lcSuppressRefresh?.(2000);
+      }
+
+      // 写入真正的后端版本快照撤销项（自动保存后按 Ctrl+Z 依然能撤销刚刚画的几笔！）
+      if (res.before_version_id && res.after_version_id) {
+        store.undoStack.push({
+          label: `画笔精修 (${targetLayerId} · ${sentCount}笔)`,
+          undo: async () => {
+            window.__lcSuppressRefresh?.(3000);
+            await API.rollbackLayer(projectIdSnap, targetLayerId, res.before_version_id);
+            await loadProject({ isRefresh: false, silentBanner: true });
+          },
+          redo: async () => {
+            window.__lcSuppressRefresh?.(3000);
+            await API.rollbackLayer(projectIdSnap, targetLayerId, res.after_version_id);
+            await loadProject({ isRefresh: false, silentBanner: true });
+          },
+        });
+        syncUndoButtons();
+      }
+
       if (badge) {
-        badge.textContent = `✓ 已自动保存 (${savedCount}笔)`;
+        badge.textContent = `✓ 已自动保存 (${sentCount}笔)`;
         badge.classList.remove('saving');
       }
       if (manual) showToast(`已无损写入 ${res.applied_strokes} 笔到原图 PNG`);
     } catch (err) {
       showToast(`画笔保存失败：${err.message}`);
     } finally {
-      brushSavingNow = false;
+      brushSavingActive = false;
       syncBrushHud();
+      // 若保存期间用户又继续画了新笔触，立即继续自动保存
+      if ((engine?.getBrushState?.().strokeCount || 0) > 0) {
+        window.__lcScheduleBrushAutoSave?.();
+      }
     }
   };
   window.__lcScheduleBrushAutoSave = () => {
@@ -5705,8 +5919,12 @@ async function init() {
     if (ev.reason === 'split_batch_finished' || ev.reason === 'split_done' || ev.reason === 'split_error') {
       window.__lcPollSplitStatus?.();
     }
-    // 其余增量事件拉取一次轻量元数据并仅重解码发生 mtime 变化的单层
-    loadProject({ isRefresh: true });
+    // 忽略本窗口自己触发的本地编辑回声，彻底避免热更新把刚画的笔触/刚拆的层突然顶回退或弹打扰横幅！
+    const selfReasons = new Set(['brush_baked', 'sublayer_cut', 'sublayer_extracted', 'node_deleted', 'tree_saved']);
+    if (selfReasons.has(ev.reason) && Date.now() < suppressRefreshUntil) {
+      return;
+    }
+    loadProject({ isRefresh: true, silentBanner: selfReasons.has(ev.reason) });
   });
 
   // 自动更新提示系统（顶部非打扰横幅 + 详情/下载弹窗，保留工程与配置热更新）

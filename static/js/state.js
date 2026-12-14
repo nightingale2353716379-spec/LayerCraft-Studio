@@ -111,12 +111,12 @@ export const store = {
   searchQuery: '',
   brushStabilizer: 0,     // SAI 风格手抖修正 (0..7)
 
-  // 钢笔贝塞尔 & 魔棒选区细拆参数
+  // 钢笔贝塞尔 & 魔棒 & 选框细拆参数（对齐 PS 默认习惯）
   wandTolerance: 32,          // 魔棒颜色容差 (1..120)
   wandContiguous: true,       // 魔棒是否仅选连续像素
-  selFeather: 0.8,            // 选区边缘羽化 px (0..8)
+  selFeather: 0,              // 选区边缘羽化 px (PS 默认 0)
   selAntialias: true,         // 拆出子层自动边缘抗锯齿 + 去溢色
-  selFillHole: 'fast_local',  // 默认：剪切 + 即时本地自动补全！ none | fast_local | queue_ai | copy
+  selFillHole: 'none',        // PS 默认干净剪切留缺口；可选 fast_local 无黑边补洞 / queue_ai / copy
   selInvert: false,           // 是否反选
 
   // 无损修图与绘画工具参数（画笔 / 仿制图章补图 / 橡皮擦 / 原画刷回笔 / 模糊）
