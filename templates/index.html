@@ -565,6 +565,7 @@
           <div class="layer-bottom-bar">
             <button id="btnNewLayer" type="button" class="btn" title="新建待拆图层">+ 层</button>
             <button id="btnNewFolder" type="button" class="btn" title="新建文件夹组">+ 组</button>
+            <button id="btnDeleteLayerQuick" type="button" class="btn" title="删除当前选中图层或分组 (Delete，支持 Ctrl+Z 撤销)" style="color:var(--bad)">删除</button>
             <button id="btnOrigTop" type="button" class="btn" title="切换 L00 原画置顶/置底">原画顶</button>
             <div class="seg-group" style="margin-left:auto">
               <button id="btnDisplayStack" type="button" class="btn active">叠合</button>
@@ -960,7 +961,7 @@
             <option value="copy">仅复制拆层</option>
           </select>
           <button id="btnSelInvert" class="btn">反选</button>
-          <button id="btnSelExtract" class="btn primary" disabled title="100% 原像素无损拆出子层 (Ctrl+Shift+J)">拆为子层</button>
+          <button id="btnSelExtract" class="btn primary" disabled title="PS 快捷：Ctrl+J 复制选区到新层 · Ctrl+Shift+J 剪切选区到新层">拆为子层</button>
           <button id="btnSelClear" class="btn" disabled>清空</button>
         </div>
 

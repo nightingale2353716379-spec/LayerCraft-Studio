@@ -1412,20 +1412,37 @@ def api_extract_sublayer(project_id: str, layer_id: str):
         Image.fromarray(new_u8, "RGBA").save(tmp_new, compress_level=1)
         os.replace(tmp_new, new_path)
 
-        # 3. 剪切模式：仅在紧致 ROI 内精准挖空 + 智能无缝补洞（Navier-Stokes + Telea 融合，<0.3s 极速完成！）
+        # 3. 剪切模式：仅在紧致 ROI 内精准挖空 + 透明层无黑底智能补洞（杜绝采到 (0,0,0) 透明黑！）
         src_mtime = src_path.stat().st_mtime
         hole_mask_str = None
+        parent_backup_id = None
+        parent_after_backup_id = None
         if fill_hole != "copy" and not is_orig:
-            _snapshot_layer(layers_dir, layer_id, src_path, tag="before_cut", note=f"细拆「{new_name}」前备份")
+            snap_before = _snapshot_layer(layers_dir, layer_id, src_path, tag="before_cut", note=f"细拆「{new_name}」前备份")
+            if snap_before:
+                parent_backup_id = snap_before.get("version_id")
             orig_alpha_roi = roi_src[..., 3].copy()
             if fill_hole == "fast_local":
                 hole_bool = (sel_roi > 0.25) & (orig_alpha_roi > 12.0)
-                if hole_bool.any():
+                remain_opaque = (orig_alpha_roi > 12.0) & (sel_roi <= 0.25)
+                if hole_bool.any() and remain_opaque.any():
                     try:
                         hole_u8 = (hole_bool.astype(np.uint8) * 255)
+                        k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+                        perim = (cv2.dilate(hole_u8, k3) > 0) & (~hole_bool)
+                        contact_ratio = float((perim & remain_opaque).sum()) / max(1.0, float(perim.sum()))
+
+                        # 关键修复：先用最近有效父层实心像素颜色做 Voronoi 延展，彻底消灭透明区 (0,0,0) 纯黑底污染！
+                        inv_valid = (~remain_opaque).astype(np.uint8)
+                        dist_map, labels = cv2.distanceTransformWithLabels(
+                            inv_valid, cv2.DIST_L2, 3, labelType=cv2.DIST_LABEL_PIXEL
+                        )
+                        ys, xs = np.nonzero(remain_opaque)
+                        lbl_idx = np.clip(labels - 1, 0, len(ys) - 1)
+                        safe_rgb = np.clip(np.round(roi_src[ys[lbl_idx], xs[lbl_idx], :3]), 0, 255).astype(np.uint8)
+                        bgr_u8 = safe_rgb[..., ::-1].copy()
+
                         hole_dil = cv2.dilate(hole_u8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
-                        rgb_u8 = np.clip(np.round(roi_src[..., :3]), 0, 255).astype(np.uint8)
-                        bgr_u8 = rgb_u8[..., ::-1].copy()
                         rw_i, rh_i = rx1 - rx0, ry1 - ry0
                         max_r = max(rw_i, rh_i)
                         if max_r > 1024:
@@ -1443,9 +1460,17 @@ def api_extract_sublayer(project_id: str, layer_id: str):
                             filled_bgr = cv2.addWeighted(f_ns, 0.55, f_tl, 0.45, 0)
                         filled_rgb = filled_bgr[..., ::-1].astype(np.float32)
                         blend = cv2.GaussianBlur(np.clip(sel_roi, 0.0, 1.0), (5, 5), 0)[..., None]
+
                         # 严守缺口外 100% 锁死原像素
                         src_arr[ry0:ry1, rx0:rx1, :3] = roi_src[..., :3] * (1.0 - blend) + filled_rgb * blend
-                        src_arr[ry0:ry1, rx0:rx1, 3] = orig_alpha_roi
+                        if contact_ratio >= 0.65:
+                            # 内部完全包裹型挖洞：保留原轮廓完整无缝补平
+                            src_arr[ry0:ry1, rx0:rx1, 3] = orig_alpha_roi
+                        else:
+                            # 外轮廓剪断型（如外探发束/缎带）：外露部分彻底挖透，仅在接缝内侧留 14px 防漏缝羽化底衬
+                            tuck = np.clip((16.0 - dist_map) / 10.0, 0.0, 1.0)
+                            keep_alpha = orig_alpha_roi * np.maximum(1.0 - sel_roi, tuck * np.clip(sel_roi, 0.0, 1.0))
+                            src_arr[ry0:ry1, rx0:rx1, 3] = keep_alpha
                     except Exception:
                         src_arr[ry0:ry1, rx0:rx1, 3] = orig_alpha_roi * (1.0 - sel_roi)
                 else:
@@ -1459,6 +1484,9 @@ def api_extract_sublayer(project_id: str, layer_id: str):
             Image.fromarray(src_u8, "RGBA").save(tmp_src, compress_level=1)
             os.replace(tmp_src, src_path)
             src_mtime = src_path.stat().st_mtime
+            snap_after = _snapshot_layer(layers_dir, layer_id, src_path, tag="after_cut", note=f"细拆「{new_name}」后状态")
+            if snap_after:
+                parent_after_backup_id = snap_after.get("version_id")
 
             if fill_hole == "queue_ai":
                 ann_dir = cfg_path.parent / "annotations"
@@ -1523,6 +1551,9 @@ def api_extract_sublayer(project_id: str, layer_id: str):
         "ok": True,
         "new_layer_id": new_id,
         "new_name": new_name,
+        "parent_layer_id": layer_id,
+        "parent_backup_id": parent_backup_id,
+        "parent_after_backup_id": parent_after_backup_id,
         "filled_existing": target_node is not None,
         "extracted_pixels": extracted_px,
         "fill_hole": fill_hole,

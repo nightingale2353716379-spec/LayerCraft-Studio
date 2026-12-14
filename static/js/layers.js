@@ -424,6 +424,15 @@ export function renderLayerTree(containerEl, callbacks) {
       row.style.setProperty('--depth', String(depth));
       row.dataset.nodeId = node.id;
       row.draggable = true;
+      row.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (store.selectedId !== node.id) {
+          store.selectedId = node.id;
+          callbacks.onSelectChange?.();
+        }
+        callbacks.onEyeContextMenu?.(ev, node);
+      };
 
       // 眼睛按钮（左键显隐 + 按住垂直拖刷连开关 + 右键快捷菜单 + Alt+点击独显）
       const eyeBtn = document.createElement('button');
