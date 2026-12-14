@@ -14,7 +14,7 @@
       <img src="/static/img/logo.png?v=4.0" alt="LayerCraft Studio" style="width:68px;height:68px;border-radius:16px;box-shadow:0 10px 30px rgba(62,163,125,0.28);border:1px solid rgba(255,255,255,0.12);" />
       <div style="display:flex;align-items:center;gap:8px;">
         <span style="font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#f8fafc;">LayerCraft Studio</span>
-        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(62,163,125,0.18);color:#6ee7b7;border:1px solid rgba(62,163,125,0.38);">v0.2.1-beta</span>
+        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(62,163,125,0.18);color:#6ee7b7;border:1px solid rgba(62,163,125,0.38);">v0.2.2-beta</span>
       </div>
       <div style="font-size:12.5px;color:#8c96a8;margin-top:-6px;">4K / 5K 二次元商业级拆图、精修与特效工坊</div>
       <div style="width:248px;height:4px;border-radius:999px;margin-top:8px;background:rgba(255,255,255,0.08);overflow:hidden;">
@@ -125,6 +125,9 @@
           </button>
           <button id="btnRedo" class="btn icon-only ut-mini-btn" title="重做 (Ctrl+Y)" disabled>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>
+          </button>
+          <button id="btnProjectHistory" class="btn icon-only ut-mini-btn" title="工程时光机与还原点（Ctrl+S 存还原点 · 关软件误删图层也能一键救回）">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
           </button>
         </div>
       </div>
@@ -1407,7 +1410,7 @@
               <div>
                 <div style="font-size:16px;font-weight:800;color:var(--text-1)">
                   LayerCraft Studio
-                  <span id="aboutVerPill" class="about-ver-pill">v0.2.1-beta</span>
+                  <span id="aboutVerPill" class="about-ver-pill">v0.2.2-beta</span>
                 </div>
                 <div id="aboutRuntimeMeta" style="font-size:12px;color:var(--text-3);margin-top:4px">
                   作者：夜莺Night · 交流群：1126290785 · 面向 Live2D / Spine / 4K-5K 动态壁纸
@@ -1933,30 +1936,51 @@
     </div>
   </div>
 
-  <!-- 自动更新弹窗（启动静默检测 / 设置页手动检测） -->
-  <div id="appUpdateModal" class="modal-mask" hidden>
-    <div class="modal-card" style="width:min(500px,92vw)">
+  <!-- 工程时光机 / 历史还原点弹窗（Ctrl+S 手动点 + 删层/合并/拆层前自动磁盘备份，关软件重开照样救回） -->
+  <div id="projectHistoryModal" class="modal-backdrop" style="z-index:260" hidden>
+    <div class="modal-dialog" style="max-width:560px">
       <div class="modal-head">
-        <h3>🎉 检测到新版本 <span id="updNewVerTag" style="color:var(--accent)"></span></h3>
-        <button id="btnCloseUpdateModal" class="btn" type="button">✕</button>
+        <h3>工程时光机 · 历史还原点</h3>
+        <button id="btnCloseProjectHistory" class="btn icon-only" type="button" title="关闭">✕</button>
+      </div>
+      <div class="modal-body" style="padding:14px 18px;display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div style="font-size:12px;color:var(--text-muted);line-height:1.5">
+            删除图层、合并或拆层前都会自动写入磁盘备份；随时按 <strong>Ctrl+S</strong> 可手动打还原点，<strong>关闭软件重开也能一键恢复误删图层</strong>。
+          </div>
+          <button id="btnCreateManualCheckpoint" class="btn primary" type="button">保存当前还原点 (Ctrl+S)</button>
+        </div>
+        <div id="projectCheckpointList" class="cp-list">
+          <div class="empty-hint">正在读取历史还原点...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 自动更新弹窗（启动静默检测 / 顶栏点击更新日志 / 设置页手动检测） -->
+  <div id="appUpdateModal" class="modal-backdrop" style="z-index:320" hidden>
+    <div class="modal-dialog" style="max-width:520px">
+      <div class="modal-head">
+        <h3>发现新版本 <span id="updNewVerTag" style="color:var(--accent)"></span></h3>
+        <button id="btnCloseUpdateModal" class="btn icon-only" type="button" title="关闭">✕</button>
       </div>
       <div class="modal-body" style="padding:14px 18px;display:flex;flex-direction:column;gap:10px">
         <div id="updVerMeta" style="font-size:12.5px;color:var(--text-muted)">当前版本：- → 最新版本：-</div>
-        <div id="updChangelog" style="max-height:180px;overflow:auto;padding:10px 12px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:12px;line-height:1.6;white-space:pre-wrap"></div>
-        <div id="updProgressWrap" hidden style="display:flex;flex-direction:column;gap:6px">
+        <div id="updChangelog" style="max-height:260px;overflow:auto;padding:12px 14px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border);font-size:12.5px;line-height:1.65;white-space:pre-wrap"></div>
+        <div id="updProgressWrap" class="upd-progress-wrap" hidden>
           <div style="display:flex;justify-content:space-between;font-size:12px">
             <span id="updProgressText">正在下载更新包...</span>
             <strong id="updProgressPct">0%</strong>
           </div>
-          <div style="height:7px;border-radius:999px;background:var(--surface-2);overflow:hidden">
+          <div style="height:7px;border-radius:999px;background:var(--bg-subtle);overflow:hidden">
             <div id="updProgressBar" style="height:100%;width:0%;background:var(--accent);transition:width .2s"></div>
           </div>
         </div>
-        <div style="font-size:11.5px;color:var(--text-muted)">🔒 更新会自动保留你的全部本地工程（outputs）与 API 配置（user_settings.json），不会丢失任何文件。</div>
+        <div style="font-size:11.5px;color:var(--text-muted)">更新会自动保留你的全部本地工程（outputs）与 API 配置（user_settings.json），不会丢失任何文件。</div>
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;flex-wrap:wrap">
           <button id="btnUpdateLater" class="btn" type="button">暂不更新</button>
-          <a id="btnUpdateOpenGh" class="btn" href="#" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center">前往 GitHub 下载</a>
-          <button id="btnUpdateNow" class="btn primary" type="button">⚡ 立即下载并更新</button>
+          <a id="btnUpdateOpenGh" class="btn" href="#" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center">前往 GitHub 查看</a>
+          <button id="btnUpdateNow" class="btn primary" type="button">应用内下载并更新</button>
         </div>
       </div>
     </div>

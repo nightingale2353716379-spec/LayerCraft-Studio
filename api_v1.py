@@ -1203,6 +1203,16 @@ def v1_modify_or_delete_layer(project_id: str, layer_id: str):
             loc = srv._find_parent_and_index(tree, layer_id)
             if loc is None:
                 return jsonify({"ok": False, "error": "删除定位失败"}), 404
+            # 删除前自动落盘工程还原点（关软件重开也能一键找回误删图层！）
+            try:
+                srv._save_project_checkpoint(
+                    cfg_path,
+                    data,
+                    tag="before_delete",
+                    label=f"删除「{node.get('name', layer_id)}」前自动保护",
+                )
+            except Exception:
+                pass
             parent_list, idx, _ = loc
             parent_list.pop(idx)
             data["tree"] = srv.strip_runtime_fields(tree)
@@ -2963,7 +2973,7 @@ def v1_download_fx_export(project_id: str, filename: str):
 # ============================================================================
 # 自动更新系统（GitHub Releases 检测 + 保留用户工程/配置的静默热更新）
 # ============================================================================
-APP_VERSION = "0.2.1-beta"
+APP_VERSION = "0.2.2-beta"
 GITHUB_REPO = "nightingale2353716379-spec/LayerCraft-Studio"
 _UPDATE_LOCK = threading.RLock()
 _UPDATE_STATE: dict[str, Any] = {

@@ -1733,6 +1733,13 @@ def api_merge_layers(project_id: str):
         cw = int(data.get("canvas_width", 1920))
         ch = int(data.get("canvas_height", 1080))
         snap_before = _snapshot_layer(layers_dir, target_node["id"], target_path, tag="before_merge", note=f"合并 {len(ordered)} 层前备份")
+        _save_project_checkpoint(
+            cfg_path,
+            data,
+            tag="before_merge",
+            label=f"合并 {len(ordered)} 个图层至「{target_node.get('name', target_node['id'])}」前自动保护",
+            override_layer_versions={target_node["id"]: snap_before["version_id"]} if snap_before else None,
+        )
 
         # 自底向上叠合（先底后顶，严格遵守图层不透明度）
         comp = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
@@ -1778,6 +1785,185 @@ def api_merge_layers(project_id: str):
         "before_version_id": snap_before.get("version_id") if snap_before else None,
         "after_version_id": snap_after.get("version_id") if snap_after else None,
         "mtime": mtime,
+    })
+
+
+# ============================================================================
+# 磁盘级「工程时光机 / 还原点」（Ctrl+S 手动保存点 + 删层/合并前自动磁盘保护）
+# 彻底解决「实时保存后误删图层又关了软件找不到」的痛点，永不删 PNG 原图！
+# ============================================================================
+def _checkpoints_dir(cfg_path: Path) -> Path:
+    d = cfg_path.parent / "_checkpoints"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _collect_latest_layer_versions(layers_dir: Path, tree: list[dict]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for n in flatten_layers(tree):
+        lid = n.get("id")
+        if not lid or n.get("is_original"):
+            continue
+        hdir = layers_dir / ".history" / re.sub(r"[^A-Za-z0-9_\-]", "_", lid)
+        idx_path = hdir / "index.json"
+        if idx_path.exists():
+            try:
+                entries = json.loads(idx_path.read_text(encoding="utf-8"))
+                if entries and isinstance(entries, list) and entries[0].get("version_id"):
+                    out[lid] = str(entries[0]["version_id"])
+            except Exception:
+                pass
+    return out
+
+
+def _save_project_checkpoint(
+    cfg_path: Path,
+    data: dict,
+    tag: str = "manual",
+    label: str = "",
+    tree_override: list[dict] | None = None,
+    override_layer_versions: dict[str, str] | None = None,
+) -> dict:
+    """将整棵图层树与各层版本指向落盘为轻量还原点（每个仅数 KB，保留最近 40 个）。"""
+    cdir = _checkpoints_dir(cfg_path)
+    idx_path = cdir / "index.json"
+    entries = []
+    if idx_path.exists():
+        try:
+            entries = json.loads(idx_path.read_text(encoding="utf-8"))
+        except Exception:
+            entries = []
+
+    raw_tree = tree_override if tree_override is not None else ensure_tree(data)
+    clean_tree = strip_runtime_fields(raw_tree)
+    flat_layers = [l for l in flatten_layers(clean_tree) if not l.get("is_original")]
+    layers_dir = Path(data["layers_dir"])
+    layer_versions = _collect_latest_layer_versions(layers_dir, clean_tree)
+    if override_layer_versions:
+        layer_versions.update({k: v for k, v in override_layer_versions.items() if v})
+
+    cp_id = f"cp_{int(time.time() * 1000)}_{tag}"
+    cp_payload = {
+        "checkpoint_id": cp_id,
+        "tag": tag,
+        "label": (label or ("手动保存点 (Ctrl+S)" if tag == "manual" else tag)).strip(),
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "ts": int(time.time()),
+        "layer_count": len(flat_layers),
+        "tree": clean_tree,
+        "layer_versions": layer_versions,
+    }
+    (cdir / f"{cp_id}.json").write_text(json.dumps(cp_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    meta = {
+        "checkpoint_id": cp_id,
+        "tag": tag,
+        "label": cp_payload["label"],
+        "created_at": cp_payload["created_at"],
+        "ts": cp_payload["ts"],
+        "layer_count": cp_payload["layer_count"],
+    }
+    entries.insert(0, meta)
+    for old in entries[40:]:
+        try:
+            (cdir / f"{old['checkpoint_id']}.json").unlink(missing_ok=True)
+        except Exception:
+            pass
+    entries = entries[:40]
+    idx_path.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
+    return meta
+
+
+@app.route("/api/project/<project_id>/checkpoints", methods=["GET", "POST"])
+@app.route("/api/v1/projects/<project_id>/checkpoints", methods=["GET", "POST"])
+def api_project_checkpoints(project_id: str):
+    """列出历史还原点或手动打一个 Ctrl+S 工程还原点。"""
+    with _LOCK:
+        data, cfg_path = load_project(project_id)
+        if request.method == "POST":
+            payload = request.get_json(silent=True) or {}
+            label = str(payload.get("label") or "").strip() or "手动保存点 (Ctrl+S)"
+            # 手动保存点时给尚未落入版本库的普通图层留存兜底快照，确保将来可完整还原像素
+            layers_dir = Path(data["layers_dir"])
+            tree = ensure_tree(data)
+            override_vers: dict[str, str] = {}
+            for n in flatten_layers(tree):
+                lid = n.get("id")
+                if not lid or n.get("is_original"):
+                    continue
+                fpath = layers_dir / n.get("filename", "")
+                if not fpath.exists():
+                    continue
+                hdir = layers_dir / ".history" / re.sub(r"[^A-Za-z0-9_\-]", "_", lid)
+                idx_p = hdir / "index.json"
+                if not idx_p.exists():
+                    snap = _snapshot_layer(layers_dir, lid, fpath, tag="checkpoint", note=label)
+                    if snap:
+                        override_vers[lid] = snap["version_id"]
+            meta = _save_project_checkpoint(cfg_path, data, tag="manual", label=label, override_layer_versions=override_vers)
+            return jsonify({"ok": True, "checkpoint": meta})
+
+        cdir = cfg_path.parent / "_checkpoints"
+        idx_path = cdir / "index.json"
+        entries = []
+        if idx_path.exists():
+            try:
+                entries = json.loads(idx_path.read_text(encoding="utf-8"))
+            except Exception:
+                entries = []
+        valid = [e for e in entries if (cdir / f"{e.get('checkpoint_id', '')}.json").exists()]
+        return jsonify({"ok": True, "checkpoints": valid})
+
+
+@app.route("/api/project/<project_id>/checkpoints/<checkpoint_id>/restore", methods=["POST"])
+@app.route("/api/v1/projects/<project_id>/checkpoints/<checkpoint_id>/restore", methods=["POST"])
+def api_restore_project_checkpoint(project_id: str, checkpoint_id: str):
+    """一键将工程时光倒流到指定还原点（恢复前先自动备份当前状态防误点，并按需恢复各层像素版本）。"""
+    safe_cp = re.sub(r"[^A-Za-z0-9_\-]", "", checkpoint_id or "")
+    with _LOCK:
+        data, cfg_path = load_project(project_id)
+        cp_path = cfg_path.parent / "_checkpoints" / f"{safe_cp}.json"
+        if not cp_path.exists():
+            return jsonify({"ok": False, "error": "找不到该历史还原点"}), 404
+        cp = json.loads(cp_path.read_text(encoding="utf-8"))
+
+        # 回退前先自动保护当前状态
+        _save_project_checkpoint(cfg_path, data, tag="before_restore", label=f"回退至「{cp.get('label', safe_cp)}」前自动保护")
+
+        restored_tree = cp.get("tree") or []
+        data["tree"] = strip_runtime_fields(restored_tree)
+        data.pop("layers", None)
+        data["updated_at"] = int(time.time())
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 若还原点记录了对应图层的历史版本且该快照文件存在，同步恢复该层像素
+        layers_dir = Path(data["layers_dir"])
+        layer_versions = cp.get("layer_versions") or {}
+        restored_pixels = 0
+        for n in flatten_layers(restored_tree):
+            lid = n.get("id")
+            vid = layer_versions.get(lid)
+            if not lid or not vid or n.get("is_original"):
+                continue
+            hdir = layers_dir / ".history" / re.sub(r"[^A-Za-z0-9_\-]", "_", lid)
+            snap_file = hdir / f"{vid}.png"
+            dst_file = layers_dir / n.get("filename", "")
+            if snap_file.exists() and dst_file.parent.exists():
+                try:
+                    tmp = dst_file.with_suffix(".cprestore.tmp.png")
+                    tmp.write_bytes(snap_file.read_bytes())
+                    os.replace(tmp, dst_file)
+                    restored_pixels += 1
+                except Exception:
+                    pass
+
+    publish_event("tree_changed", {"project_id": project_id, "reason": "checkpoint_restored", "checkpoint_id": safe_cp})
+    return jsonify({
+        "ok": True,
+        "checkpoint_id": safe_cp,
+        "label": cp.get("label", safe_cp),
+        "layer_count": cp.get("layer_count", 0),
+        "restored_pixels": restored_pixels,
     })
 
 

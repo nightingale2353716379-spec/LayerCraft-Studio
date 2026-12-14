@@ -3201,6 +3201,12 @@ function bindKeyboard() {
       const noPopup = $('newProjModal')?.hidden && $('plannerModal')?.hidden && $('newLayerModal')?.hidden
         && $('importPsdModal')?.hidden && $('exportModal')?.hidden;
 
+      // PS Ctrl+S：立即手动写入磁盘工程还原点（关软件重开也能找回误删图层）
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.code === 'KeyS') {
+        ev.preventDefault();
+        window.__lcSaveManualCheckpoint?.();
+        return;
+      }
       if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.code === 'KeyD') {
         if (selSum.openPts > 0 || selSum.closedCount > 0 || selSum.hasWand) {
           ev.preventDefault();
@@ -3400,6 +3406,14 @@ function bindKeyboard() {
       }
       if ($('makeSelectionModal') && !$('makeSelectionModal').hidden) {
         $('makeSelectionModal').hidden = true;
+        return;
+      }
+      if ($('appUpdateModal') && !$('appUpdateModal').hidden) {
+        $('appUpdateModal').hidden = true;
+        return;
+      }
+      if ($('projectHistoryModal') && !$('projectHistoryModal').hidden) {
+        $('projectHistoryModal').hidden = true;
         return;
       }
       if ($('exportModal') && !$('exportModal').hidden) {
@@ -6538,13 +6552,113 @@ async function init() {
   };
   $('btnCloseUpdateModal')?.addEventListener('click', closeUpdateModal);
   $('btnUpdateLater')?.addEventListener('click', closeUpdateModal);
+  $('appUpdateModal')?.addEventListener('click', (e) => {
+    if (e.target === $('appUpdateModal')) closeUpdateModal();
+  });
   $('btnUpdateNow')?.addEventListener('click', startInAppUpdate);
   $('btnBannerUpdateNow')?.addEventListener('click', startInAppUpdate);
-  $('btnBannerUpdateDetail')?.addEventListener('click', () => { if (pendingUpdateInfo) openUpdateModal(pendingUpdateInfo); });
+  $('btnBannerUpdateDetail')?.addEventListener('click', () => {
+    if (pendingUpdateInfo) {
+      openUpdateModal(pendingUpdateInfo);
+    } else {
+      window.__lcCheckAppUpdate?.({ manual: true });
+    }
+  });
   $('btnBannerUpdateLater')?.addEventListener('click', () => {
     if ($('appUpdateBanner')) $('appUpdateBanner').hidden = true;
     document.body.classList.remove('has-upd-banner');
   });
+
+  // 工程时光机 / 历史还原点（Ctrl+S 手动点 + 删层/合并自动保护，彻底防误删防炸档）
+  const renderProjectCheckpoints = async () => {
+    const listEl = $('projectCheckpointList');
+    if (!listEl || !store.projectId) return;
+    listEl.innerHTML = '<div class="empty-hint">正在读取历史还原点...</div>';
+    try {
+      const res = await API.listCheckpoints(store.projectId);
+      const cps = res?.checkpoints || [];
+      if (!cps.length) {
+        listEl.innerHTML = '<div class="empty-hint">当前工程尚无还原点。按 Ctrl+S 或点上方按钮可立即建立，删除/合并图层前也会自动备份。</div>';
+        return;
+      }
+      listEl.innerHTML = '';
+      for (const cp of cps) {
+        const row = document.createElement('div');
+        row.className = 'cp-item';
+        const isManual = cp.tag === 'manual';
+        const badgeTxt = isManual ? '手动保存' : cp.tag === 'before_delete' ? '删层保护' : cp.tag === 'before_merge' ? '合并保护' : '自动保护';
+        row.innerHTML = `
+          <div class="cp-item-meta">
+            <div class="cp-item-title">
+              <span class="cp-badge ${isManual ? '' : 'auto'}">${badgeTxt}</span>
+              <span>${cp.label || cp.checkpoint_id}</span>
+            </div>
+            <div class="cp-item-sub">${cp.created_at || ''} · 共 ${cp.layer_count ?? '-'} 个拆分图层</div>
+          </div>
+        `;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn';
+        btn.textContent = '恢复到此版本';
+        btn.onclick = async () => {
+          if (!window.confirm(`确定将当前工程恢复到「${cp.label}」（${cp.created_at}）吗？\n恢复前会自动备份当前状态，随时可反悔。`)) return;
+          btn.disabled = true;
+          btn.textContent = '正在恢复...';
+          window.__lcSuppressRefresh?.(3500);
+          try {
+            const rr = await API.restoreCheckpoint(store.projectId, cp.checkpoint_id);
+            if (!rr.ok) throw new Error(rr.error || '恢复失败');
+            if ($('projectHistoryModal')) $('projectHistoryModal').hidden = true;
+            await loadProject({ isRefresh: false });
+            engine?.requestRender?.();
+            showToast(`已恢复到「${cp.label}」（共 ${rr.layer_count} 层，还原前状态已自动备份）`);
+          } catch (err) {
+            showToast(`恢复失败：${err.message}`);
+            btn.disabled = false;
+            btn.textContent = '恢复到此版本';
+          }
+        };
+        row.appendChild(btn);
+        listEl.appendChild(row);
+      }
+    } catch (err) {
+      listEl.innerHTML = `<div class="empty-hint">读取失败：${err.message}</div>`;
+    }
+  };
+
+  const saveManualCheckpoint = async () => {
+    if (!store.projectId) {
+      showToast('请先打开一个工程再保存还原点');
+      return;
+    }
+    try {
+      const res = await API.createCheckpoint(store.projectId, '手动保存点 (Ctrl+S)');
+      if (!res.ok) throw new Error(res.error || '保存失败');
+      showToast(`已保存工程还原点 (${res.checkpoint?.created_at?.slice(11) || ''}) · 关软件重开也能随时回退`);
+      if ($('projectHistoryModal') && !$('projectHistoryModal').hidden) {
+        await renderProjectCheckpoints();
+      }
+    } catch (err) {
+      showToast(`保存还原点失败：${err.message}`);
+    }
+  };
+  window.__lcSaveManualCheckpoint = saveManualCheckpoint;
+
+  $('btnProjectHistory')?.addEventListener('click', async () => {
+    if (!store.projectId) {
+      showToast('请先打开一个工程');
+      return;
+    }
+    if ($('projectHistoryModal')) $('projectHistoryModal').hidden = false;
+    await renderProjectCheckpoints();
+  });
+  $('btnCloseProjectHistory')?.addEventListener('click', () => {
+    if ($('projectHistoryModal')) $('projectHistoryModal').hidden = true;
+  });
+  $('projectHistoryModal')?.addEventListener('click', (e) => {
+    if (e.target === $('projectHistoryModal')) $('projectHistoryModal').hidden = true;
+  });
+  $('btnCreateManualCheckpoint')?.addEventListener('click', saveManualCheckpoint);
   window.__lcCheckAppUpdate = async ({ manual = false } = {}) => {
     try {
       const info = await API.checkAppUpdate();

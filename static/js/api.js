@@ -397,6 +397,29 @@ export const API = {
     return r.json();
   },
 
+  async listCheckpoints(projectId) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/checkpoints`, { cache: 'no-store' });
+    return r.json();
+  },
+
+  async createCheckpoint(projectId, label = '') {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/checkpoints`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label }),
+    });
+    return r.json();
+  },
+
+  async restoreCheckpoint(projectId, checkpointId) {
+    const r = await fetch(`/api/project/${encodeURIComponent(projectId)}/checkpoints/${encodeURIComponent(checkpointId)}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    return r.json();
+  },
+
   thumbUrl(projectId, layer) {
     return `/api/project/${encodeURIComponent(projectId)}/thumb/${encodeURIComponent(layer.id)}?fmt=webp&v=${Math.floor(layer.mtime || 0)}`;
   },

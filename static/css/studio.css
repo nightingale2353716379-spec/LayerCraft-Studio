@@ -3184,6 +3184,38 @@ body[data-layout="sai"] .ai-chat-pane {
   flex-shrink: 0;
 }
 .app-upd-banner[hidden] { display: none !important; }
+.upd-progress-wrap { display: flex; flex-direction: column; gap: 6px; }
+.upd-progress-wrap[hidden] { display: none !important; }
+.cp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.cp-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+.cp-item-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.cp-item-title { font-size: 12.5px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cp-item-sub { font-size: 11px; color: var(--text-muted); }
+.cp-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.cp-badge.auto { background: rgba(245, 158, 11, 0.16); color: #d97706; }
 body.has-upd-banner { --upd-banner-h: 43px; }
 body[data-theme="light"] .app-upd-banner,
 body[data-theme="sai"] .app-upd-banner {
