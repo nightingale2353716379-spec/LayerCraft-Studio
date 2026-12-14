@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
-  <link rel="icon" type="image/png" href="/static/img/logo.png?v=3.8" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=3.8" />
+  <link rel="icon" type="image/png" href="/static/img/logo.png?v=3.9" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=3.9" />
 </head>
 <body data-theme="dark" data-layout="ps" data-font-scale="md">
   <!-- PS 风格软件顶部主菜单栏 -->
@@ -1324,64 +1324,205 @@
     </div>
   </div>
 
-  <!-- 新手 30 秒初始化设置向导弹窗（色调 / 布局 / 字体 / 默认画质 / 最大导入像素） -->
+  <!-- 首次使用 4 步可视化初始化设置向导（自动弹窗 · 随时可重开） -->
   <div id="setupWizardModal" class="modal-backdrop" hidden>
     <div class="modal-dialog setup-wizard-dialog" role="dialog" aria-labelledby="setupWizardTitle">
       <div class="modal-head">
         <div style="display:flex;align-items:center;gap:10px">
-          <img src="/static/img/logo.png?v=3.7" alt="" width="28" height="28" style="border-radius:7px" />
-          <h3 id="setupWizardTitle">欢迎使用 LayerCraft Studio · 30 秒偏好初始化</h3>
+          <img src="/static/img/logo.png?v=3.9" alt="" width="28" height="28" style="border-radius:7px" />
+          <div>
+            <h3 id="setupWizardTitle" style="margin:0">欢迎使用 LayerCraft Studio · 新手初始化向导</h3>
+            <div class="hint-text" style="padding:0;margin-top:2px">4 步配好最顺手的工作环境，每一项都有清晰说明，点选即实时预览</div>
+          </div>
         </div>
-        <button id="btnSkipSetupWizard" class="btn">跳过</button>
+        <button id="btnSkipSetupWizard" class="btn">跳过，先用默认</button>
       </div>
+
+      <!-- 4 步顶部步骤导航条 -->
+      <div class="sw-stepper">
+        <button type="button" class="sw-step-pill active" data-sw-step-btn="1"><span>1</span> 外观与字号</button>
+        <button type="button" class="sw-step-pill" data-sw-step-btn="2"><span>2</span> 像素与画质</button>
+        <button type="button" class="sw-step-pill" data-sw-step-btn="3"><span>3</span> 键位与质检</button>
+        <button type="button" class="sw-step-pill" data-sw-step-btn="4"><span>4</span> AI 接口（可选）</button>
+      </div>
+
       <div class="modal-body setup-wizard-body">
-        <div class="sw-section">
-          <div class="sw-label">1. 选择界面色调（点击即时预览）</div>
-          <div class="sw-cards cols-3">
-            <button type="button" class="sw-card" data-sw-theme="dark"><strong>专业暗灰 Dark</strong><span>护眼暗房审色，推荐</span></button>
-            <button type="button" class="sw-card" data-sw-theme="light"><strong>柔白 Studio</strong><span>明快清透、舒适呼吸感</span></button>
-            <button type="button" class="sw-card" data-sw-theme="sai"><strong>经典 SAI 2</strong><span>中性浅灰不偏色</span></button>
-          </div>
-        </div>
-        <div class="sw-grid-2">
+        <!-- Step 1: 外观、布局、字号 -->
+        <div class="sw-pane" data-sw-pane="1">
           <div class="sw-section">
-            <div class="sw-label">2. 选择工作区布局</div>
+            <div class="sw-label">① 选择界面色调（点击立刻切换整个软件配色）</div>
+            <div class="sw-cards cols-3">
+              <button type="button" class="sw-card" data-sw-theme="dark">
+                <div class="sw-swatch"><i style="background:#0f1419"></i><i style="background:#1c252e"></i><i style="background:#34d399"></i></div>
+                <strong>专业暗灰 Dark（推荐）</strong>
+                <span>暗房审色护眼、发丝白边一眼看穿</span>
+              </button>
+              <button type="button" class="sw-card" data-sw-theme="light">
+                <div class="sw-swatch"><i style="background:#f8fafc"></i><i style="background:#ffffff"></i><i style="background:#2d8a68"></i></div>
+                <strong>柔白 Studio</strong>
+                <span>明快清透、白天自然光办公舒适</span>
+              </button>
+              <button type="button" class="sw-card" data-sw-theme="sai">
+                <div class="sw-swatch"><i style="background:#d4d6da"></i><i style="background:#e6e8ec"></i><i style="background:#2d8a68"></i></div>
+                <strong>经典 PaintTool SAI 2</strong>
+                <span>中性浅灰不偏色，老画师零适应成本</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sw-section">
+            <div class="sw-label">② 选择工作区布局（决定图层面板停靠在画布哪一侧）</div>
             <div class="sw-cards cols-2">
-              <button type="button" class="sw-card" data-sw-layout="ps"><strong>Photoshop 布局</strong><span>左工具 · 中画布 · 右图层</span></button>
-              <button type="button" class="sw-card" data-sw-layout="sai"><strong>SAI 2 布局</strong><span>左工具 · 左图层 · 中画布</span></button>
+              <button type="button" class="sw-card" data-sw-layout="ps">
+                <div class="sw-mini-layout"><span>工具</span><span class="wide">超大纯净画布</span><span>图层</span></div>
+                <strong>Photoshop 专业布局（默认）</strong>
+                <span>工具在左、图层在右，画布居中视野最大</span>
+              </button>
+              <button type="button" class="sw-card" data-sw-layout="sai">
+                <div class="sw-mini-layout"><span>工具</span><span>图层</span><span class="wide">超大纯净画布</span></div>
+                <strong>SAI 2 经典布局</strong>
+                <span>工具与图层全部集中左侧，右侧纯看画面</span>
+              </button>
             </div>
           </div>
+
           <div class="sw-section">
-            <div class="sw-label">3. 选择界面字体大小</div>
+            <div class="sw-label">③ 选择界面文字大小（直接决定按钮与图层列表字号）</div>
             <div class="sw-cards cols-4">
-              <button type="button" class="sw-card compact" data-sw-font="sm"><strong>小</strong><span>紧凑</span></button>
-              <button type="button" class="sw-card compact" data-sw-font="md"><strong>中</strong><span>标准</span></button>
-              <button type="button" class="sw-card compact" data-sw-font="lg"><strong>大</strong><span>舒适</span></button>
-              <button type="button" class="sw-card compact" data-sw-font="xl"><strong>特大</strong><span>4K屏</span></button>
+              <button type="button" class="sw-card compact" data-sw-font="sm"><strong style="font-size:11.5px">小号 Aa</strong><span>13寸小屏紧凑</span></button>
+              <button type="button" class="sw-card compact" data-sw-font="md"><strong style="font-size:13px">标准 Aa</strong><span>1080p 推荐</span></button>
+              <button type="button" class="sw-card compact" data-sw-font="lg"><strong style="font-size:15px">大号 Aa</strong><span>2K 屏更护眼</span></button>
+              <button type="button" class="sw-card compact" data-sw-font="xl"><strong style="font-size:17px">特大 Aa</strong><span>4K 高分屏</span></button>
             </div>
           </div>
         </div>
-        <div class="sw-grid-2">
+
+        <!-- Step 2: 画质与智能导入像素上限 -->
+        <div class="sw-pane" data-sw-pane="2" hidden>
           <div class="sw-section">
-            <div class="sw-label">4. 默认工作预览画质</div>
+            <div class="sw-label">④ 选择日常工作画布预览精度（仅影响预览速度，导出 PSD 始终无损原分辨率）</div>
             <div class="sw-cards cols-2">
-              <button type="button" class="sw-card" data-sw-quality="2k"><strong>2K 极速缓存</strong><span>毫秒加载、拖拽丝滑</span></button>
-              <button type="button" class="sw-card" data-sw-quality="full"><strong>1:1 原像素</strong><span>终审级全分辨率直出</span></button>
+              <button type="button" class="sw-card" data-sw-quality="2k">
+                <strong>2K 极速 WebP 缓存（强烈推荐）</strong>
+                <span>单层仅 ~30KB，刷新与拖动丝滑 60fps；放大精修时随时一键切 1:1</span>
+              </button>
+              <button type="button" class="sw-card" data-sw-quality="full">
+                <strong>1:1 原始全分辨率直显</strong>
+                <span>每层加载原生 4K/5K 像素，适合大内存机器终审细微发梢</span>
+              </button>
             </div>
           </div>
+
           <div class="sw-section">
-            <div class="sw-label">5. 导入原图最大像素上限（偏小绝不强行放大）</div>
+            <div class="sw-label">⑤ 设定导入原图的最大像素上限（防止超大原图拖慢电脑，同时严防小图被糊大）</div>
             <div class="sw-cards cols-4">
-              <button type="button" class="sw-card compact" data-sw-maxpx="2560"><strong>2K</strong><span>2560</span></button>
-              <button type="button" class="sw-card compact" data-sw-maxpx="3840"><strong>4K</strong><span>推荐</span></button>
-              <button type="button" class="sw-card compact" data-sw-maxpx="5440"><strong>5K</strong><span>旗舰</span></button>
-              <button type="button" class="sw-card compact" data-sw-maxpx="0"><strong>原图</strong><span>不限</span></button>
+              <button type="button" class="sw-card compact" data-sw-maxpx="2560"><strong>2K 轻量</strong><span>长边 ≤ 2560</span></button>
+              <button type="button" class="sw-card compact" data-sw-maxpx="3840"><strong>4K 标准</strong><span>≤ 3840 推荐</span></button>
+              <button type="button" class="sw-card compact" data-sw-maxpx="5440"><strong>5K 旗舰</strong><span>≤ 5440 壁纸</span></button>
+              <button type="button" class="sw-card compact" data-sw-maxpx="0"><strong>不限制</strong><span>保留原图尺寸</span></button>
+            </div>
+            <div class="sw-rule-tip">
+              <b>智能保护规则：</b>
+              ① 上传原图<b>大于</b>你选的上限 → 自动用 LANCZOS 算法高质量等比缩小；
+              ② 上传原图<b>小于</b>你选的上限 → 弹窗提醒“像素偏小”，<b>绝不强行放大糊图</b>！
             </div>
           </div>
         </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;padding-top:10px;border-top:1px solid var(--border)">
-          <span class="hint-text">随时可在「设置 → 外观与画布」或主页重新调整</span>
-          <button id="btnFinishSetupWizard" class="btn primary" style="height:38px;padding:0 22px;font-size:13.5px">完成设置并开始工作台 →</button>
+
+        <!-- Step 3: 键位习惯、空格键行为与交付前门禁 -->
+        <div class="sw-pane" data-sw-pane="3" hidden>
+          <div class="sw-section">
+            <div class="sw-label">⑥ 选择最顺手的软件快捷键习惯</div>
+            <div class="sw-cards cols-3">
+              <button type="button" class="sw-card" data-sw-keymap="sai2">
+                <strong>PaintTool SAI 2</strong>
+                <span>T 移动 · P 钢笔 · H 抓手 · 0 适配画布</span>
+              </button>
+              <button type="button" class="sw-card" data-sw-keymap="photoshop">
+                <strong>Adobe Photoshop</strong>
+                <span>V 移动 · P 钢笔 · Ctrl+0 适配 · Ctrl+Shift+Z 重做</span>
+              </button>
+              <button type="button" class="sw-card" data-sw-keymap="csp">
+                <strong>Clip Studio Paint</strong>
+                <span>K 移动 · Tab 切原画 · P 钢笔</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sw-grid-2">
+            <div class="sw-section">
+              <div class="sw-label">⑦ 按住空格键 (Space) 想要什么效果？</div>
+              <div class="sw-cards cols-2">
+                <button type="button" class="sw-card" data-sw-space="peek_orig">
+                  <strong>速览 100% 原画</strong>
+                  <span>按住对照原图、松开回分层（审图神器）</span>
+                </button>
+                <button type="button" class="sw-card" data-sw-space="pan">
+                  <strong>临时抓手拖画布</strong>
+                  <span>传统 PS / SAI 习惯</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="sw-section">
+              <div class="sw-label">⑧ 导出 PSD 前是否提醒「4 步自动全检」？</div>
+              <div class="sw-cards cols-2">
+                <button type="button" class="sw-card" data-sw-qcgate="true">
+                  <strong>开启全检提醒（推荐）</strong>
+                  <span>防漏查白边/底洞/错位，本地零消耗</span>
+                </button>
+                <button type="button" class="sw-card" data-sw-qcgate="false">
+                  <strong>关闭，直接导出</strong>
+                  <span>老手极速交付模式</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 4: AI 拆层 API 配置（完全可选，不填也能离线完整使用） -->
+        <div class="sw-pane" data-sw-pane="4" hidden>
+          <div class="sw-rule-tip" style="margin-bottom:4px">
+            <b>零 API Key 也能完整使用！</b> 不填 Key 可直接用 PS 钢笔自动补洞、魔棒、全套修图调色、PSD 往返编辑与阶段三透明特效序列帧。如果你有自己的 Gemini / OpenAI / 中转站 Key，填在这里即可解锁「AI 自动看图规划 & 自动拆层」（本机加密保存，绝不外泄）。
+          </div>
+          <div class="sw-grid-2">
+            <div class="form-stack">
+              <label for="swApiProvider">API 协议类型</label>
+              <select id="swApiProvider" class="form-input">
+                <option value="gemini">Google Gemini 原生协议</option>
+                <option value="openai">OpenAI 兼容协议（含 OneAPI / NewAPI / OpenRouter）</option>
+                <option value="custom_agent">暂不配置（纯离线手拆 / 外部 Agent 协作）</option>
+              </select>
+            </div>
+            <div class="form-stack">
+              <label for="swApiModel">模型名称 (Model ID)</label>
+              <input id="swApiModel" class="form-input" type="text" placeholder="gemini-2.5-flash-image-preview 或 gpt-image-1" />
+            </div>
+          </div>
+          <div class="sw-grid-2">
+            <div class="form-stack">
+              <label for="swApiKey">API Key（可选，本机加密存储）</label>
+              <input id="swApiKey" class="form-input" type="password" placeholder="留空表示先离线使用..." autocomplete="off" />
+            </div>
+            <div class="form-stack">
+              <label for="swApiEndpoint">自定义中转地址（官方直连留空即可）</label>
+              <input id="swApiEndpoint" class="form-input" type="text" placeholder="https://api.example.com/v1" />
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:2px">
+            <button id="btnSwTestApi" type="button" class="btn primary-soft">🔌 测试 API 连通性</button>
+            <span id="swApiTestMsg" class="hint-text"></span>
+          </div>
+        </div>
+
+        <!-- 底部步骤操作栏 -->
+        <div class="sw-footer">
+          <button id="btnSwPrev" type="button" class="btn" hidden>← 上一步</button>
+          <span id="swStepHint" class="hint-text">第 1 / 4 步 · 随时可在「设置」重新打开本向导</span>
+          <div style="display:flex;gap:8px">
+            <button id="btnSwNext" type="button" class="btn primary" style="height:36px;padding:0 18px">下一步 →</button>
+            <button id="btnFinishSetupWizard" type="button" class="btn primary" style="height:36px;padding:0 20px" hidden>✅ 完成设置并开始使用</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1407,6 +1548,6 @@
   <!-- 小眼睛右键快捷菜单 -->
   <div id="eyeContextMenu" class="ctx-menu" role="menu" hidden></div>
 
-  <script type="module" src="/static/js/app.js?v=3.8"></script>
+  <script type="module" src="/static/js/app.js?v=3.9"></script>
 </body>
 </html>

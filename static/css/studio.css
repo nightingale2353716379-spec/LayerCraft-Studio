@@ -2587,3 +2587,104 @@ body[data-theme="sai"] .hero-pill.hero-qc {
   object-fit: cover;
   display: block;
 }
+
+/* --- 4 步初始化向导增强样式（色板预览、布局微缩图、清晰规则提示卡） --- */
+.sw-stepper {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  padding: 10px 18px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+.sw-step-pill {
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.sw-step-pill span {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-size: 11px;
+  display: grid;
+  place-items: center;
+}
+.sw-step-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.sw-step-pill.active span {
+  background: var(--accent);
+  color: #ffffff;
+}
+.sw-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sw-pane[hidden] { display: none !important; }
+.sw-swatch {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.sw-swatch i {
+  display: block;
+  width: 22px;
+  height: 10px;
+  border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+}
+.sw-mini-layout {
+  display: flex;
+  gap: 3px;
+  margin-bottom: 5px;
+}
+.sw-mini-layout span {
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  font-size: 10px;
+  color: var(--text-2);
+}
+.sw-mini-layout span.wide {
+  flex: 1;
+  text-align: center;
+  background: var(--accent-soft);
+  border-color: rgba(45, 138, 104, 0.4);
+  color: var(--accent);
+  font-weight: 700;
+}
+.sw-rule-tip {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(45, 138, 104, 0.35);
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.sw-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}

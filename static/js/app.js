@@ -3185,7 +3185,8 @@ function bindUiEvents() {
     $('btnHeroExportPsd').onclick = () => $('btnExportPsd')?.click();
   }
 
-  // 主页新手 30 秒初始化向导 + 功能视频引导画廊
+  // 4 步交互式新手初始化向导（支持首次打开自动弹出！）
+  let swStep = 1;
   function syncSetupWizardCards() {
     const cfg = settings.data;
     document.querySelectorAll('[data-sw-theme]').forEach((b) => b.classList.toggle('active', b.dataset.swTheme === (cfg.theme || 'dark')));
@@ -3193,23 +3194,57 @@ function bindUiEvents() {
     document.querySelectorAll('[data-sw-font]').forEach((b) => b.classList.toggle('active', b.dataset.swFont === (cfg.uiFontScale || 'md')));
     document.querySelectorAll('[data-sw-quality]').forEach((b) => b.classList.toggle('active', b.dataset.swQuality === (cfg.quality || '2k')));
     document.querySelectorAll('[data-sw-maxpx]').forEach((b) => b.classList.toggle('active', String(b.dataset.swMaxpx) === String(cfg.maxImportPixels ?? 3840)));
+    document.querySelectorAll('[data-sw-keymap]').forEach((b) => b.classList.toggle('active', b.dataset.swKeymap === (cfg.keymapPreset || 'sai2')));
+    document.querySelectorAll('[data-sw-space]').forEach((b) => b.classList.toggle('active', b.dataset.swSpace === (cfg.spaceAction || 'peek_orig')));
+    document.querySelectorAll('[data-sw-qcgate]').forEach((b) => b.classList.toggle('active', String(cfg.preDeliveryGate !== false) === b.dataset.swQcgate));
+    if ($('swApiProvider')) $('swApiProvider').value = cfg.api?.provider || 'custom_agent';
+    if ($('swApiModel')) $('swApiModel').value = cfg.api?.model || 'gemini-2.5-flash-image-preview';
+    if ($('swApiKey')) $('swApiKey').value = cfg.api?.apiKey || '';
+    if ($('swApiEndpoint')) $('swApiEndpoint').value = cfg.api?.endpoint || '';
+  }
+  function setSetupWizardStep(step) {
+    swStep = Math.max(1, Math.min(4, Number(step) || 1));
+    document.querySelectorAll('[data-sw-step-btn]').forEach((b) => b.classList.toggle('active', Number(b.dataset.swStepBtn) === swStep));
+    document.querySelectorAll('[data-sw-pane]').forEach((p) => { p.hidden = Number(p.dataset.swPane) !== swStep; });
+    if ($('btnSwPrev')) $('btnSwPrev').hidden = swStep <= 1;
+    if ($('btnSwNext')) $('btnSwNext').hidden = swStep >= 4;
+    if ($('btnFinishSetupWizard')) $('btnFinishSetupWizard').hidden = swStep < 4;
+    if ($('swStepHint')) $('swStepHint').textContent = `第 ${swStep} / 4 步 · 随时可在「设置」重新打开本向导`;
   }
   function openSetupWizard() {
     syncSetupWizardCards();
+    setSetupWizardStep(1);
     $('setupWizardModal').hidden = false;
   }
-  function closeSetupWizard() {
+  window.__lcOpenSetupWizard = openSetupWizard;
+  async function closeSetupWizard({ saveApi = false } = {}) {
+    if (saveApi && $('swApiProvider')) {
+      const patchApi = {
+        provider: $('swApiProvider').value,
+        model: $('swApiModel').value.trim(),
+        apiKey: ($('swApiKey').value || '').trim(),
+        endpoint: ($('swApiEndpoint').value || '').trim(),
+        autoWatchRework: true,
+      };
+      await settings.update({ onboardingDone: true, api: patchApi });
+    } else {
+      await settings.update({ onboardingDone: true });
+    }
     $('setupWizardModal').hidden = true;
     try { localStorage.setItem('lc_onboarding_done', '1'); } catch (e) {}
-    settings.update({ onboardingDone: true });
   }
+  document.querySelectorAll('[data-sw-step-btn]').forEach((b) => {
+    b.onclick = () => setSetupWizardStep(Number(b.dataset.swStepBtn));
+  });
+  if ($('btnSwPrev')) $('btnSwPrev').onclick = () => setSetupWizardStep(swStep - 1);
+  if ($('btnSwNext')) $('btnSwNext').onclick = () => setSetupWizardStep(swStep + 1);
   if ($('btnHomeSetupWizard')) $('btnHomeSetupWizard').onclick = openSetupWizard;
-  if ($('btnSkipSetupWizard')) $('btnSkipSetupWizard').onclick = closeSetupWizard;
+  if ($('btnSkipSetupWizard')) $('btnSkipSetupWizard').onclick = () => closeSetupWizard({ saveApi: false });
   if ($('btnFinishSetupWizard')) {
-    $('btnFinishSetupWizard').onclick = () => {
-      closeSetupWizard();
+    $('btnFinishSetupWizard').onclick = async () => {
+      await closeSetupWizard({ saveApi: true });
       closeHomeScreen();
-      showToast('✅ 个性化偏好已保存，随时可在「设置」重新调整！');
+      showToast('✅ 全部初始化偏好已保存，开始高效拆图！');
     };
   }
   document.querySelectorAll('[data-sw-theme]').forEach((b) => {
@@ -3227,6 +3262,43 @@ function bindUiEvents() {
   document.querySelectorAll('[data-sw-maxpx]').forEach((b) => {
     b.onclick = () => { settings.update({ maxImportPixels: Number(b.dataset.swMaxpx) || 0 }); syncSetupWizardCards(); };
   });
+  document.querySelectorAll('[data-sw-keymap]').forEach((b) => {
+    b.onclick = () => {
+      const preset = b.dataset.swKeymap;
+      const kb = KEYMAP_PRESETS[preset]?.bindings || settings.data.keybindings;
+      settings.update({ keymapPreset: preset, keybindings: { ...kb } });
+      syncSetupWizardCards();
+    };
+  });
+  document.querySelectorAll('[data-sw-space]').forEach((b) => {
+    b.onclick = () => { settings.update({ spaceAction: b.dataset.swSpace }); syncSetupWizardCards(); };
+  });
+  document.querySelectorAll('[data-sw-qcgate]').forEach((b) => {
+    b.onclick = () => { settings.update({ preDeliveryGate: b.dataset.swQcgate === 'true' }); syncSetupWizardCards(); };
+  });
+  if ($('btnSwTestApi')) {
+    $('btnSwTestApi').onclick = async () => {
+      const btn = $('btnSwTestApi');
+      const msg = $('swApiTestMsg');
+      btn.disabled = true;
+      btn.textContent = '测试中...';
+      try {
+        const res = await API.testApi({
+          provider: $('swApiProvider').value,
+          model: $('swApiModel').value.trim(),
+          apiKey: ($('swApiKey').value || '').trim(),
+          endpoint: ($('swApiEndpoint').value || '').trim(),
+        });
+        if (!res.ok) throw new Error(res.error || '连通失败');
+        if (msg) { msg.style.color = 'var(--ok)'; msg.textContent = `✅ ${res.message}`; }
+      } catch (err) {
+        if (msg) { msg.style.color = 'var(--bad)'; msg.textContent = `❌ ${err.message}`; }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔌 测试 API 连通性';
+      }
+    };
+  }
 
   // Photoshop 2026 风格主页居中指令台（拖拽/选择原画或 PSD 直接创建开工 + 全功能宣传片）
   let homeCmdMode = 'image'; // image | psd | fx
@@ -4406,6 +4478,13 @@ async function init() {
 
   await loadProjectsList();
   await loadProject({ isRefresh: false, fit: true });
+
+  // 首次使用自动弹出 4 步初始化向导（完成或跳过后不再打扰，可随时从主页/设置重开）
+  try {
+    if (!settings.data.onboardingDone && !localStorage.getItem('lc_onboarding_done')) {
+      setTimeout(() => window.__lcOpenSetupWizard?.(), 350);
+    }
+  } catch (e) {}
 
   // SSE 实时增量事件流（零闪烁热更新，替代旧版 2 秒暴力重建 DOM！）
   API.subscribeEvents((type, ev) => {

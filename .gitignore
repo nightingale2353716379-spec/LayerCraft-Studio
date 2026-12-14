@@ -14,5 +14,6 @@ __pycache__/
 *.zip
 *.webm
 *.mp4
+!static/guides/demo_*.mp4
 .DS_Store
 Thumbs.db
