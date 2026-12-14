@@ -248,14 +248,15 @@ export const API = {
   },
 
   layerImageUrl(projectId, layer, quality = '2k') {
+    const fmt = quality === 'full' ? '' : '&fmt=webp';
     if (layer.is_original) {
-      return `/api/project/${encodeURIComponent(projectId)}/image/original?quality=${quality}&v=${Math.floor(layer.mtime || 0)}`;
+      return `/api/project/${encodeURIComponent(projectId)}/image/original?quality=${quality}${fmt}&v=${Math.floor(layer.mtime || 0)}`;
     }
-    return `/api/project/${encodeURIComponent(projectId)}/image/layer/${encodeURIComponent(layer.id)}?quality=${quality}&v=${Math.floor(layer.mtime || 0)}`;
+    return `/api/project/${encodeURIComponent(projectId)}/image/layer/${encodeURIComponent(layer.id)}?quality=${quality}${fmt}&v=${Math.floor(layer.mtime || 0)}`;
   },
 
   thumbUrl(projectId, layer) {
-    return `/api/project/${encodeURIComponent(projectId)}/thumb/${encodeURIComponent(layer.id)}?v=${Math.floor(layer.mtime || 0)}`;
+    return `/api/project/${encodeURIComponent(projectId)}/thumb/${encodeURIComponent(layer.id)}?fmt=webp&v=${Math.floor(layer.mtime || 0)}`;
   },
 
   subscribeEvents(onEvent) {
