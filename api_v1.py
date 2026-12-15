@@ -22,7 +22,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-from flask import Blueprint, Response, jsonify, request, stream_with_context
+from flask import Blueprint, Response, jsonify, request, send_file, stream_with_context
 from PIL import Image
 
 v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
@@ -69,6 +69,37 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
     "workspaceMode": "work",         # split (拆层) | work (修检合一主战场) | fx (特效)
     "workspaceTabs": ["split", "work", "fx"],
     "wsLayouts": {},                 # 各工作区记忆的面板折叠与导航器状态
+    "workspaceModules": {            # PS 式模块化工作区面板显隐、停靠与宽度
+        "toolDock": True,
+        "viewStrip": True,
+        "sidePane": True,
+        "navigator": True,
+        "statusBar": True,
+        "dockSide": "ps",            # ps (右停靠) | sai (左停靠)
+        "sidePaneWidth": 276,
+        "sideTab": "layers",         # layers | inspector
+    },
+    "workspacePresets": [],          # 用户自定义工作区布局预设 [{id, name, modules}]
+    "activeWorkspacePreset": "ps_default",
+    "mcp": {                         # 内置 MCP Server 给 Agent 调用配置
+        "enabled": True,
+        "requireToken": False,
+        "token": "",
+    },
+    "wallpaper": {                   # 自定义背景壁纸与毛玻璃装扮
+        "enabled": False,
+        "filename": "",
+        "scope": "global",           # global (主页+工作台毛玻璃) | home (仅主页)
+        "backdropMode": "wallpaper", # wallpaper (透底自定义壁纸) | workspace (透底当前工程画布)
+        "textTone": "auto",          # auto (按背景亮度自动变色) | light_text (暗玻璃白字) | dark_text (亮玻璃黑字)
+        "blur": 14,                  # 0..36 px
+        "dim": 50,                   # 15..88 %
+        "panelOpacity": 74,          # 42..95 %
+        "scale": 108,                # 100..240 %
+        "posX": 50,                  # 0..100 %
+        "posY": 50,                  # 0..100 %
+        "parallax": 22,              # 0..56 px 鼠标视差强度（0=关闭）
+    },
     "brushStabilizer": 0,            # SAI 风格手抖修正 0..7
     "showNavigator": True,           # SAI 风格实时导航器小窗
     "keymapPreset": "sai2",         # sai2 | photoshop | csp | custom
@@ -3003,7 +3034,7 @@ def v1_download_fx_export(project_id: str, filename: str):
 # ============================================================================
 # 自动更新系统（GitHub Releases 检测 + 保留用户工程/配置的静默热更新）
 # ============================================================================
-APP_VERSION = "0.2.4-beta"
+APP_VERSION = "0.2.5-beta"
 GITHUB_REPO = "nightingale2353716379-spec/LayerCraft-Studio"
 _UPDATE_LOCK = threading.RLock()
 _UPDATE_STATE: dict[str, Any] = {
@@ -5654,6 +5685,291 @@ def v1_run_comfyui_split(project_id: str):
         return jsonify({"ok": True, "imported_count": len(new_nodes), "layer_ids": [n["id"] for n in new_nodes]})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+# ------------------------------------------------------------------
+# 7. 自定义背景壁纸上传 / 读取 / 删除（独立落盘，不撑大 user_settings.json）
+# ------------------------------------------------------------------
+def _find_wallpaper_file() -> Path | None:
+    srv = _srv()
+    s = load_user_settings()
+    wp = s.get("wallpaper") or {}
+    fname = str(wp.get("filename") or "").strip()
+    out_dir = Path(srv.OUTPUTS_DIR)
+    if fname:
+        cand = out_dir / Path(fname).name
+        if cand.exists() and cand.is_file():
+            return cand
+    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+        cand = out_dir / f"_ui_wallpaper{ext}"
+        if cand.exists() and cand.is_file():
+            return cand
+    return None
+
+
+@v1_bp.route("/settings/wallpaper/image", methods=["GET"])
+def v1_get_wallpaper_image():
+    fp = _find_wallpaper_file()
+    if not fp:
+        return jsonify({"ok": False, "error": "尚未设置自定义壁纸"}), 404
+    resp = send_file(fp)
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return resp
+
+
+@v1_bp.route("/settings/wallpaper", methods=["POST"])
+def v1_upload_wallpaper():
+    srv = _srv()
+    out_dir = Path(srv.OUTPUTS_DIR)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old_ext in (".png", ".jpg", ".jpeg", ".webp"):
+        old_p = out_dir / f"_ui_wallpaper{old_ext}"
+        if old_p.exists():
+            try:
+                old_p.unlink()
+            except Exception:
+                pass
+
+    saved_name = ""
+    if "file" in request.files and request.files["file"].filename:
+        f = request.files["file"]
+        ext = Path(f.filename).suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+            ext = ".png"
+        saved_name = f"_ui_wallpaper{ext}"
+        dest = out_dir / saved_name
+        f.save(dest)
+        try:
+            with Image.open(dest) as im:
+                im.verify()
+        except Exception as e:
+            try:
+                dest.unlink()
+            except Exception:
+                pass
+            return jsonify({"ok": False, "error": f"无效的图片文件：{e}"}), 400
+    else:
+        payload = request.get_json(silent=True) or {}
+        pid = str(payload.get("project_id") or "").strip()
+        if not pid:
+            return jsonify({"ok": False, "error": "请上传壁纸图片或指定 project_id"}), 400
+        data, _ = srv.load_project(pid)
+        orig_path = Path(data.get("original_image") or "")
+        if not orig_path.exists():
+            return jsonify({"ok": False, "error": "当前工程原画文件不存在"}), 404
+        ext = orig_path.suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+            ext = ".png"
+        saved_name = f"_ui_wallpaper{ext}"
+        shutil.copy2(orig_path, out_dir / saved_name)
+
+    cur = load_user_settings()
+    wp = dict(DEFAULT_USER_SETTINGS["wallpaper"])
+    wp.update(cur.get("wallpaper") or {})
+    wp["enabled"] = True
+    wp["filename"] = saved_name
+    save_user_settings({"wallpaper": wp})
+    return jsonify({
+        "ok": True,
+        "url": f"/api/v1/settings/wallpaper/image?t={int(time.time() * 1000)}",
+        "wallpaper": wp,
+    })
+
+
+@v1_bp.route("/settings/wallpaper", methods=["DELETE"])
+def v1_delete_wallpaper():
+    srv = _srv()
+    out_dir = Path(srv.OUTPUTS_DIR)
+    for old_ext in (".png", ".jpg", ".jpeg", ".webp"):
+        old_p = out_dir / f"_ui_wallpaper{old_ext}"
+        if old_p.exists():
+            try:
+                old_p.unlink()
+            except Exception:
+                pass
+    cur = load_user_settings()
+    wp = dict(DEFAULT_USER_SETTINGS["wallpaper"])
+    wp.update(cur.get("wallpaper") or {})
+    wp["enabled"] = False
+    wp["filename"] = ""
+    save_user_settings({"wallpaper": wp})
+    return jsonify({"ok": True, "wallpaper": wp})
+
+
+# ------------------------------------------------------------------
+# 8. 标准 Spine 4.2 可编辑骨架包 (ZIP: skeleton.json + images/*.png) 导出
+# ------------------------------------------------------------------
+@v1_bp.route("/projects/<project_id>/export/spine42", methods=["POST", "GET"])
+def v1_export_spine42(project_id: str):
+    srv = _srv()
+    from spine42_exporter import build_spine42_zip_bytes
+
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": f"工程不存在：{project_id}"}), 404
+
+    payload = request.get_json(silent=True) or {}
+    only_approved = bool(payload.get("only_approved")) or request.args.get("only_approved") == "1"
+    rig_bp = payload.get("rig_blueprint") if isinstance(payload.get("rig_blueprint"), dict) else None
+    try:
+        zip_bytes, _meta = build_spine42_zip_bytes(
+            data=data,
+            cfg_path=cfg_path,
+            srv=srv,
+            rig_blueprint=rig_bp,
+            only_approved=only_approved,
+        )
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    out_zip = cfg_path.parent / f"{project_id}_Spine42_Skeleton.zip"
+    out_zip.write_bytes(zip_bytes)
+    resp = send_file(
+        out_zip,
+        mimetype="application/zip",
+        as_attachment=True,
+        download_name=f"{project_id}_Spine42_Skeleton.zip",
+    )
+    try:
+        resp.headers["X-Spine-Summary"] = json.dumps({
+            "bones": _meta.get("bones", 0),
+            "slots": _meta.get("slots", 0),
+            "chains": _meta.get("chains", 0),
+            "ik_constraints": _meta.get("ik_constraints", 0),
+            "weighted_meshes": _meta.get("weighted_meshes", 0),
+            "physics_constraints": _meta.get("physics_constraints", 0),
+        })
+    except Exception:
+        pass
+    return resp
+
+
+# ------------------------------------------------------------------
+# 9. AI 透明特效视频抠像 → AE 合成工坊 (0 Token 本地反预乘 / 绿蓝幕 / ProRes 4444)
+# ------------------------------------------------------------------
+@v1_bp.route("/projects/<project_id>/fx/layer_ref/<layer_id>", methods=["GET"])
+def v1_fx_layer_ref(project_id: str, layer_id: str):
+    srv = _srv()
+    from fx_alpha_studio import export_layer_ref_png
+
+    try:
+        data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": f"工程不存在：{project_id}"}), 404
+
+    bg_mode = "green" if (request.args.get("bg") or "black").lower() == "green" else "black"
+    tree = srv.ensure_tree(data)
+    node = next((n for n in srv.flatten_layers(tree) if str(n.get("id")) == str(layer_id)), None)
+    if not node or not node.get("filename"):
+        return jsonify({"ok": False, "error": f"未找到已拆出的图层：{layer_id}"}), 404
+    layers_dir = Path(data.get("layers_dir") or (cfg_path.parent / "layers"))
+    fpath = layers_dir / str(node["filename"])
+    try:
+        png_bytes = export_layer_ref_png(fpath, bg_mode=bg_mode, max_side=1920)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return send_file(
+        io.BytesIO(png_bytes),
+        mimetype="image/png",
+        as_attachment=True,
+        download_name=f"{layer_id}_{bg_mode}_ref.png",
+    )
+
+
+@v1_bp.route("/projects/<project_id>/fx/extract_alpha_video", methods=["POST"])
+def v1_fx_extract_alpha_video(project_id: str):
+    srv = _srv()
+    from fx_alpha_studio import extract_alpha_video_job
+
+    try:
+        _data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": f"工程不存在：{project_id}"}), 404
+
+    up = request.files.get("video")
+    if not up or not up.filename:
+        return jsonify({"ok": False, "error": "请上传 AI 特效视频文件 (.mp4/.mov/.webm)"}), 400
+
+    mode = (request.form.get("mode") or "black_glow").strip().lower()
+    if mode not in ("black_glow", "green_key", "blue_key"):
+        mode = "black_glow"
+    try:
+        fps = int(request.form.get("fps") or 24)
+    except Exception:
+        fps = 24
+    loop_fade = (request.form.get("loop_fade") or "1").strip() not in ("0", "false", "False")
+    layer_id = (request.form.get("layer_id") or "FX_AI").strip()
+
+    jobs_root = cfg_path.parent / "_fx_alpha_jobs"
+    jobs_root.mkdir(parents=True, exist_ok=True)
+    ext = Path(up.filename).suffix.lower()
+    if ext not in (".mp4", ".mov", ".webm", ".mkv", ".avi"):
+        ext = ".mp4"
+    tmp_vid = jobs_root / f"_upload_{int(time.time() * 1000)}{ext}"
+    try:
+        up.save(str(tmp_vid))
+        meta = extract_alpha_video_job(
+            video_path=tmp_vid,
+            jobs_root=jobs_root,
+            layer_id=layer_id,
+            mode=mode,
+            fps=fps,
+            loop_fade=loop_fade,
+        )
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    finally:
+        try:
+            tmp_vid.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    jid = meta["job_id"]
+    base = f"/api/v1/projects/{project_id}/fx/alpha_job/{jid}"
+    return jsonify({
+        "ok": True,
+        **meta,
+        "preview_webm_url": f"{base}/preview.webm",
+        "png_zip_url": f"{base}/frames_png.zip",
+        "prores_mov_url": f"{base}/ae_prores4444.mov",
+    })
+
+
+@v1_bp.route("/projects/<project_id>/fx/alpha_job/<job_id>/<artifact>", methods=["GET"])
+def v1_fx_alpha_job_artifact(project_id: str, job_id: str, artifact: str):
+    srv = _srv()
+    from fx_alpha_studio import ensure_prores4444_mov
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,64}", job_id or ""):
+        return jsonify({"ok": False, "error": "非法 job_id"}), 400
+    if artifact not in ("preview.webm", "frames_png.zip", "ae_prores4444.mov"):
+        return jsonify({"ok": False, "error": "不支持的导出文件类型"}), 400
+
+    try:
+        _data, cfg_path = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": f"工程不存在：{project_id}"}), 404
+
+    job_dir = cfg_path.parent / "_fx_alpha_jobs" / job_id
+    if not job_dir.is_dir():
+        return jsonify({"ok": False, "error": "该特效抠像任务不存在或已清理"}), 404
+
+    if artifact == "ae_prores4444.mov":
+        try:
+            fpath = ensure_prores4444_mov(job_dir)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return send_file(fpath, mimetype="video/quicktime", as_attachment=True, download_name=f"{job_id}_AE_ProRes4444.mov")
+
+    fpath = job_dir / artifact
+    if not fpath.exists():
+        return jsonify({"ok": False, "error": f"文件尚未生成：{artifact}"}), 404
+    if artifact == "frames_png.zip":
+        return send_file(fpath, mimetype="application/zip", as_attachment=True, download_name=f"{job_id}_AE_PNG_Seq.zip")
+    return send_file(fpath, mimetype="video/webm", as_attachment=False)
+
+
 
 
 

@@ -12,10 +12,12 @@ import {
   charSpringBank,
   drawAmbientParticles,
   drawCharRigOverlay,
+  drawOnionRigOverlay,
+  fitBrushStrokeToChainNorm,
   hitTestCharRigPivot,
   renderLive2DCharacterFrame,
-} from './char_anim.js';
-import { live2dWebGL } from './live2d_webgl.js';
+} from './char_anim.js?v=9.11';
+import { live2dWebGL } from './live2d_webgl.js?v=9.11';
 import {
   computeEffectiveLayerStyle,
   findAncestors,
@@ -23,7 +25,7 @@ import {
   flattenTree,
   getDescendantLayerIds,
   store,
-} from './state.js';
+} from './state.js?v=9.11';
 
 const BLEND_TO_GCO = {
   normal: 'source-over',
@@ -646,22 +648,48 @@ export class CanvasEngine {
     const closedCopy = {
       points: this.penPoints.map((p) => ({ ...p })),
       mode,
+      closed: true,
       isSelection: false,
     };
+    const replaceId = this.activePenHistoryId || null;
     this.penClosedPaths.push(closedCopy);
     this.penPoints = [];
+    this.activePenHistoryId = null;
     this.dirty = true;
     this.cb.onSelectionChange?.();
     this.cb.onSelectionCommitted?.('钢笔闭合路径', before, this.captureSelectionSnapshot());
-    this.cb.onPenPathRecorded?.([closedCopy], '闭合路径');
+    this.cb.onPenPathRecorded?.([closedCopy], '闭合路径', { status: 'closed', replaceId });
     return true;
   }
 
-  convertPenPathToSelection(op = 'new', { feather, antialias } = {}) {
-    const working = this.penClosedPaths.filter((p) => !p.isSelection);
-    if (this.penPoints.length >= 3) {
-      working.push({ points: this.penPoints.map((p) => ({ ...p })), mode: 'add', isSelection: false });
+  /**
+   * 当存在尚未闭合的新钢笔路径（≥2 个锚点）时，将其作为「未闭合」记录存入路径历史
+   */
+  recordOpenDraftIfAny(sourceLabel = '未闭合路径') {
+    if (!Array.isArray(this.penPoints) || this.penPoints.length < 2) return false;
+    const draftCopy = {
+      points: this.penPoints.map((p) => ({ ...p })),
+      mode: 'add',
+      closed: false,
+      isSelection: false,
+    };
+    const res = this.cb.onPenPathRecorded?.([draftCopy], sourceLabel, {
+      status: 'open',
+      replaceId: this.activePenHistoryId || null,
+    });
+    if (res && res.id) {
+      this.activePenHistoryId = res.id;
     }
+    return !!res;
+  }
+
+  convertPenPathToSelection(op = 'new', { feather, antialias } = {}) {
+    const existingWorking = this.penClosedPaths.filter((p) => !p.isSelection);
+    const hadOpenPoints = this.penPoints.length >= 3;
+    const openClosedCopy = hadOpenPoints
+      ? { points: this.penPoints.map((p) => ({ ...p })), mode: 'add', closed: true, isSelection: false }
+      : null;
+    const working = openClosedCopy ? [...existingWorking, openClosedCopy] : [...existingWorking];
     if (!working.length) return false;
     const before = this.captureSelectionSnapshot();
     if (typeof feather === 'number' && Number.isFinite(feather)) {
@@ -677,6 +705,7 @@ export class CanvasEngine {
       mode,
       isSelection: true,
     }));
+    const replaceId = this.activePenHistoryId || null;
     if (op === 'new') {
       this.penClosedPaths = converted;
       this.hasWandMask = false;
@@ -688,37 +717,60 @@ export class CanvasEngine {
       this.penClosedPaths = [...existingSels, ...converted];
     }
     this.penPoints = [];
+    this.activePenHistoryId = null;
     this._selRevision++;
     this.dirty = true;
     this.cb.onSelectionChange?.();
     const lbl = op === 'add' ? '添加到选区' : op === 'sub' ? '从选区减去' : '建立选区';
     this.cb.onSelectionCommitted?.(lbl, before, this.captureSelectionSnapshot());
-    this.cb.onPenPathRecorded?.(working, lbl);
+    // 仅当本次直接闭合了开放路径、编辑了已有历史路径、或合并了多段复合路径时才写入历史；
+    // 单段已闭合路径在闭合瞬间已记入历史，转选区时不再重复记录。
+    if (hadOpenPoints || replaceId || working.length > 1) {
+      const payload = working.map((p) => ({ points: p.points.map((pt) => ({ ...pt })), mode: p.mode || 'add', closed: true }));
+      this.cb.onPenPathRecorded?.(payload, lbl, { status: 'closed', replaceId });
+    }
     return true;
   }
 
   /**
-   * 提取当前画布中可存入路径历史的贝塞尔路径（优先工作路径，其次钢笔选区路径）
+   * 提取当前画布中可存入路径历史的贝塞尔路径（支持未闭合新路径 ≥2 锚点，以及已闭合路径/选区 ≥3 锚点）
    */
   getRecordablePenPaths() {
-    const working = this.penClosedPaths.filter((p) => !p.isSelection && Array.isArray(p.points) && p.points.length >= 3);
-    if (this.penPoints.length >= 3) {
-      working.push({ points: this.penPoints.map((p) => ({ ...p })), mode: 'add', isSelection: false });
+    if (this.penPoints.length >= 2) {
+      return {
+        status: 'open',
+        replaceId: this.activePenHistoryId || null,
+        paths: [{ points: this.penPoints.map((pt) => ({ ...pt })), mode: 'add', closed: false }],
+      };
     }
+    const working = this.penClosedPaths.filter((p) => !p.isSelection && Array.isArray(p.points) && p.points.length >= 3);
     if (working.length) {
-      return working.map((p) => ({ points: p.points.map((pt) => ({ ...pt })), mode: p.mode || 'add' }));
+      return {
+        status: 'closed',
+        replaceId: this.activePenHistoryId || null,
+        paths: working.map((p) => ({ points: p.points.map((pt) => ({ ...pt })), mode: p.mode || 'add', closed: true })),
+      };
     }
     const selPaths = this.penClosedPaths.filter((p) => !!p.isSelection && Array.isArray(p.points) && p.points.length >= 3);
-    return selPaths.map((p) => ({ points: p.points.map((pt) => ({ ...pt })), mode: p.mode || 'add' }));
+    if (selPaths.length) {
+      return {
+        status: 'closed',
+        replaceId: null,
+        paths: selPaths.map((p) => ({ points: p.points.map((pt) => ({ ...pt })), mode: p.mode || 'add', closed: true })),
+      };
+    }
+    return { status: 'closed', replaceId: null, paths: [] };
   }
 
   /**
-   * 从钢笔路径历史记录恢复路径：可作为可编辑钢笔路径载入，或直接一键复选为选区（支持新建/加选/减选）
+   * 从钢笔路径历史记录恢复路径：支持恢复「未闭合草稿」接着画、「已闭合路径」微调编辑，或直接一键复选为选区
    */
-  loadPenPaths(paths, { asSelection = false, op = 'new', label = '复选历史路径' } = {}) {
+  loadPenPaths(paths, { asSelection = false, op = 'new', label = '复选历史路径', historyId = null, status = 'closed' } = {}) {
     if (!Array.isArray(paths) || !paths.length) return false;
+    const isOpenDraft = !asSelection && (status === 'open' || paths.every((p) => p.closed === false));
+    const minPts = isOpenDraft ? 2 : 3;
     const valid = paths
-      .filter((p) => Array.isArray(p.points) && p.points.length >= 3)
+      .filter((p) => Array.isArray(p.points) && p.points.length >= minPts)
       .map((p) => ({
         points: p.points.map((pt) => ({
           x: Number(pt.x) || 0,
@@ -729,6 +781,7 @@ export class CanvasEngine {
           hyOut: Number(pt.hyOut ?? pt.y) || 0,
         })),
         mode: asSelection ? (op === 'sub' ? 'sub' : 'add') : (p.mode || 'add'),
+        closed: !isOpenDraft,
         isSelection: !!asSelection,
       }));
     if (!valid.length) return false;
@@ -746,11 +799,19 @@ export class CanvasEngine {
         this.penClosedPaths = [...existingSels, ...valid];
       }
       this.penPoints = [];
+      this.activePenHistoryId = null;
       this._selRevision++;
+    } else if (isOpenDraft) {
+      // 恢复为开放未闭合路径，用户可继续点选追加锚点或点击首锚点完成闭合
+      const existingSels = this.penClosedPaths.filter((p) => !!p.isSelection);
+      this.penClosedPaths = existingSels;
+      this.penPoints = valid[0].points.map((pt) => ({ ...pt }));
+      this.activePenHistoryId = historyId || null;
     } else {
       const existingSels = this.penClosedPaths.filter((p) => !!p.isSelection);
       this.penClosedPaths = [...existingSels, ...valid];
       this.penPoints = [];
+      this.activePenHistoryId = historyId || null;
     }
     this.dirty = true;
     this.cb.onSelectionChange?.();
@@ -761,9 +822,14 @@ export class CanvasEngine {
   deleteWorkingPenPath() {
     const hasWorking = this.penPoints.length > 0 || this.penClosedPaths.some((p) => !p.isSelection);
     if (!hasWorking) return false;
+    // 若存在尚未闭合的新路径（≥2 个锚点），删除前先留一份未闭合草稿在历史里防止误删白画
+    if (this.penPoints.length >= 2) {
+      this.recordOpenDraftIfAny('未闭合草稿');
+    }
     const before = this.captureSelectionSnapshot();
     this.penPoints = [];
     this.penClosedPaths = this.penClosedPaths.filter((p) => !!p.isSelection);
+    this.activePenHistoryId = null;
     this.dirty = true;
     this.cb.onSelectionChange?.();
     this.cb.onSelectionCommitted?.('删除当前路径', before, this.captureSelectionSnapshot());
@@ -1612,7 +1678,7 @@ export class CanvasEngine {
       const r = await fetch(url, { cache: 'no-store' });
       if (!r.ok) return false;
       const blob = await r.blob();
-      const bmp = await createImageBitmap(blob);
+      const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'premultiply' });
       if (store.projectId !== pidSnapshot) {
         bmp.close?.();
         return false;
@@ -1653,7 +1719,7 @@ export class CanvasEngine {
       this._bmpRunning++;
       fetch(job.url)
         .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
-        .then((blob) => createImageBitmap(blob))
+        .then((blob) => createImageBitmap(blob, { premultiplyAlpha: 'premultiply' }))
         .then((bmp) => {
           this.inflight.delete(job.key);
           if (store.projectId !== job.pidSnapshot || job.seq !== this._syncSeq) {
@@ -1939,6 +2005,53 @@ export class CanvasEngine {
       }
       if (ev.button !== 0) return;
 
+      // 剥洋葱逐层手动绑骨模式（最高优先级：拖白点微调 / Shift一笔刷骨 / 左键点连拉骨）
+      if (store.onionRig?.active && !store.onionRig.showParentLinks) {
+        const cw = store.project.canvas_width || 1920;
+        const ch = store.project.canvas_height || 1080;
+        const curId = store.onionRig.currentLayerId;
+        const hitRad = 14 / Math.max(0.15, store.zoom);
+        const curChains = store.charAnim?.userRig?.layers?.[curId]?.chains || [];
+        let hitJ = null;
+        for (let ci = curChains.length - 1; ci >= 0 && !hitJ; ci--) {
+          const pts = curChains[ci].points || [];
+          for (let pi = pts.length - 1; pi >= 0; pi--) {
+            if (Math.hypot(art.x - pts[pi].x * cw, art.y - pts[pi].y * ch) <= hitRad) {
+              hitJ = { chainIdx: ci, ptIdx: pi };
+              break;
+            }
+          }
+        }
+        if (hitJ) {
+          store.isInteracting = true;
+          this.drag = { kind: 'onion_joint', layerId: curId, chainIdx: hitJ.chainIdx, ptIdx: hitJ.ptIdx };
+          store.onionRig.hoveredJoint = hitJ;
+          this.canvas.setPointerCapture(ev.pointerId);
+          this.canvas.style.cursor = 'grabbing';
+          this.dirty = true;
+          return;
+        }
+        const nx = Math.max(0.005, Math.min(0.995, art.x / cw));
+        const ny = Math.max(0.005, Math.min(0.995, art.y / ch));
+        if (ev.shiftKey) {
+          // Shift + 拖拽：一笔划出平滑骨骼曲线，松手自动拟合为 3~4 节 Spine 菱形链骨！
+          store.isInteracting = true;
+          store.onionRig.draftPoints = [];
+          store.onionRig.brushStroke = [{ x: nx, y: ny }];
+          this.drag = { kind: 'onion_brush', layerId: curId };
+          this.canvas.setPointerCapture(ev.pointerId);
+          this.canvas.style.cursor = 'crosshair';
+          this.dirty = true;
+          return;
+        }
+        // 普通左键：Spine 风格点连拉骨（右键/双击/回车结束当前链，可连拉多条链！）
+        if (store.onionRig.autoPlaying) this.cb.onOnionRigPauseAuto?.();
+        store.onionRig.draftPoints.push({ x: nx, y: ny });
+        this.cb.onOnionRigDraftChanged?.();
+        this.dirty = true;
+        return;
+      }
+
       // 动画工作区「红蓝骨架支点」鼠标直接拖拽微调发根/关节支点（最高优先级）
       if (store.workspaceMode === 'fx' && store.charAnim?.showRig) {
         const hitPiv = hitTestCharRigPivot(art.x, art.y, store.zoom);
@@ -2195,6 +2308,27 @@ export class CanvasEngine {
       }
 
       if (!this.drag) {
+        if (store.onionRig?.active && !store.onionRig.showParentLinks) {
+          const cw = store.project.canvas_width || 1920;
+          const ch = store.project.canvas_height || 1080;
+          const curId = store.onionRig.currentLayerId;
+          const hitRad = 14 / Math.max(0.15, store.zoom);
+          const curChains = store.charAnim?.userRig?.layers?.[curId]?.chains || [];
+          let hitJ = null;
+          for (let ci = curChains.length - 1; ci >= 0 && !hitJ; ci--) {
+            const pts = curChains[ci].points || [];
+            for (let pi = pts.length - 1; pi >= 0; pi--) {
+              if (Math.hypot(art.x - pts[pi].x * cw, art.y - pts[pi].y * ch) <= hitRad) {
+                hitJ = { chainIdx: ci, ptIdx: pi };
+                break;
+              }
+            }
+          }
+          store.onionRig.hoveredJoint = hitJ;
+          this.canvas.style.cursor = hitJ ? 'grab' : 'crosshair';
+          this.dirty = true;
+          return;
+        }
         if (store.workspaceMode === 'fx' && store.charAnim?.showRig) {
           const hitPiv = hitTestCharRigPivot(art.x, art.y, store.zoom);
           const nextHov = hitPiv ? hitPiv.layerId : null;
@@ -2223,7 +2357,28 @@ export class CanvasEngine {
         return;
       }
 
-      if (this.drag.kind === 'char_pivot') {
+      if (this.drag.kind === 'onion_joint') {
+        const cw = store.project.canvas_width || 1920;
+        const ch = store.project.canvas_height || 1080;
+        const chArr = store.charAnim?.userRig?.layers?.[this.drag.layerId]?.chains;
+        const pt = chArr?.[this.drag.chainIdx]?.points?.[this.drag.ptIdx];
+        if (pt) {
+          pt.x = Math.max(0.005, Math.min(0.995, art.x / cw));
+          pt.y = Math.max(0.005, Math.min(0.995, art.y / ch));
+          this.dirty = true;
+        }
+      } else if (this.drag.kind === 'onion_brush') {
+        const cw = store.project.canvas_width || 1920;
+        const ch = store.project.canvas_height || 1080;
+        const nx = Math.max(0.005, Math.min(0.995, art.x / cw));
+        const ny = Math.max(0.005, Math.min(0.995, art.y / ch));
+        const arr = store.onionRig.brushStroke;
+        const last = arr[arr.length - 1];
+        if (!last || Math.hypot(nx - last.x, ny - last.y) >= 0.006) {
+          arr.push({ x: nx, y: ny });
+          this.dirty = true;
+        }
+      } else if (this.drag.kind === 'char_pivot') {
         const cw = store.project.canvas_width || 1920;
         const ch = store.project.canvas_height || 1080;
         if (!store.charAnim.customPivots) store.charAnim.customPivots = {};
@@ -2359,6 +2514,26 @@ export class CanvasEngine {
       if (store.tool === 'eraser' || store.tool === 'restore') this.dirty = true;
     });
 
+    this.canvas.addEventListener('contextmenu', (ev) => {
+      if (store.onionRig?.active && !store.onionRig.showParentLinks) {
+        ev.preventDefault();
+        this.cb.onOnionRigCommitDraft?.();
+      }
+    });
+
+    this.canvas.addEventListener('dblclick', (ev) => {
+      if (store.onionRig?.active && !store.onionRig.showParentLinks) {
+        ev.preventDefault();
+        // 双击时去掉最后一次重复点并闭合提交当前链
+        if (store.onionRig.draftPoints.length > 2) {
+          const a = store.onionRig.draftPoints[store.onionRig.draftPoints.length - 1];
+          const b = store.onionRig.draftPoints[store.onionRig.draftPoints.length - 2];
+          if (Math.hypot(a.x - b.x, a.y - b.y) < 0.015) store.onionRig.draftPoints.pop();
+        }
+        this.cb.onOnionRigCommitDraft?.();
+      }
+    });
+
     const endDrag = (ev) => {
       if (!this.drag) return;
       const finished = this.drag;
@@ -2366,7 +2541,17 @@ export class CanvasEngine {
       store.isInteracting = false;
       try { this.canvas.releasePointerCapture(ev.pointerId); } catch (e) {}
 
-      if (finished.kind === 'char_pivot') {
+      if (finished.kind === 'onion_joint') {
+        this.cb.onOnionRigChanged?.('已微调骨节位置');
+      } else if (finished.kind === 'onion_brush') {
+        const rawStroke = store.onionRig.brushStroke || [];
+        store.onionRig.brushStroke = [];
+        const fitted = fitBrushStrokeToChainNorm(rawStroke, 3);
+        if (fitted && fitted.length >= 2) {
+          this.cb.onOnionRigAddChain?.(finished.layerId, fitted);
+        }
+        this.dirty = true;
+      } else if (finished.kind === 'char_pivot') {
         this.cb.onCharPivotChanged?.(finished.layerId, finished.name);
       } else if (finished.kind === 'live2d_interact') {
         if (finished.moved < 8) {
@@ -2539,11 +2724,12 @@ export class CanvasEngine {
       if (!store.view3d && store.workspaceMode !== 'prep') {
         const needAnts = this.penClosedPaths.length > 0 && (now - lastAntsTs >= 75);
         const charPlaying = !!store.charAnim?.playing;
+        const hasAlphaFxVideo = Object.values(store.fxAlphaClips || {}).some((c) => c?.enabled && c.videoEl && c.videoEl.readyState >= 2);
         if (charPlaying) {
           store.charAnim.mouseCurX += (store.charAnim.mouseTargetX - store.charAnim.mouseCurX) * 0.1;
           store.charAnim.mouseCurY += (store.charAnim.mouseTargetY - store.charAnim.mouseCurY) * 0.1;
         }
-        if (this.dirty || store.fxAnim?.playing || charPlaying || needAnts) {
+        if (this.dirty || store.fxAnim?.playing || charPlaying || hasAlphaFxVideo || needAnts) {
           if (needAnts) lastAntsTs = now;
           this.dirty = false;
           this._renderFrame();
@@ -2671,7 +2857,8 @@ export class CanvasEngine {
       }
 
       const charRigOverlayOn = store.workspaceMode === 'fx' && !!(store.charAnim?.showRig || store.charAnim?.showDepthMap || store.charAnim?.showWireframe);
-      const useDirectDraw = !!store.fxAnim?.playing || !!store.charAnim?.playing || charRigOverlayOn || drawList.length <= 1;
+      const hasAlphaFxVideo = Object.values(store.fxAlphaClips || {}).some((c) => c?.enabled && c.videoEl && c.videoEl.readyState >= 2);
+      const useDirectDraw = !!store.onionRig?.active || !!store.fxAnim?.playing || !!store.charAnim?.playing || charRigOverlayOn || hasAlphaFxVideo || drawList.length <= 1;
       // Photoshop 经典「三明治分层缓存 (Below + Active + Above)」：
       // 50~150 层工程中画笔涂抹 / 单层移动 / 实时调色时，每帧固定仅 3 次 drawImage，恒定 60fps！
       let activeLayerId = null;
@@ -2874,13 +3061,48 @@ export class CanvasEngine {
           ctx.drawImage(blitSrc, 0, 0, cw, ch);
         }
       } else {
-        const charPlaying = !!store.charAnim?.playing;
-        const charActive = charPlaying || charRigOverlayOn;
+        const onionActive = !!store.onionRig?.active;
+        const charPlaying = !onionActive && !!store.charAnim?.playing;
+        const charActive = !onionActive && (charPlaying || charRigOverlayOn);
         const charTimeSec = charPlaying
           ? (performance.now() - (store.charAnim.t0 || 0)) * 0.001
           : Number(store.charAnim?.pausedTimeSec || 0);
 
-        if (charActive) {
+        if (onionActive) {
+          // 剥洋葱逐层绑骨专属视图：压暗原画底稿 + 当前层 100% 清晰独显（或父子级总览态全层显示）
+          if (store.onionRig.showParentLinks) {
+            for (const item of drawList) {
+              if (item.isOrig) continue;
+              ctx.globalAlpha = item.op * 0.85;
+              ctx.globalCompositeOperation = item.gco;
+              ctx.drawImage(item.srcImg, item.off.dx, item.off.dy, cw, ch);
+            }
+          } else {
+            const origNode = flattenTree(proj.tree || []).find((n) => n.is_original);
+            const origBmp = origNode ? this.bitmaps.get(origNode.id)?.bitmap : null;
+            if (store.onionRig.showGhost && origBmp) {
+              ctx.save();
+              ctx.globalAlpha = 0.20;
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.drawImage(origBmp, 0, 0, cw, ch);
+              ctx.restore();
+            }
+            const curId = store.onionRig.currentLayerId;
+            const curBmp = curId ? this.bitmaps.get(curId)?.bitmap : null;
+            if (curBmp) {
+              const curOff = store.offsets[curId] || { dx: 0, dy: 0 };
+              ctx.save();
+              ctx.globalAlpha = 1.0;
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.drawImage(curBmp, curOff.dx, curOff.dy, cw, ch);
+              ctx.restore();
+            }
+          }
+          drawOnionRigOverlay(ctx, cw, ch, store.onionRig, store.charAnim?.userRig?.layers, {
+            zoom: store.zoom,
+            cursorArt: this.lastCursorArt,
+          });
+        } else if (charActive) {
           // Zero-SDK WebGL2 4×4 连续贝塞尔网格 Live2D + 特效层序列帧 100% 同步同播（按精确 Z 序穿插！）
           // 缓存 folderPath 映射，避免 66 层每帧重复递归 findAncestors！
           if (this._folderPathTreeRef !== proj.tree) {
@@ -2934,6 +3156,7 @@ export class CanvasEngine {
             ch,
             timeSec: charTimeSec,
             animState: store.charAnim,
+            spineRig: store.spineRig,
             playing: charPlaying,
             showRig: !!store.charAnim.showRig,
             showDepthMap: !!store.charAnim.showDepthMap,
@@ -2987,6 +3210,19 @@ export class CanvasEngine {
               ctx.drawImage(item.srcImg, item.off.dx, item.off.dy, cw, ch);
             }
             if (applyColFilter) ctx.filter = 'none';
+          }
+        }
+
+        // 叠加 AI 透明特效视频实时预览（黑底反预乘 / 绿幕抠像生成的 Alpha WebM 直接叠在角色画布上验收！）
+        const alphaClips = Object.values(store.fxAlphaClips || {});
+        if (alphaClips.length) {
+          for (const clip of alphaClips) {
+            if (!clip?.enabled || !clip.videoEl || clip.videoEl.readyState < 2) continue;
+            ctx.save();
+            ctx.globalAlpha = clip.opacity ?? 1;
+            ctx.globalCompositeOperation = clip.blend === 'screen' ? 'screen' : 'source-over';
+            ctx.drawImage(clip.videoEl, 0, 0, cw, ch);
+            ctx.restore();
           }
         }
       }

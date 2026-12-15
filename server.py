@@ -31,6 +31,7 @@ from psd_tools.api.layers import Group, PixelLayer
 from psd_tools.constants import BlendMode, Compression
 
 from api_v1 import publish_event, v1_bp
+from mcp_server import mcp_bp
 from auto_sort import auto_sort_project_tree
 from qc_scanner import auto_fix_project_issues, scan_project_defects
 
@@ -120,6 +121,7 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 # 4K/5K 多图层商业 PSD 体积常在 200MB~1GB，放宽至 2GB 避免误触发 HTTP 413 HTML 错误页
 app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024 * 1024
 app.register_blueprint(v1_bp)
+app.register_blueprint(mcp_bp)
 
 
 @app.errorhandler(413)

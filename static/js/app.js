@@ -7,16 +7,21 @@ import {
   CHAR_PRESETS,
   CHAR_ROLE_LABELS,
   DEFAULT_PERF_KEYFRAMES,
+  ONION_PART_META,
   PERF_TRACK_META,
+  buildSpineRigBlueprint,
   charSpringBank,
   classifyLayerRigRole,
   evaluatePerformanceFrame,
   getActivePerformance,
   getTightBBoxNorm,
   recordCharAnimVideo,
+  resolveAnatomicalParentBone,
+  roleToOnionPart,
   sampleKeyframeTrack,
-} from './char_anim.js';
-import { CanvasEngine } from './engine.js';
+} from './char_anim.js?v=9.11';
+import { CanvasEngine } from './engine.js?v=9.11';
+import { SpineRigStudio } from './spine_rig_studio.js?v=9.11';
 import { PrepBoardController } from './prep_board.js';
 import { initCustomSelects } from './ui_select.js';
 import { export3dExplodedPoster, record3dCinemaVideo } from './view3d_fx.js';
@@ -28,7 +33,7 @@ import {
   showAllLayers,
   startInlineRename,
   toggleSoloNode,
-} from './layers.js';
+} from './layers.js?v=9.11';
 import { ACTION_META, eventToCombo, formatCombo, KEYMAP_PRESETS, SettingsManager } from './settings.js';
 import {
   computeEffectiveLayerStyle,
@@ -38,11 +43,15 @@ import {
   getAllNodeIds,
   getDescendantLayerIds,
   loadPenPathHistory,
+  loadSpineRigMemory,
+  loadUserRigMemory,
   restoreProjectMemory,
   savePenPathHistory,
   saveProjectMemory,
+  saveSpineRigMemory,
+  saveUserRigMemory,
   store,
-} from './state.js';
+} from './state.js?v=9.11';
 
 const $ = (id) => document.getElementById(id);
 
@@ -195,8 +204,9 @@ function showUpdateBanner(names = []) {
 const PANEL_DEFAULTS = { layerW: 276 };
 
 function switchRightTab(tab, { expand = true } = {}) {
-  const next = ['layers', 'inspector', 'ai'].includes(tab) ? tab : 'layers';
+  const next = ['layers', 'bones', 'inspector', 'ai'].includes(tab) ? tab : 'layers';
   store.rightPanelTab = next;
+  if (next === 'bones') window.__lcRenderRightBoneTree?.();
   if (expand) setPanelCollapsed('layer', false, { save: false });
   document.querySelectorAll('#rightStudioTabs .rtab-btn').forEach((b) => {
     const act = b.dataset.rtab === next;
@@ -273,6 +283,8 @@ function initPanelResizers() {
         handle.removeEventListener('pointermove', onMove);
         handle.removeEventListener('pointerup', onUp);
         handle.removeEventListener('pointercancel', onUp);
+        const curW = Math.round($('layerPane')?.getBoundingClientRect().width || PANEL_DEFAULTS.layerW);
+        window.__lcSyncWorkspaceWidth?.(curW);
         engine?.resize?.();
         engine?.requestRender?.();
       };
@@ -328,6 +340,7 @@ function applySettingsToDom(cfg) {
   document.body.dataset.thumbClip = cfg.thumbClip || 'layer';
   const fs = cfg.uiFontScale || 'md';
   document.body.dataset.fontScale = fs;
+  window.__lcRefreshWallpaperTone?.();
   if (cfg.uiLayout && cfg.uiLayout !== store.uiLayout) {
     applyUiLayout(cfg.uiLayout);
   }
@@ -904,17 +917,18 @@ function syncPenHistoryBadge() {
   if (btn) btn.textContent = `路径历史 (${cnt})`;
 }
 
-function _penPathsFingerprint(paths) {
+function _penPathsFingerprint(paths, status = 'closed') {
   try {
-    return paths.map((p) =>
-      (p.points || []).map((pt) => `${Math.round(pt.x)},${Math.round(pt.y)}`).join(';')
+    const body = paths.map((p) =>
+      (p.points || []).map((pt) => `${Math.round(pt.x)},${Math.round(pt.y)}:${Math.round(pt.hxIn ?? pt.x)},${Math.round(pt.hyIn ?? pt.y)}:${Math.round(pt.hxOut ?? pt.x)},${Math.round(pt.hyOut ?? pt.y)}`).join(';')
     ).join('|');
+    return `${status === 'open' ? 'open' : 'closed'}::${body}`;
   } catch (e) {
     return '';
   }
 }
 
-function buildPenThumbSvg(paths, color = '#38bdf8') {
+function buildPenThumbSvg(paths, color = '#38bdf8', status = 'closed') {
   const allPts = [];
   for (const p of paths || []) {
     for (const pt of p.points || []) {
@@ -937,7 +951,9 @@ function buildPenThumbSvg(paths, color = '#38bdf8') {
   const tx = (x) => ((x - minX) * scale + ox).toFixed(1);
   const ty = (y) => ((y - minY) * scale + oy).toFixed(1);
 
+  const isOpen = status === 'open' || (paths || []).every((p) => p.closed === false);
   const dParts = [];
+  const endDots = [];
   for (const p of paths || []) {
     const pts = p.points || [];
     if (pts.length < 2) continue;
@@ -947,21 +963,32 @@ function buildPenThumbSvg(paths, color = '#38bdf8') {
       const b = pts[i];
       d += ` C${tx(a.hxOut ?? a.x)},${ty(a.hyOut ?? a.y)} ${tx(b.hxIn ?? b.x)},${ty(b.hyIn ?? b.y)} ${tx(b.x)},${ty(b.y)}`;
     }
-    const last = pts[pts.length - 1];
-    const first = pts[0];
-    d += ` C${tx(last.hxOut ?? last.x)},${ty(last.hyOut ?? last.y)} ${tx(first.hxIn ?? first.x)},${ty(first.hyIn ?? first.y)} ${tx(first.x)},${ty(first.y)} Z`;
+    if (!isOpen && p.closed !== false && pts.length >= 3) {
+      const last = pts[pts.length - 1];
+      const first = pts[0];
+      d += ` C${tx(last.hxOut ?? last.x)},${ty(last.hyOut ?? last.y)} ${tx(first.hxIn ?? first.x)},${ty(first.hyIn ?? first.y)} ${tx(first.x)},${ty(first.y)} Z`;
+    } else {
+      const last = pts[pts.length - 1];
+      endDots.push(`<circle cx="${tx(pts[0].x)}" cy="${ty(pts[0].y)}" r="2" fill="#f59e0b"/>`);
+      endDots.push(`<circle cx="${tx(last.x)}" cy="${ty(last.y)}" r="2" fill="#fde68a"/>`);
+    }
     dParts.push(d);
   }
-  const strokeCol = /^#[0-9a-f]{6}$/i.test(color) ? color : '#38bdf8';
-  return `<svg viewBox="0 0 34 34" fill="none"><path d="${dParts.join(' ')}" stroke="${strokeCol}" stroke-width="1.6" fill="${strokeCol}22" stroke-linejoin="round"/></svg>`;
+  const strokeCol = isOpen ? '#f59e0b' : (/^#[0-9a-f]{6}$/i.test(color) ? color : '#38bdf8');
+  const fillAttr = isOpen ? 'none' : `${strokeCol}22`;
+  const dashAttr = isOpen ? ' stroke-dasharray="2.6 1.8"' : '';
+  return `<svg viewBox="0 0 34 34" fill="none"><path d="${dParts.join(' ')}" stroke="${strokeCol}" stroke-width="1.6" fill="${fillAttr}"${dashAttr} stroke-linejoin="round" stroke-linecap="round"/>${endDots.join('')}</svg>`;
 }
 
-function recordPenPathToHistory(paths, sourceLabel = '钢笔路径', { manual = false } = {}) {
-  if (!Array.isArray(paths) || !paths.length) return false;
+function recordPenPathToHistory(paths, sourceLabel = '钢笔路径', { manual = false, status = 'closed', replaceId = null } = {}) {
+  if (!Array.isArray(paths) || !paths.length) return null;
+  const normStatus = status === 'open' ? 'open' : 'closed';
+  const minPts = normStatus === 'open' ? 2 : 3;
   const cleanPaths = paths
-    .filter((p) => Array.isArray(p.points) && p.points.length >= 3)
+    .filter((p) => Array.isArray(p.points) && p.points.length >= minPts)
     .map((p) => ({
       mode: p.mode || 'add',
+      closed: normStatus !== 'open',
       points: p.points.map((pt) => ({
         x: Math.round((Number(pt.x) || 0) * 10) / 10,
         y: Math.round((Number(pt.y) || 0) * 10) / 10,
@@ -971,29 +998,61 @@ function recordPenPathToHistory(paths, sourceLabel = '钢笔路径', { manual = 
         hyOut: Math.round((Number(pt.hyOut ?? pt.y) || 0) * 10) / 10,
       })),
     }));
-  if (!cleanPaths.length) return false;
-  const fp = _penPathsFingerprint(cleanPaths);
-  const existingIdx = (store.penPathHistory || []).findIndex((it) => it.fp === fp);
+  if (!cleanPaths.length) return null;
+  const fp = _penPathsFingerprint(cleanPaths, normStatus);
+  const list = store.penPathHistory || [];
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
   const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-  if (existingIdx >= 0 && !manual) {
-    // 相同路径仅置顶更新时间戳，避免重复刷屏
-    const [ex] = store.penPathHistory.splice(existingIdx, 1);
+  const ptCount = cleanPaths.reduce((s, p) => s + p.points.length, 0);
+
+  // 1. 严格几何去重（含手动「+存当前」）：相同状态与锚点形状绝不重复刷条
+  const existingIdx = list.findIndex((it) => it.fp === fp);
+  if (existingIdx >= 0) {
+    const [ex] = list.splice(existingIdx, 1);
     ex.createdAt = timeStr;
-    store.penPathHistory.unshift(ex);
+    // 若是从某个未闭合草稿原地闭合为已有相同路径，顺便清理该旧草稿
+    if (replaceId && replaceId !== ex.id) {
+      const rIdx = list.findIndex((it) => it.id === replaceId && it.status === 'open');
+      if (rIdx >= 0) list.splice(rIdx, 1);
+    }
+    list.unshift(ex);
+    store.penPathHistory = list;
     savePenPathHistory(store.projectId);
     syncPenHistoryBadge();
     if (!$('penHistoryPopover')?.hidden) renderPenPathHistoryPopover();
-    return true;
+    return { ok: true, action: 'duplicate', id: ex.id };
   }
-  const ptCount = cleanPaths.reduce((s, p) => s + p.points.length, 0);
-  const seq = (store.penPathHistory?.length || 0) + 1;
+
+  // 2. 若正在续画某条未闭合草稿或微调已有历史路径，原地更新/升级为「已闭合」，不产生重复条目
+  if (replaceId) {
+    const rIdx = list.findIndex((it) => it.id === replaceId);
+    if (rIdx >= 0) {
+      const [ex] = list.splice(rIdx, 1);
+      ex.status = normStatus;
+      ex.sourceLabel = sourceLabel;
+      ex.createdAt = timeStr;
+      ex.pointCount = ptCount;
+      ex.pathCount = cleanPaths.length;
+      ex.fp = fp;
+      ex.paths = cleanPaths;
+      list.unshift(ex);
+      store.penPathHistory = list;
+      savePenPathHistory(store.projectId);
+      syncPenHistoryBadge();
+      if (!$('penHistoryPopover')?.hidden) renderPenPathHistoryPopover();
+      return { ok: true, action: normStatus === 'closed' ? 'upgraded' : 'updated', id: ex.id };
+    }
+  }
+
+  // 3. 新建条目（仅记已闭合完成路径或新的未闭合路径）
+  const seq = list.length + 1;
   const curNode = findNode(store.project?.tree || [], store.selectedId);
-  const prefix = curNode && !curNode.is_original ? curNode.name.slice(0, 10) : '路径';
+  const prefix = curNode && !curNode.is_original ? curNode.name.slice(0, 10) : (normStatus === 'open' ? '未闭合路径' : '路径');
   const entry = {
     id: `pen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     name: `${prefix} #${seq}`,
+    status: normStatus,
     sourceLabel,
     createdAt: timeStr,
     pointCount: ptCount,
@@ -1001,11 +1060,11 @@ function recordPenPathToHistory(paths, sourceLabel = '钢笔路径', { manual = 
     fp,
     paths: cleanPaths,
   };
-  store.penPathHistory = [entry, ...(store.penPathHistory || [])].slice(0, 40);
+  store.penPathHistory = [entry, ...list].slice(0, 40);
   savePenPathHistory(store.projectId);
   syncPenHistoryBadge();
   if (!$('penHistoryPopover')?.hidden) renderPenPathHistoryPopover();
-  return true;
+  return { ok: true, action: 'created', id: entry.id };
 }
 
 function renderActionHistoryPopover() {
@@ -1074,20 +1133,23 @@ function renderPenPathHistoryPopover() {
   const list = store.penPathHistory || [];
   listEl.innerHTML = '';
   if (!list.length) {
-    listEl.innerHTML = '<div class="lc-pop-empty">还没有钢笔路径记录。<br/>用钢笔 (P) 闭合路径或建立选区后会自动保存在这里，随时一键复选。</div>';
+    listEl.innerHTML = '<div class="lc-pop-empty">还没有钢笔路径记录。<br/>仅记录「已闭合路径」与「新的未闭合草稿」（自动去重，随时一键复选或续画）。</div>';
     return;
   }
   const thumbColor = store.penPathColor || '#38bdf8';
   for (const item of list) {
+    const isOpen = item.status === 'open' || (item.paths || []).every((p) => p.closed === false);
     const row = document.createElement('div');
-    row.className = 'ph-item';
+    row.className = `ph-item${isOpen ? ' is-open' : ''}`;
 
     const thumb = document.createElement('div');
     thumb.className = 'ph-thumb';
-    thumb.innerHTML = buildPenThumbSvg(item.paths, thumbColor);
+    thumb.innerHTML = buildPenThumbSvg(item.paths, thumbColor, isOpen ? 'open' : 'closed');
 
     const info = document.createElement('div');
     info.className = 'ph-info';
+    const nameRow = document.createElement('div');
+    nameRow.className = 'ph-name-row';
     const nameEl = document.createElement('div');
     nameEl.className = 'ph-name';
     nameEl.textContent = item.name || '未命名路径';
@@ -1102,46 +1164,53 @@ function renderPenPathHistoryPopover() {
       savePenPathHistory(store.projectId);
       renderPenPathHistoryPopover();
     };
+    const badgeEl = document.createElement('span');
+    badgeEl.className = `ph-status-badge ${isOpen ? 'open' : 'closed'}`;
+    badgeEl.textContent = isOpen ? '未闭合' : '已闭合';
+    nameRow.append(nameEl, badgeEl);
     const metaEl = document.createElement('div');
     metaEl.className = 'ph-meta';
     metaEl.textContent = `${item.pointCount || 0} 锚点 · ${item.pathCount || 1} 段 · ${item.createdAt || ''}`;
-    info.append(nameEl, metaEl);
+    info.append(nameRow, metaEl);
 
     const acts = document.createElement('div');
     acts.className = 'ph-acts';
 
-    const selBtn = document.createElement('button');
-    selBtn.type = 'button';
-    selBtn.className = 'btn btn-xs primary-soft';
-    selBtn.textContent = '复选';
-    selBtn.title = '立即恢复为当前蚂蚁线选区（替换当前选区）';
-    selBtn.onclick = () => {
-      if (engine?.loadPenPaths(item.paths, { asSelection: true, op: 'new', label: `复选路径 ${item.name}` })) {
-        showToast(`已复选钢笔选区：${item.name}`);
-        if ($('penHistoryPopover')) $('penHistoryPopover').hidden = true;
-      }
-    };
+    if (!isOpen) {
+      const selBtn = document.createElement('button');
+      selBtn.type = 'button';
+      selBtn.className = 'btn btn-xs primary-soft';
+      selBtn.textContent = '复选';
+      selBtn.title = '立即恢复为当前蚂蚁线选区（替换当前选区）';
+      selBtn.onclick = () => {
+        if (engine?.loadPenPaths(item.paths, { asSelection: true, op: 'new', label: `复选路径 ${item.name}`, historyId: item.id, status: 'closed' })) {
+          showToast(`已复选钢笔选区：${item.name}`);
+          if ($('penHistoryPopover')) $('penHistoryPopover').hidden = true;
+        }
+      };
 
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'btn btn-xs';
-    addBtn.textContent = '+加选';
-    addBtn.title = '将此路径叠加添加到当前选区';
-    addBtn.onclick = () => {
-      if (engine?.loadPenPaths(item.paths, { asSelection: true, op: 'add', label: `加选路径 ${item.name}` })) {
-        showToast(`已叠加到当前选区：${item.name}`);
-      }
-    };
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'btn btn-xs';
+      addBtn.textContent = '+加选';
+      addBtn.title = '将此路径叠加添加到当前选区';
+      addBtn.onclick = () => {
+        if (engine?.loadPenPaths(item.paths, { asSelection: true, op: 'add', label: `加选路径 ${item.name}`, historyId: item.id, status: 'closed' })) {
+          showToast(`已叠加到当前选区：${item.name}`);
+        }
+      };
+      acts.append(selBtn, addBtn);
+    }
 
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
-    editBtn.className = 'btn btn-xs';
-    editBtn.textContent = '编辑';
-    editBtn.title = '载入回可拖拽锚点与手柄的钢笔路径';
+    editBtn.className = isOpen ? 'btn btn-xs primary-soft' : 'btn btn-xs';
+    editBtn.textContent = isOpen ? '继续画' : '编辑';
+    editBtn.title = isOpen ? '恢复这条未闭合路径并继续点击追加锚点' : '载入回可拖拽锚点与手柄的钢笔路径（修改后原地更新此条记录）';
     editBtn.onclick = () => {
       setTool('pen');
-      if (engine?.loadPenPaths(item.paths, { asSelection: false, label: `载入钢笔路径 ${item.name}` })) {
-        showToast(`已载入路径「${item.name}」，可继续微调锚点或按 Ctrl+Enter 建立选区`);
+      if (engine?.loadPenPaths(item.paths, { asSelection: false, label: `${isOpen ? '续画未闭合路径' : '载入钢笔路径'} ${item.name}`, historyId: item.id, status: isOpen ? 'open' : 'closed' })) {
+        showToast(isOpen ? `已载入未闭合路径「${item.name}」，可直接接着点击追加锚点` : `已载入路径「${item.name}」，可微调锚点或按 Ctrl+Enter 建立选区`);
         if ($('penHistoryPopover')) $('penHistoryPopover').hidden = true;
       }
     };
@@ -1153,11 +1222,12 @@ function renderPenPathHistoryPopover() {
     delBtn.title = '删除此条路径记录';
     delBtn.onclick = () => {
       store.penPathHistory = (store.penPathHistory || []).filter((x) => x.id !== item.id);
+      if (engine?.activePenHistoryId === item.id) engine.activePenHistoryId = null;
       savePenPathHistory(store.projectId);
       renderPenPathHistoryPopover();
     };
 
-    acts.append(selBtn, addBtn, editBtn, delBtn);
+    acts.append(editBtn, delBtn);
     row.append(thumb, info, acts);
     listEl.appendChild(row);
   }
@@ -4410,6 +4480,10 @@ async function loadProject({ isRefresh = false, fit = false, silentBanner = fals
     store.undoStack.clear();
     restoreProjectMemory(proj);
     loadPenPathHistory(proj.project_id || store.projectId);
+    loadUserRigMemory(proj.project_id || store.projectId);
+    loadSpineRigMemory(proj.project_id || store.projectId);
+    store.fxAlphaClips = {};
+    window.__lcSyncOnionRigSavedTag?.();
     syncPenHistoryBadge();
     if (!$('penHistoryPopover')?.hidden) renderPenPathHistoryPopover();
     // 若为刚导入的新原图（尚无任何已出图的拆分图层），强制 100% 原亮度显示 L00 原画，绝不发灰变暗！
@@ -4465,6 +4539,10 @@ async function loadProject({ isRefresh = false, fit = false, silentBanner = fals
 }
 
 function setTool(toolName) {
+  if (store.tool === 'pen' && toolName !== 'pen') {
+    // 切换离开钢笔工具时，若画布上有未闭合的新路径（≥2 锚点），自动存为未闭合草稿
+    engine?.recordOpenDraftIfAny?.('未闭合路径');
+  }
   if (store.tool === 'color' && toolName !== 'color') {
     store.colorPreview.active = false;
   }
@@ -5250,13 +5328,21 @@ function bindUiEvents() {
   }
   if ($('btnSaveCurrentPenPath')) {
     $('btnSaveCurrentPenPath').onclick = () => {
-      const curPaths = engine?.getRecordablePenPaths?.() || [];
-      if (!curPaths.length) {
-        showToast('当前画布没有可保存的钢笔路径或钢笔选区（至少需要 3 个锚点）');
+      const rec = engine?.getRecordablePenPaths?.();
+      if (!rec || !rec.paths?.length) {
+        showToast('当前画布没有可保存的钢笔路径（未闭合至少需 2 个锚点，闭合路径需 3 个锚点）');
         return;
       }
-      if (recordPenPathToHistory(curPaths, '手动收藏', { manual: true })) {
-        showToast('已将当前钢笔路径存入路径历史');
+      const res = recordPenPathToHistory(rec.paths, rec.status === 'open' ? '手动存未闭合路径' : '手动收藏', {
+        manual: true,
+        status: rec.status,
+        replaceId: rec.replaceId,
+      });
+      if (res?.action === 'duplicate') {
+        showToast('相同路径已在历史中，已为你置顶');
+      } else if (res?.ok) {
+        if (rec.status === 'open' && engine) engine.activePenHistoryId = res.id;
+        showToast(rec.status === 'open' ? '已将当前未闭合路径存入历史（可随时继续画）' : '已将当前钢笔路径存入路径历史');
       }
     };
   }
@@ -6967,55 +7053,168 @@ function bindUiEvents() {
       }
     };
   }
-  if ($('btnHomeWatchFullVideo')) {
-    $('btnHomeWatchFullVideo').onclick = () => {
-      activeGuideDemo = { action: () => closeHomeScreen() };
-      $('guideVideoTitle').textContent = 'LayerCraft Studio 1080p60 实机全功能演示宣传片';
-      $('guideVideoStage').innerHTML = '<video src="/static/guides/full_showcase.mp4?v=2" controls autoplay playsinline></video>';
-      $('guideVideoDesc').textContent = '完整实机演示：PS 风格主页与 4 步初始化向导 → PS/SAI 双布局切换 → 并排原画同步准星 & 卷帘对比 → 3D 景深爆炸展开 & 3D 剥洋葱 → 微动穿帮 & 重叠镜 & 三底快闪 → PS 钢笔/橡皮/原画刷回笔/实时调色 → 验收属性 & 交付前全检 → 阶段三特效动画工坊。（母版：outputs/LayerCraft_Studio_Full_Showcase_1080p60.mp4）';
-      $('guideVideoModal').hidden = false;
-    };
-  }
+  const openFullShowcaseVideo = () => {
+    activeGuideDemo = { action: () => closeHomeScreen() };
+    $('guideVideoTitle').textContent = 'LayerCraft Studio 全链路实机演示（《流萤末光》5K 案例）';
+    $('guideVideoStage').innerHTML = '<video src="/static/guides/full_showcase.mp4?v=3" controls autoplay playsinline></video>';
+    $('guideVideoDesc').textContent = '基于《流萤末光》5K 工程完整实机演示：主页与自定义壁纸毛玻璃 → 3D 景深爆炸展开 & 反向剥洋葱 → 1:1 并排原画比对与多底色切查白边 → PS 钢笔自定义取色与路径历史 → 原画无损刷回与自动找茬 → 特效层粒子动效与 PS 式模块化工作区。';
+    $('guideVideoModal').hidden = false;
+  };
+  if ($('btnHomeWatchFullVideo')) $('btnHomeWatchFullVideo').onclick = openFullShowcaseVideo;
+  if ($('btnGalleryPlayFull')) $('btnGalleryPlayFull').onclick = () => {
+    if ($('videoGalleryModal')) $('videoGalleryModal').hidden = true;
+    openFullShowcaseVideo();
+  };
 
-  // 主页功能视频引导弹窗（全部使用真实实机录屏 MP4！）
+  // 全功能演示视频库（8 个模块，全部基于《流萤末光》实机录屏，主页精选前 4 个，点「查看更多」看全量分类库）
   const GUIDE_DEMOS = {
     peel: {
+      id: 'peel',
+      cat: 'qc',
+      badge: '3D 展开 & 剥洋葱',
       title: '1. 3D 景深爆炸展开 & 反向剥洋葱',
-      desc: '点击画布顶栏「3D展开」可在 3D 空间自由拖拽旋转审视全部图层 Z 序层次，并同步播放 3D 剥洋葱演示。',
-      html: '<video src="/static/guides/demo_peel.mp4?v=2" controls autoplay loop playsinline></video>',
+      shortDesc: '自由拖拽 360° 透视全部图层 Z 序层次，联动剥洋葱查遮挡补洞',
+      desc: '点击顶栏「3D展开」可在 3D 空间自由拖拽旋转审视《流萤末光》全部图层 Z 序层次，联动 3D 剥洋葱一眼查清遮挡底层有没有漏补黑洞。',
+      video: '/static/guides/demo_peel.mp4?v=3',
       action: () => { closeHomeScreen(); toggleView3d(true); },
     },
     pen: {
-      title: '2. PS 钢笔 / 橡皮 / 原画无损刷回笔 / 实时调色',
-      desc: '左工具箱全套精修工具：P 钢笔自动补洞、E 橡皮擦清杂点、R 原画无损刷回笔、S 仿制图章补图、C 实时调色，全支持 Ctrl+Z 撤销。',
-      html: '<video src="/static/guides/demo_wipe_pen.mp4?v=2" controls autoplay loop playsinline></video>',
+      id: 'pen',
+      cat: 'retouch',
+      badge: '钢笔 & 路径历史',
+      title: '2. PS 钢笔补洞 / 路径历史 / 原画无损刷回',
+      shortDesc: '自定义路径颜色与路径历史（支持未闭合草稿续画）、原画无损刷回笔',
+      desc: '左工具箱全套精修工具：P 钢笔自定义 HSV 取色 + 路径历史（自动记已闭合与未闭合草稿）、E 橡皮清杂点、R 原画无损刷回笔、S 仿制图章补图，全支持 Ctrl+Z 撤销。',
+      video: '/static/guides/demo_wipe_pen.mp4?v=3',
       action: () => { closeHomeScreen(); setTool('pen'); showToast('已切至 PS 钢笔 (P)，沿部件单击/拖拽即可细拆！'); },
     },
     qc: {
-      title: '3. 并排原画比对 / 微动穿帮 / 重叠镜 / 验收全检',
-      desc: '并排原画带同步准星核对细节，微动穿帮 1 秒暴露底洞/断头，重叠镜标出相邻层重复纹理，配合顶部 C 位「✅ 验收属性」与「🛡️ 交付全检」闭环把关。',
-      html: '<video src="/static/guides/demo_qc_shake.mp4?v=2" controls autoplay loop playsinline></video>',
-      action: () => { closeHomeScreen(); toggleLiveShake(); },
+      id: 'qc',
+      cat: 'qc',
+      badge: '1:1 核对 & 找茬',
+      title: '3. 1:1 并排原画 / 自动找茬 / 多底色切换',
+      shortDesc: '同步准星原画核对纹理、SAI2 多色背景查白边、一键找茬进度条',
+      desc: '并排原画带 1:1 同步准星实时对照《流萤末光》原画纹理，支持 SAI2 风格多底色与自定义纯色背景查白边，配合一键「自动找茬」实时进度条定位所有瑕疵。',
+      video: '/static/guides/demo_qc_shake.mp4?v=3',
+      action: () => { closeHomeScreen(); toggleSideCompare(true); },
     },
     fx: {
-      title: '4. 阶段三：特效层 60fps 动效 + 透明序列帧导出',
-      desc: '人物继续走原像素 PSD 进 AE / Spine；蝴蝶、白羽、掌心晶光直接在工作台实时预览，并导出原生 RGBA 透明 PNG 序列帧 ZIP / Alpha WebM！',
-      html: '<video src="/static/guides/demo_fx_full.mp4?v=2" controls autoplay loop playsinline></video>',
-      action: () => { closeHomeScreen(); toggleFxAnimHud(true); autoEnableAllFxLayers(); },
+      id: 'fx',
+      cat: 'workspace',
+      badge: '动效 & 序列帧',
+      title: '4. 前景粒子特效 + 早期微动穿帮预览',
+      shortDesc: '蝴蝶/白羽/圣光导透明序列帧，配合轻量微动提前测漏底穿帮',
+      desc: '人物继续走原像素 PSD 进 Live2D / Spine / 壁纸引擎；蝴蝶、白羽、掌心晶光可实时预览并导出原生 RGBA 透明序列帧 ZIP / Alpha WebM。',
+      video: '/static/guides/demo_fx_full.mp4?v=3',
+      action: () => { closeHomeScreen(); applyWorkspaceMode('fx'); },
+    },
+    prep: {
+      id: 'prep',
+      cat: 'prep',
+      badge: '原画前置节点',
+      title: '5. 原画前置无限节点画布（扩图 / 超分 / 局部重绘）',
+      shortDesc: '开拆前在原画工作台完成扩图、超分与涂抹局部改图，一图多分支对比',
+      desc: 'Alt+1 切入「原画」无限节点画布，支持在拆层前直接做无损扩图、超分和涂抹局部改图，改满意后一键送入拆层工作区。',
+      video: '/static/guides/demo_prep_nodes.mp4?v=3',
+      action: () => { closeHomeScreen(); applyWorkspaceMode('prep'); },
+    },
+    split: {
+      id: 'split',
+      cat: 'prep',
+      badge: 'AI 拆层 & 本地接入',
+      title: '6. AI 规划拆层 + 本地 ComfyUI / See-Through 接入',
+      shortDesc: '自由填中转/官方 Key 或接本机 ComfyUI，也支持直接导外部 PSD 进来修',
+      desc: 'Alt+2 切入「拆层」工作区：支持看图自动规划层级树、单层定向重拆，也能直接接入本机 ComfyUI / See-Through 或往返导入导出 PSD。',
+      video: '/static/guides/demo_split_psd.mp4?v=3',
+      action: () => { closeHomeScreen(); applyWorkspaceMode('split'); },
+    },
+    bg_inspect: {
+      id: 'bg_inspect',
+      cat: 'retouch',
+      badge: '多底色 & 重叠镜',
+      title: '7. SAI2 自定义底色 + 重叠纹理透视镜 + 原图 1:1 精度',
+      shortDesc: '任意调纯色底查浅色/深色部件脏边，重叠镜透视相邻层纹理粘连',
+      desc: '顶栏「背景」支持浅/深透明格、纯白、纯黑、中灰、亮绿与自由选色；配合「画质 → 原图1:1」和「重叠镜」逐像素查发梢咬边与跨层粘连。',
+      video: '/static/guides/demo_bg_overlap.mp4?v=3',
+      action: () => { closeHomeScreen(); toggleOverlapHeatmap(); },
+    },
+    modular_ws: {
+      id: 'modular_ws',
+      cat: 'workspace',
+      badge: '模块化工作区 & 壁纸',
+      title: '8. PS 式模块化工作区预设 + 自定义毛玻璃壁纸 + 内置 MCP',
+      shortDesc: '自由组合面板显隐/停靠/宽度并存预设，支持毛玻璃壁纸与 Agent MCP 接入',
+      desc: '顶栏「布局」像 PS 一样自由开关每个模块、切换左右停靠与保存自定义预设；主页支持自定义壁纸位置大小与毛玻璃浓度，并内置 MCP 给外部 Agent 协同拆修。',
+      video: '/static/guides/demo_modular_ws.mp4?v=3',
+      action: () => { closeHomeScreen(); $('btnWorkspaceLayout')?.click(); },
     },
   };
   let activeGuideDemo = null;
+  const openGuideDemoById = (id) => {
+    const g = GUIDE_DEMOS[id];
+    if (!g) return;
+    activeGuideDemo = g;
+    $('guideVideoTitle').textContent = g.title;
+    $('guideVideoStage').innerHTML = `<video src="${g.video}" controls autoplay loop playsinline></video>`;
+    $('guideVideoDesc').textContent = g.desc;
+    $('guideVideoModal').hidden = false;
+  };
   document.querySelectorAll('[data-guide-id]').forEach((card) => {
-    card.onclick = () => {
-      const g = GUIDE_DEMOS[card.dataset.guideId];
-      if (!g) return;
-      activeGuideDemo = g;
-      $('guideVideoTitle').textContent = g.title;
-      $('guideVideoStage').innerHTML = g.html;
-      $('guideVideoDesc').textContent = g.desc;
-      $('guideVideoModal').hidden = false;
-    };
+    card.onclick = () => openGuideDemoById(card.dataset.guideId);
   });
+
+  // 渲染「更多功能演示视频库」弹窗
+  let activeVgCat = 'all';
+  const renderVideoGallery = (cat = 'all') => {
+    activeVgCat = cat;
+    document.querySelectorAll('#vgCategoryTabs .vg-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.vgCat === cat);
+    });
+    const grid = $('vgCardsGrid');
+    if (!grid) return;
+    const items = Object.values(GUIDE_DEMOS).filter((it) => cat === 'all' || it.cat === cat);
+    grid.innerHTML = '';
+    items.forEach((it) => {
+      const card = document.createElement('div');
+      card.className = 'guide-card';
+      card.tabIndex = 0;
+      card.innerHTML = `
+        <div class="guide-thumb">
+          <video src="${it.video}" autoplay loop muted playsinline></video>
+          <span class="gt-play">▶ 放大演示</span>
+          <span class="gt-badge">${it.badge}</span>
+        </div>
+        <div class="guide-meta">
+          <strong>${it.title}</strong>
+          <span>${it.shortDesc}</span>
+        </div>
+      `;
+      card.onclick = () => {
+        if ($('videoGalleryModal')) $('videoGalleryModal').hidden = true;
+        openGuideDemoById(it.id);
+      };
+      grid.appendChild(card);
+    });
+  };
+  const openVideoGalleryModal = (cat = 'all') => {
+    renderVideoGallery(cat);
+    if ($('videoGalleryModal')) $('videoGalleryModal').hidden = false;
+  };
+  $('btnOpenVideoGallery')?.addEventListener('click', () => openVideoGalleryModal('all'));
+  $('btnCloseVideoGallery')?.addEventListener('click', () => {
+    if ($('videoGalleryModal')) $('videoGalleryModal').hidden = true;
+    if ($('vgCardsGrid')) $('vgCardsGrid').innerHTML = '';
+  });
+  $('videoGalleryModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'videoGalleryModal') {
+      $('videoGalleryModal').hidden = true;
+      if ($('vgCardsGrid')) $('vgCardsGrid').innerHTML = '';
+    }
+  });
+  document.querySelectorAll('#vgCategoryTabs .vg-tab').forEach((btn) => {
+    btn.onclick = () => renderVideoGallery(btn.dataset.vgCat || 'all');
+  });
+
   if ($('btnCloseGuideVideo')) $('btnCloseGuideVideo').onclick = () => { $('guideVideoModal').hidden = true; $('guideVideoStage').innerHTML = ''; };
   if ($('guideVideoModal')) $('guideVideoModal').onclick = (e) => { if (e.target.id === 'guideVideoModal') { $('guideVideoModal').hidden = true; $('guideVideoStage').innerHTML = ''; } };
   if ($('btnGuideTryNow')) {
@@ -7630,6 +7829,117 @@ function bindUiEvents() {
   }
   if ($('btnFxExportZip')) $('btnFxExportZip').onclick = () => exportCurrentFxLayer('zip');
   if ($('btnFxExportWebm')) $('btnFxExportWebm').onclick = () => exportCurrentFxLayer('webm');
+
+  // AI 透明特效视频抠像 → AE 序列工坊（0 Token 纯本地反预乘 / 绿蓝幕抠像 / 无缝循环 / ProRes 4444）
+  let _lastFxAlphaResult = null;
+  const _downloadUrlDirect = (url, filename) => {
+    const a = document.createElement('a');
+    a.href = url;
+    if (filename) a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+  const exportFxRefImage = (bgMode) => {
+    if (!store.projectId) { showToast('请先打开工程'); return; }
+    const lid = store.selectedId;
+    const node = lid ? findNode(store.project?.tree || [], lid) : null;
+    if (!node || !node.exists || node.is_original) {
+      showToast('请先在右侧图层树选中一个已拆出的特效层（如蝴蝶/光团/羽毛），再导出参考图');
+      return;
+    }
+    const url = `/api/v1/projects/${encodeURIComponent(store.projectId)}/fx/layer_ref/${encodeURIComponent(lid)}?bg=${encodeURIComponent(bgMode)}`;
+    _downloadUrlDirect(url, `${lid}_${bgMode}_ref.png`);
+    showToast(`已导出 ${lid} 的${bgMode === 'green' ? '纯绿幕' : '纯黑底'} 1080p 参考图，可直接丢进即梦/可灵/MiniMax/ComfyUI 生成动态特效！`);
+  };
+  $('btnFxExportRefBlack')?.addEventListener('click', () => exportFxRefImage('black'));
+  $('btnFxExportRefGreen')?.addEventListener('click', () => exportFxRefImage('green'));
+  $('btnFxPickAiVideo')?.addEventListener('click', () => {
+    if (!store.projectId) { showToast('请先打开工程'); return; }
+    $('fxAiVideoInput')?.click();
+  });
+  $('fxAiVideoInput')?.addEventListener('change', async (ev) => {
+    const file = ev.target?.files?.[0];
+    ev.target.value = '';
+    if (!file || !store.projectId) return;
+    const mode = $('fxAlphaModeSel')?.value || 'black_glow';
+    const fps = Number($('fxAlphaFpsSel')?.value || 24);
+    const loopFade = !!$('fxLoopFadeChk')?.checked;
+    const lid = store.selectedId || 'FX_AI';
+    if ($('fxAiVideoFileName')) $('fxAiVideoFileName').textContent = `处理中：${file.name}`;
+    if ($('fxAlphaProgBox')) $('fxAlphaProgBox').hidden = false;
+    if ($('fxAlphaProgText')) $('fxAlphaProgText').textContent = `正在本地抠取 Alpha (${mode})...`;
+    if ($('fxAlphaProgPct')) $('fxAlphaProgPct').textContent = '执行中';
+    try {
+      const fd = new FormData();
+      fd.append('video', file);
+      fd.append('layer_id', lid);
+      fd.append('mode', mode);
+      fd.append('fps', String(fps));
+      fd.append('loop_fade', loopFade ? '1' : '0');
+      const res = await fetch(`/api/v1/projects/${encodeURIComponent(store.projectId)}/fx/extract_alpha_video`, {
+        method: 'POST',
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      _lastFxAlphaResult = data;
+      if ($('fxAiVideoFileName')) $('fxAiVideoFileName').textContent = `已完成：${file.name} (${data.frames} 帧 · ${data.fps}fps)`;
+      if ($('fxAlphaSummary')) $('fxAlphaSummary').textContent = `${data.width}×${data.height} · ${data.frames}帧 · ${data.fps}fps`;
+      if ($('fxAlphaResultBox')) $('fxAlphaResultBox').hidden = false;
+
+      const miniVid = $('fxAlphaMiniPreview');
+      if (miniVid && data.preview_webm_url) {
+        miniVid.src = data.preview_webm_url;
+        miniVid.play().catch(() => {});
+      }
+      // 同步创建离屏透明视频叠加层，实时叠在主角色画布上检查融合效果！
+      const overlayVid = document.createElement('video');
+      overlayVid.src = data.preview_webm_url;
+      overlayVid.loop = true;
+      overlayVid.muted = true;
+      overlayVid.playsInline = true;
+      overlayVid.crossOrigin = 'anonymous';
+      overlayVid.play().catch(() => {});
+      store.fxAlphaClips[data.job_id] = {
+        jobId: data.job_id,
+        layerId: lid,
+        videoEl: overlayVid,
+        enabled: !!$('fxAlphaOverlayChk')?.checked,
+        opacity: 1.0,
+        blend: 'normal',
+      };
+      engine?.requestRender();
+      showToast(`AI 特效视频已抠出纯透明通道（${data.frames} 帧 · 0 Token 本地处理）！已在画布实时叠加预览，满意可一键导出 AE 序列 / ProRes 4444`);
+    } catch (err) {
+      if ($('fxAiVideoFileName')) $('fxAiVideoFileName').textContent = `失败：${err.message}`;
+      showToast(`AI 特效视频抠透明失败：${err.message}`);
+    } finally {
+      if ($('fxAlphaProgBox')) $('fxAlphaProgBox').hidden = true;
+    }
+  });
+  $('fxAlphaOverlayChk')?.addEventListener('change', (e) => {
+    const on = !!e.target.checked;
+    for (const clip of Object.values(store.fxAlphaClips || {})) {
+      clip.enabled = on;
+    }
+    engine?.requestRender();
+  });
+  $('btnFxDlPngZip')?.addEventListener('click', () => {
+    if (!_lastFxAlphaResult?.png_zip_url) { showToast('请先导入并抠取一段 AI 特效视频'); return; }
+    _downloadUrlDirect(_lastFxAlphaResult.png_zip_url, `${_lastFxAlphaResult.job_id}_AE_PNG_Seq.zip`);
+    showToast('已开始下载透明 PNG 序列帧 ZIP（拖进 AE 勾选 PNG Sequence 即可合成！）');
+  });
+  $('btnFxDlProresMov')?.addEventListener('click', () => {
+    if (!_lastFxAlphaResult?.prores_mov_url) { showToast('请先导入并抠取一段 AI 特效视频'); return; }
+    _downloadUrlDirect(_lastFxAlphaResult.prores_mov_url, `${_lastFxAlphaResult.job_id}_AE_ProRes4444.mov`);
+    showToast('正在生成并下载 AE 原生 ProRes 4444 带透明通道 .mov（直接拖入 AE 时间轴零黑边！）');
+  });
+  $('btnFxDlAlphaWebm')?.addEventListener('click', () => {
+    if (!_lastFxAlphaResult?.preview_webm_url) { showToast('请先导入并抠取一段 AI 特效视频'); return; }
+    _downloadUrlDirect(_lastFxAlphaResult.preview_webm_url, `${_lastFxAlphaResult.job_id}_Alpha.webm`);
+    showToast('已开始下载透明 Alpha WebM');
+  });
 
   // 红笔标注工具栏
   $('btnAnnoClear').onclick = () => { engine.clearAnnotation({ recordUndo: true }); showToast('已清空红笔标注（Ctrl+Z 可恢复）'); };
@@ -8358,8 +8668,8 @@ async function init() {
       });
       syncUndoButtons();
     },
-    onPenPathRecorded(paths, sourceLabel) {
-      recordPenPathToHistory(paths, sourceLabel, { manual: false });
+    onPenPathRecorded(paths, sourceLabel, opts = {}) {
+      return recordPenPathToHistory(paths, sourceLabel, { manual: false, ...opts });
     },
     onAnnoCommitted(label, before, after) {
       store.undoStack.push({
@@ -8417,12 +8727,29 @@ async function init() {
       }
     },
     onCharPivotSelect(layerId) {
-      if (layerId && layerId !== store.selectedId) {
+      if (layerId && !String(layerId).startsWith('__') && layerId !== store.selectedId) {
         selectNode(layerId);
       }
     },
     onCharPivotChanged(layerId, name) {
-      showToast(`已微调「${name || layerId}」发根/关节支点位置`);
+      showToast(`已微调「${name || layerId}」关节/支点位置（已同步至 Live2D 与 Spine 4.2 导出）`);
+    },
+    onOnionRigPauseAuto() {
+      window.__lcOnionPauseAuto?.();
+    },
+    onOnionRigDraftChanged() {
+      window.__lcOnionSyncHud?.();
+    },
+    onOnionRigChanged(msg) {
+      saveUserRigMemory();
+      window.__lcOnionSyncHud?.();
+      if (msg) showToast(msg);
+    },
+    onOnionRigAddChain(layerId, ptsNorm) {
+      window.__lcOnionAddChain?.(layerId, ptsNorm);
+    },
+    onOnionRigCommitDraft() {
+      window.__lcOnionCommitDraft?.();
     },
     onBrushStrokeCommitted(layerId, stroke) {
       const modeNameMap = {
@@ -9023,6 +9350,7 @@ function initWorkspaceAndSaiPanels() {
     if (prevMode === 'fx' && meta.id !== 'fx') {
       if (store.charAnim?.playing) setCharAnimPlaying(false, { silent: true });
       if (store.fxAnim?.open) toggleFxAnimHud(false);
+      if (store.rightPanelTab === 'bones') switchRightTab('layers', { expand: false });
     }
     if (prevMode === 'prep' && meta.id !== 'prep') {
       prepBoard.closeEditorMode();
@@ -9044,6 +9372,7 @@ function initWorkspaceAndSaiPanels() {
     } else if (meta.id === 'fx') {
       toggleFxAnimHud(true);
       syncCharAnimHud();
+      switchRightTab('bones', { expand: false });
     }
 
     if (persist) settings.update({ workspaceMode: meta.id });
@@ -9373,6 +9702,348 @@ function initWorkspaceAndSaiPanels() {
     }
   });
 
+  const exportCurrentProjectSpine42 = async (triggerBtn = null) => {
+    if (!store.projectId || !store.project) {
+      showToast('请先打开一个已拆分的工程再导出 Spine 4.2 骨架包');
+      return;
+    }
+    const origText = triggerBtn?.textContent || '';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      if (triggerBtn.id === 'btnExportSpine42Anim') triggerBtn.textContent = '正在打包 Spine 4.2...';
+    }
+    try {
+      const flatBottomUp = flattenTree(store.project?.tree || [])
+        .filter((l) => l.exists && !l.is_original)
+        .reverse();
+      const drawList = [];
+      for (const l of flatBottomUp) {
+        const st = computeEffectiveLayerStyle(l.id);
+        if (st.hidden) continue;
+        const bmp = engine?.bitmaps?.get(l.id)?.bitmap || null;
+        if (!bmp) continue;
+        const ancs = findAncestors(store.project?.tree || [], l.id) || [];
+        drawList.push({
+          l,
+          folderPath: ancs.map((a) => a.name || '').join(' '),
+          srcImg: bmp,
+          isOrig: false,
+        });
+      }
+      const cw = store.project.canvas_width || 1920;
+      const ch = store.project.canvas_height || 1080;
+      const animPayload = { ...store.charAnim, spineRig: store.spineRig };
+      const rigBlueprint = drawList.length
+        ? buildSpineRigBlueprint(drawList, cw, ch, animPayload)
+        : {
+          customPivots: store.charAnim?.customPivots || {},
+          roles: store.charAnim?.roleOverrides || {},
+          spineRig: store.spineRig || null,
+        };
+
+      showToast('正在生成标准 Spine 4.2 骨架包（skeleton.json + 紧包围盒 PNG）...');
+      const res = await fetch(`/api/v1/projects/${encodeURIComponent(store.projectId)}/export/spine42`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          only_approved: false,
+          rig_blueprint: rigBlueprint,
+        }),
+      });
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try {
+          const j = await res.json();
+          if (j?.error) msg = j.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      const summaryHdr = res.headers.get('X-Spine-Summary');
+      let sumObj = null;
+      try { if (summaryHdr) sumObj = JSON.parse(summaryHdr); } catch {}
+      const blob = await res.blob();
+      const safeName = (store.project?.title || store.projectId || 'LayerCraft').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32);
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = `${safeName}_Spine42_Skeleton.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(dlUrl), 8000);
+      if (sumObj) {
+        showToast(`已导出 Spine 4.2.40 专业骨架包：${sumObj.bones} 根骨骼 · ${sumObj.chains} 条多节链骨 · ${sumObj.weighted_meshes} 个权重网格 · ${sumObj.physics_constraints} 个物理约束！`);
+      } else {
+        showToast('已导出标准 Spine 4.2.40 专业骨架包 (.zip)！解压后可直接导入 Spine 4.2');
+      }
+    } catch (err) {
+      showToast(`导出 Spine 4.2 失败：${err.message}`);
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        if (triggerBtn.id === 'btnExportSpine42Anim') triggerBtn.textContent = origText;
+      }
+    }
+  };
+  window.__lcTriggerExportSpine42 = exportCurrentProjectSpine42;
+  $('btnExportSpine42Anim')?.addEventListener('click', (e) => exportCurrentProjectSpine42(e.currentTarget));
+
+  // ==========================================================================
+  // 独立全屏「真 Spine 4.2 绑骨工坊」+ 右侧真 Spine 骨骼层次树
+  // ==========================================================================
+  const clearAllCustomBones = () => {
+    store.charAnim.userRig = { layers: {} };
+    store.charAnim.roleOverrides = {};
+    store.charAnim.customPivots = {};
+    store.spineRig = null;
+    saveUserRigMemory();
+    saveSpineRigMemory();
+    syncOnionRigSavedTag();
+    renderRightBoneHierarchyTree();
+    engine?.requestRender();
+    showToast('已一键清空全部自定义骨骼、网格与 IK，已恢复默认自动焊点蒙皮');
+  };
+
+  const renderRightBoneHierarchyTree = () => {
+    const bodyEl = $('rightBoneTreeBody');
+    const badgeEl = $('btSummaryBadge');
+    if (!bodyEl) return;
+    if (!store.project?.tree) {
+      bodyEl.innerHTML = '<div class="hint-text" style="padding:12px">打开拆分层工程后自动展示 Spine 骨骼层次树</div>';
+      return;
+    }
+
+    // 优先展示真 Spine 4.2 绑骨工坊构建的真实嵌套骨骼树（root → 常规骨/飘带链/IK靶心 → [插槽+网格]）
+    const rig = store.spineRig;
+    if (rig && Array.isArray(rig.bones) && rig.bones.length > 1) {
+      const ikCnt = (rig.ikConstraints || []).length;
+      const slotCnt = Object.keys(rig.slots || {}).length;
+      if (badgeEl) badgeEl.textContent = `${rig.bones.length} 骨 · ${ikCnt} IK · ${slotCnt} 槽`;
+
+      const kidsByParent = new Map();
+      for (const b of rig.bones) {
+        const p = b.parent || '__TOP__';
+        if (!kidsByParent.has(p)) kidsByParent.set(p, []);
+        kidsByParent.get(p).push(b);
+      }
+      const slotsByBone = new Map();
+      for (const sl of Object.values(rig.slots || {})) {
+        const bid = sl.boneId || 'root';
+        if (!slotsByBone.has(bid)) slotsByBone.set(bid, []);
+        slotsByBone.get(bid).push(sl);
+      }
+      const renderBoneNode = (bone, depth) => {
+        const icon = bone.id === 'root' ? '🌐'
+          : bone.kind === 'ribbon' ? '🎀'
+            : bone.kind === 'ik_target' ? '🎯'
+              : bone.kind === 'ctrl' ? '✚' : '🦴';
+        const pad = Math.min(72, depth * 11);
+        const slotHtml = (slotsByBone.get(bone.id) || []).map((sl) => `
+          <div class="bt-spine-slot" style="padding-left:${pad + 16}px" data-bt-edit="${sl.layerId}" title="点击进入工坊精修「${sl.name}」网格与权重">
+            <span>⚪</span>
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sl.layerId} · ${sl.name}</span>
+            ${sl.mesh ? `<span class="spt-badge mesh">🕸️${sl.mesh.boundBoneIds?.length || 0}</span>` : ''}
+          </div>
+        `).join('');
+        const childHtml = (kidsByParent.get(bone.id) || []).map((c) => renderBoneNode(c, depth + 1)).join('');
+        return `
+          <div class="bt-spine-node" style="margin-left:${pad}px" data-bt-bone="${bone.id}" title="点击进入真 Spine 工坊编辑此骨">
+            <span class="bt-leaf-dot" style="background:${bone.color || '#38bdf8'}"></span>
+            <span>${icon}</span>
+            <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600">${bone.name}</span>
+            ${bone.length > 1 ? `<span class="spt-len">${Math.round(bone.length)}px</span>` : ''}
+            ${bone.kind === 'ribbon' ? '<span class="spt-badge phys">物理</span>' : ''}
+            ${bone.kind === 'ik_target' ? '<span class="spt-badge ik">IK</span>' : ''}
+          </div>
+          ${slotHtml}
+          ${childHtml}
+        `;
+      };
+      const root = rig.bones.find((b) => b.id === 'root') || rig.bones[0];
+      bodyEl.innerHTML = renderBoneNode(root, 0);
+      bodyEl.querySelectorAll('[data-bt-edit]').forEach((el) => {
+        el.addEventListener('click', () => {
+          if (store.charAnim.playing) setCharAnimPlaying(false, { silent: true });
+          onionRigStudio.open({ autoPlay: false, focusLayerId: el.dataset.btEdit });
+        });
+      });
+      bodyEl.querySelectorAll('[data-bt-bone]').forEach((el) => {
+        el.addEventListener('click', () => {
+          if (store.charAnim.playing) setCharAnimPlaying(false, { silent: true });
+          onionRigStudio.open({ autoPlay: false });
+          onionRigStudio.selectedBoneId = el.dataset.btBone;
+          onionRigStudio._renderAllUI?.();
+          onionRigStudio.requestRender?.();
+        });
+      });
+      return;
+    }
+
+    const flat = flattenTree(store.project.tree)
+      .filter((l) => l.exists && !l.is_original && !l.default_hidden);
+    const uLayers = store.charAnim?.userRig?.layers || {};
+    const total = flat.length;
+
+    const groups = {
+      body: [],
+      head: [],
+      hair: [],
+      root: [],
+    };
+    let chainSum = 0;
+
+    flat.forEach((l, idx) => {
+      const zNorm = total > 1 ? (total - 1 - idx) / (total - 1) : 0.5;
+      const role = classifyLayerRigRole(l, '', zNorm, store.charAnim?.roleOverrides, null);
+      const autoPart = roleToOnionPart(role);
+      const uCfg = uLayers[l.id];
+      const part = (uCfg && (uCfg.handEdited || !(uCfg.part === 'fx_bg' && autoPart !== 'fx_bg')))
+        ? uCfg.part
+        : autoPart;
+      const parentBone = (uCfg && (uCfg.handEdited || !(uCfg.part === 'fx_bg' && autoPart !== 'fx_bg')))
+        ? (uCfg.parentBone || resolveAnatomicalParentBone(part, l.name || ''))
+        : resolveAnatomicalParentBone(part, l.name || '');
+      const chainCount = uCfg ? (uCfg.skip ? 0 : (uCfg.chains?.length || 0)) : 0;
+      chainSum += chainCount;
+      const pm = ONION_PART_META.find((p) => p.id === part) || ONION_PART_META[0];
+      const item = { layer: l, part, parentBone, chainCount, skip: Boolean(uCfg?.skip), pm };
+      if (parentBone === '头发总控') groups.hair.push(item);
+      else if (parentBone === '头部') groups.head.push(item);
+      else if (parentBone === '身体' || (parentBone || '').startsWith('chain:') || part === 'body') groups.body.push(item);
+      else groups.root.push(item);
+    });
+
+    if (badgeEl) {
+      badgeEl.textContent = chainSum > 0 ? `${flat.length}层 · ${chainSum}条链` : `${flat.length}层 · 待建骨`;
+    }
+
+    const renderLeaf = (it) => {
+      const cntTxt = it.skip ? '刚体' : (it.chainCount > 0 ? `${it.chainCount}条链` : it.pm.label);
+      const opts = [
+        { val: '头发总控', label: '头发总控' },
+        { val: '头部', label: '头部' },
+        { val: '身体', label: '身体' },
+        { val: 'root', label: 'root' },
+      ];
+      return `
+        <div class="bt-leaf" data-bt-lid="${it.layer.id}">
+          <div class="bt-leaf-top">
+            <span class="bt-leaf-dot" style="background:${it.pm.color}"></span>
+            <div class="bt-leaf-name" title="${it.layer.name}">${it.layer.id} · ${it.layer.name}</div>
+          </div>
+          <div class="bt-leaf-bot">
+            <span class="bt-leaf-sub">${it.pm.label} · ${cntTxt}</span>
+            <span class="bt-leaf-acts">
+              <select class="bt-leaf-sel" data-bt-parent="${it.layer.id}" title="修改该层的解剖父骨骼">
+                ${opts.map((o) => `<option value="${o.val}" ${it.parentBone === o.val ? 'selected' : ''}>${o.label}</option>`).join('')}
+              </select>
+              <button type="button" class="bt-leaf-edit" data-bt-edit="${it.layer.id}" title="在真 Spine 工坊中独显编辑该层骨骼">绑骨</button>
+            </span>
+          </div>
+        </div>
+      `;
+    };
+
+    bodyEl.innerHTML = `
+      <div class="bt-branch">
+        <div class="bt-branch-head">🌐 root（全局根骨）</div>
+        <div class="bt-branch-children">
+          <div class="bt-branch">
+            <div class="bt-branch-head" style="color:#10b981">🟢 身体（躯干 / 四肢 / 飘带 / 裙摆）</div>
+            <div class="bt-branch-children">
+              <div class="bt-branch">
+                <div class="bt-branch-head" style="color:#22c55e">🟢 脖颈 → 头部（脸 / 五官 / 2.5D 转头）</div>
+                <div class="bt-branch-children">
+                  ${groups.head.map(renderLeaf).join('')}
+                  <div class="bt-branch">
+                    <div class="bt-branch-head" style="color:#38bdf8">🔵 头发总控（全部头发层 · ${groups.hair.length}层）</div>
+                    <div class="bt-branch-children">
+                      ${groups.hair.length ? groups.hair.map(renderLeaf).join('') : '<div class="hint-text" style="font-size:11px;padding:3px 6px">暂无头发层</div>'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+              ${groups.body.map(renderLeaf).join('')}
+            </div>
+          </div>
+          ${groups.root.length ? `
+          <div class="bt-branch">
+            <div class="bt-branch-head" style="color:#5ef2d6">✨ 场景与独立粒子（${groups.root.length}层）</div>
+            <div class="bt-branch-children">
+              ${groups.root.map(renderLeaf).join('')}
+            </div>
+          </div>` : ''}
+        </div>
+      </div>
+    `;
+
+    bodyEl.querySelectorAll('.bt-leaf-sel').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const lid = sel.dataset.btParent;
+        if (!store.charAnim.userRig) store.charAnim.userRig = { layers: {} };
+        if (!store.charAnim.userRig.layers[lid]) {
+          store.charAnim.userRig.layers[lid] = { part: 'body', parentBone: sel.value, chains: [], skip: false, handEdited: true };
+        } else {
+          store.charAnim.userRig.layers[lid].parentBone = sel.value;
+          store.charAnim.userRig.layers[lid].handEdited = true;
+        }
+        saveUserRigMemory();
+        renderRightBoneHierarchyTree();
+        engine?.requestRender();
+        showToast(`已将 ${lid} 挂入父骨「${sel.value}」`);
+      });
+    });
+    bodyEl.querySelectorAll('.bt-leaf-edit').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lid = btn.dataset.btEdit;
+        if (store.charAnim.playing) setCharAnimPlaying(false, { silent: true });
+        onionRigStudio.open({ autoPlay: false, focusLayerId: lid });
+      });
+    });
+  };
+  window.__lcRenderRightBoneTree = renderRightBoneHierarchyTree;
+
+  const syncOnionRigSavedTag = () => {
+    const el = $('onionRigSavedTag');
+    if (!el) return;
+    const rig = store.spineRig;
+    if (rig && Array.isArray(rig.bones) && rig.bones.length > 1) {
+      const ribbonCnt = rig.bones.filter((b) => b.kind === 'ribbon').length;
+      const ikCnt = (rig.ikConstraints || []).length;
+      const meshCnt = Object.values(rig.slots || {}).filter((s) => s?.mesh?.verts?.length).length;
+      el.textContent = `已保存真 Spine 骨架：${rig.bones.length} 骨（含 ${ribbonCnt} 飘带骨 · ${ikCnt} IK · ${meshCnt} 权重网格）`;
+    } else {
+      el.textContent = '0 Token 纯本地 · 支持常规长骨/2-Bone IK/递减飘带物理链/饼图权重';
+    }
+    if (store.rightPanelTab === 'bones') renderRightBoneHierarchyTree();
+  };
+  window.__lcSyncOnionRigSavedTag = syncOnionRigSavedTag;
+
+  const onionRigStudio = new SpineRigStudio({
+    engine,
+    showToast,
+    onSavedChange: () => syncOnionRigSavedTag(),
+    onApplyAndPlay: () => {
+      store.charAnim.showRig = true;
+      syncCharAnimHud();
+      setCharAnimPlaying(true, { silent: true });
+      renderRightBoneHierarchyTree();
+      engine?.requestRender();
+      showToast('已应用真 Spine 4.2 骨架并开启 60fps 飘带物理与蒙皮预览（导出 Spine 4.2 将 1:1 输出骨骼/IK/权重）');
+    },
+  });
+  const openOnionStudio = (autoPlay) => {
+    if (store.charAnim.playing) setCharAnimPlaying(false, { silent: true });
+    onionRigStudio.open({ autoPlay });
+  };
+  $('btnOnionAutoRig')?.addEventListener('click', () => openOnionStudio(true));
+  $('btnOnionManualRig')?.addEventListener('click', () => openOnionStudio(false));
+  $('btnOnionClearAllSide')?.addEventListener('click', clearAllCustomBones);
+  $('btnViewOnionRig')?.addEventListener('click', () => openOnionStudio(false));
+  $('btnBtOpenAuto')?.addEventListener('click', () => openOnionStudio(true));
+  $('btnBtOpenManual')?.addEventListener('click', () => openOnionStudio(false));
+  $('btnBtClearAll')?.addEventListener('click', clearAllCustomBones);
+
   $('wsTabsTrack')?.querySelectorAll('.ws-tab').forEach((btn) => {
     btn.onclick = () => applyWorkspaceMode(btn.dataset.wsTab, { persist: true });
   });
@@ -9516,6 +10187,10 @@ function initWorkspaceAndSaiPanels() {
   // 3. 统一导出弹窗 (#exportModal) 按钮绑定
   $('btnExpBigPsd')?.addEventListener('click', () => window.__lcTriggerExportPsd?.());
   $('btnExpBigZip')?.addEventListener('click', () => window.__lcTriggerExportZip?.());
+  $('btnExpBigSpine42')?.addEventListener('click', () => {
+    if ($('exportModal')) $('exportModal').hidden = true;
+    window.__lcTriggerExportSpine42?.();
+  });
   $('btnExpBigQc')?.addEventListener('click', () => {
     if ($('exportModal')) $('exportModal').hidden = true;
     applyWorkspaceMode('work', { persist: true, silent: true });
@@ -9915,7 +10590,756 @@ function initWorkspaceAndSaiPanels() {
   pollSystemMetrics();
   setInterval(pollSystemMetrics, 6000);
 
-  // 初始化恢复上次工作区（自动将旧版 6 工作区映射至 work）
+  // 10. PS 式模块化工作区布局与自定义预设（显隐模块 / 左右停靠 / 栏宽 / 预设保存与一键切换）
+  const BUILTIN_WS_LAYOUT_PRESETS = [
+    {
+      id: 'ps_default',
+      name: 'PS 默认',
+      builtin: true,
+      modules: { toolDock: true, viewStrip: true, sidePane: true, navigator: true, statusBar: true, dockSide: 'ps', sidePaneWidth: 276, sideTab: 'layers' },
+    },
+    {
+      id: 'sai_left',
+      name: 'SAI 左栏',
+      builtin: true,
+      modules: { toolDock: true, viewStrip: true, sidePane: true, navigator: true, statusBar: true, dockSide: 'sai', sidePaneWidth: 280, sideTab: 'layers' },
+    },
+    {
+      id: 'focus_retouch',
+      name: '精修大画布',
+      builtin: true,
+      modules: { toolDock: true, viewStrip: true, sidePane: true, navigator: false, statusBar: true, dockSide: 'ps', sidePaneWidth: 246, sideTab: 'layers' },
+    },
+    {
+      id: 'zen_canvas',
+      name: '极简纯画布',
+      builtin: true,
+      modules: { toolDock: true, viewStrip: false, sidePane: false, navigator: false, statusBar: false, dockSide: 'ps', sidePaneWidth: 276, sideTab: 'layers' },
+    },
+    {
+      id: 'qc_inspect',
+      name: '质检审图台',
+      builtin: true,
+      modules: { toolDock: false, viewStrip: true, sidePane: true, navigator: true, statusBar: true, dockSide: 'ps', sidePaneWidth: 304, sideTab: 'inspector' },
+    },
+  ];
+
+  const getDefaultWsModules = () => ({ ...BUILTIN_WS_LAYOUT_PRESETS[0].modules });
+  const getWsModules = () => ({
+    ...getDefaultWsModules(),
+    ...(settings.data.workspaceModules || {}),
+  });
+  const getAllWsPresets = () => [
+    ...BUILTIN_WS_LAYOUT_PRESETS,
+    ...((Array.isArray(settings.data.workspacePresets) ? settings.data.workspacePresets : []).filter((p) => p && p.id && p.name)),
+  ];
+
+  const syncWsLayoutPopoverUI = () => {
+    const mods = getWsModules();
+    const activeId = settings.data.activeWorkspacePreset || 'ps_default';
+    const allPresets = getAllWsPresets();
+    const curPreset = allPresets.find((p) => p.id === activeId);
+    if ($('topWsLayoutLabel')) {
+      $('topWsLayoutLabel').textContent = curPreset ? `布局·${curPreset.name}` : '布局·自定义';
+    }
+    if ($('wslModTools')) $('wslModTools').checked = mods.toolDock !== false;
+    if ($('wslModViewStrip')) $('wslModViewStrip').checked = mods.viewStrip !== false;
+    if ($('wslModSidePane')) $('wslModSidePane').checked = mods.sidePane !== false;
+    if ($('wslModNavigator')) $('wslModNavigator').checked = mods.navigator !== false;
+    if ($('wslModStatusBar')) $('wslModStatusBar').checked = mods.statusBar !== false;
+    if ($('wslDockRight')) $('wslDockRight').classList.toggle('active', mods.dockSide !== 'sai');
+    if ($('wslDockLeft')) $('wslDockLeft').classList.toggle('active', mods.dockSide === 'sai');
+    if ($('wslTabLayers')) $('wslTabLayers').classList.toggle('active', mods.sideTab !== 'inspector');
+    if ($('wslTabInspector')) $('wslTabInspector').classList.toggle('active', mods.sideTab === 'inspector');
+    const w = Math.max(220, Math.min(420, Number(mods.sidePaneWidth) || 276));
+    if ($('wslSideWidthRange')) $('wslSideWidthRange').value = String(w);
+    if ($('wslSideWidthVal')) $('wslSideWidthVal').textContent = `${w}px`;
+    if ($('btnUpdateWsPresetCur')) {
+      $('btnUpdateWsPresetCur').hidden = !(curPreset && !curPreset.builtin);
+    }
+
+    const grid = $('wslPresetsGrid');
+    if (grid) {
+      grid.innerHTML = '';
+      allPresets.forEach((preset) => {
+        const chip = document.createElement('div');
+        chip.className = `wsl-preset-chip${preset.id === activeId ? ' active' : ''}`;
+        chip.dataset.wsPresetId = preset.id;
+        const lbl = document.createElement('span');
+        lbl.textContent = preset.name;
+        chip.appendChild(lbl);
+        chip.onclick = (e) => {
+          if (e.target.closest('.wsl-del')) return;
+          applyWorkspaceModules({ ...getDefaultWsModules(), ...(preset.modules || {}) }, { persist: true, presetId: preset.id });
+          showToast(`已切换工作区布局：${preset.name}`);
+        };
+        if (!preset.builtin) {
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'wsl-del';
+          del.title = '删除此自定义预设';
+          del.textContent = '×';
+          del.onclick = async (e) => {
+            e.stopPropagation();
+            if (!(await appConfirm(`确定删除自定义工作区预设「${preset.name}」吗？`, { title: '删除布局预设', okText: '删除', danger: true }))) return;
+            const nextList = (settings.data.workspacePresets || []).filter((x) => x.id !== preset.id);
+            const nextActive = activeId === preset.id ? 'custom' : activeId;
+            await settings.update({ workspacePresets: nextList, activeWorkspacePreset: nextActive });
+            syncWsLayoutPopoverUI();
+            showToast(`已删除预设「${preset.name}」`);
+          };
+          chip.appendChild(del);
+        }
+        grid.appendChild(chip);
+      });
+    }
+  };
+
+  const applyWorkspaceModules = (mods, { persist = true, presetId = null } = {}) => {
+    const m = { ...getDefaultWsModules(), ...(mods || {}) };
+    document.body.classList.toggle('mod-hide-tools', m.toolDock === false);
+    document.body.classList.toggle('mod-hide-viewstrip', m.viewStrip === false);
+    document.body.classList.toggle('mod-hide-sidepane', m.sidePane === false);
+    document.body.classList.toggle('mod-hide-navigator', m.navigator === false);
+    document.body.classList.toggle('mod-hide-statusbar', m.statusBar === false);
+    applyUiLayout(m.dockSide === 'sai' ? 'sai' : 'ps');
+    if (m.sidePane !== false) {
+      setPanelCollapsed('layer', false, { save: false });
+      setPanelWidth('layer', Math.max(220, Math.min(420, Number(m.sidePaneWidth) || 276)));
+      if (m.sideTab === 'inspector' || m.sideTab === 'layers') {
+        switchRightTab(m.sideTab, { expand: false });
+      }
+    }
+    setNavCollapsed(m.navigator === false, false);
+    if (persist) {
+      const patch = {
+        workspaceModules: m,
+        uiLayout: m.dockSide === 'sai' ? 'sai' : 'ps',
+        showNavigator: m.navigator !== false,
+      };
+      if (presetId !== null) patch.activeWorkspacePreset = presetId;
+      settings.update(patch);
+    }
+    syncWsLayoutPopoverUI();
+    requestAnimationFrame(() => {
+      engine?.resize?.();
+      engine?.requestRender?.();
+      window.__lcRenderNavigator?.();
+    });
+  };
+
+  window.__lcSyncWorkspaceWidth = (w) => {
+    const clamped = Math.max(220, Math.min(420, Math.round(Number(w) || 276)));
+    const m = { ...getWsModules(), sidePaneWidth: clamped };
+    settings.update({ workspaceModules: m, activeWorkspacePreset: 'custom' });
+    syncWsLayoutPopoverUI();
+  };
+
+  const patchOneModule = (key, val) => {
+    const next = { ...getWsModules(), [key]: val };
+    applyWorkspaceModules(next, { persist: true, presetId: 'custom' });
+  };
+
+  const wsLayoutPop = $('workspaceLayoutPopover');
+  $('btnWorkspaceLayout')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!wsLayoutPop) return;
+    const willOpen = wsLayoutPop.hidden;
+    wsLayoutPop.hidden = !willOpen;
+    if (willOpen) syncWsLayoutPopoverUI();
+  });
+  $('btnCloseWsLayout')?.addEventListener('click', () => {
+    if (wsLayoutPop) wsLayoutPop.hidden = true;
+  });
+  window.addEventListener('pointerdown', (e) => {
+    if (wsLayoutPop && !wsLayoutPop.hidden && !e.target.closest('#workspaceLayoutPopover') && !e.target.closest('#btnWorkspaceLayout')) {
+      wsLayoutPop.hidden = true;
+    }
+  });
+
+  $('wslModTools')?.addEventListener('change', (e) => patchOneModule('toolDock', !!e.target.checked));
+  $('wslModViewStrip')?.addEventListener('change', (e) => patchOneModule('viewStrip', !!e.target.checked));
+  $('wslModSidePane')?.addEventListener('change', (e) => patchOneModule('sidePane', !!e.target.checked));
+  $('wslModNavigator')?.addEventListener('change', (e) => patchOneModule('navigator', !!e.target.checked));
+  $('wslModStatusBar')?.addEventListener('change', (e) => patchOneModule('statusBar', !!e.target.checked));
+  $('wslDockRight')?.addEventListener('click', () => patchOneModule('dockSide', 'ps'));
+  $('wslDockLeft')?.addEventListener('click', () => patchOneModule('dockSide', 'sai'));
+  $('wslTabLayers')?.addEventListener('click', () => patchOneModule('sideTab', 'layers'));
+  $('wslTabInspector')?.addEventListener('click', () => patchOneModule('sideTab', 'inspector'));
+  $('wslSideWidthRange')?.addEventListener('input', (e) => {
+    const w = Math.max(220, Math.min(420, Number(e.target.value) || 276));
+    if ($('wslSideWidthVal')) $('wslSideWidthVal').textContent = `${w}px`;
+    setPanelWidth('layer', w);
+  });
+  $('wslSideWidthRange')?.addEventListener('change', (e) => {
+    patchOneModule('sidePaneWidth', Math.max(220, Math.min(420, Number(e.target.value) || 276)));
+  });
+  $('btnResetWsLayout')?.addEventListener('click', () => {
+    applyWorkspaceModules(getDefaultWsModules(), { persist: true, presetId: 'ps_default' });
+    showToast('已恢复 PS 默认全能工作区布局');
+  });
+  $('btnSaveWsPresetNew')?.addEventListener('click', async () => {
+    const name = await appPrompt('给当前自定义工作区布局起个名字：', '我的精修布局', {
+      title: '保存为自定义工作区预设',
+      okText: '保存预设',
+    });
+    if (!name || !name.trim()) return;
+    const id = `ws_${Date.now().toString(36)}`;
+    const curMods = getWsModules();
+    const nextList = [...(Array.isArray(settings.data.workspacePresets) ? settings.data.workspacePresets : []), {
+      id,
+      name: name.trim().slice(0, 18),
+      builtin: false,
+      modules: curMods,
+    }];
+    await settings.update({ workspacePresets: nextList, activeWorkspacePreset: id, workspaceModules: curMods });
+    syncWsLayoutPopoverUI();
+    showToast(`已保存自定义工作区预设「${name.trim()}」`);
+  });
+  $('btnUpdateWsPresetCur')?.addEventListener('click', async () => {
+    const activeId = settings.data.activeWorkspacePreset;
+    const list = Array.isArray(settings.data.workspacePresets) ? [...settings.data.workspacePresets] : [];
+    const idx = list.findIndex((p) => p.id === activeId);
+    if (idx < 0) return;
+    list[idx] = { ...list[idx], modules: getWsModules() };
+    await settings.update({ workspacePresets: list, workspaceModules: getWsModules() });
+    syncWsLayoutPopoverUI();
+    showToast(`已更新工作区预设「${list[idx].name}」`);
+  });
+
+  // 11. 自定义背景壁纸与毛玻璃引擎（透自定义壁纸 / 透工程画布 + 实时像素亮度测算自适应字体反色）
+  const DEFAULT_WP = {
+    enabled: false,
+    filename: '',
+    scope: 'global',
+    backdropMode: 'wallpaper', // wallpaper | workspace
+    textTone: 'auto',          // auto | light_text | dark_text
+    blur: 14,
+    dim: 50,
+    panelOpacity: 74,
+    scale: 108,
+    posX: 50,
+    posY: 50,
+    parallax: 22,              // 0..56 px 鼠标视差强度（0=关闭）
+  };
+  let wpCacheBust = Date.now();
+  let wpMeasuredLum = 90;      // 0..255，加载壁纸后由 32x32 离屏画布实测感知亮度
+  let wpMeasuredUrl = '';
+  const getWpState = () => ({ ...DEFAULT_WP, ...(settings.data.wallpaper || {}) });
+
+  const measureWallpaperLum = (imgUrl) => {
+    if (!imgUrl || imgUrl === wpMeasuredUrl) return;
+    wpMeasuredUrl = imgUrl;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas');
+        c.width = 32;
+        c.height = 32;
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, 32, 32);
+        const px = ctx.getImageData(0, 0, 32, 32).data;
+        let sum = 0;
+        const total = px.length / 4;
+        for (let i = 0; i < px.length; i += 4) {
+          sum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+        }
+        wpMeasuredLum = Math.round(sum / Math.max(1, total));
+        applyWallpaperToDom(getWpState());
+      } catch (e) {}
+    };
+    img.src = imgUrl;
+  };
+
+  const resolveEffectiveTone = (w) => {
+    // 返回 'dark'（暗玻璃 + 亮白字）或 'light'（浅玻璃 + 深墨字）
+    if (w.textTone === 'light_text') return 'dark';
+    if (w.textTone === 'dark_text') return 'light';
+    const theme = document.body.dataset.theme || 'dark';
+    const isLightTheme = theme === 'light' || theme === 'sai';
+    const dimAlpha = Math.max(0.1, Math.min(0.92, (Number(w.dim ?? 56)) / 100));
+    if (w.backdropMode === 'workspace') {
+      // 透出工程画布时，按当前主题底色与画布暗房明度综合判断
+      return isLightTheme && dimAlpha < 0.48 ? 'light' : 'dark';
+    }
+    // 透自定义壁纸时：将实测壁纸原图亮度与压暗/提亮遮罩混合后判读最终可读性
+    const overlayBase = isLightTheme ? 245 : 14;
+    const effLum = wpMeasuredLum * (1 - dimAlpha) + overlayBase * dimAlpha;
+    return effLum >= 142 ? 'light' : 'dark';
+  };
+
+  const applyWallpaperToDom = (wp, { bust = false } = {}) => {
+    const w = { ...DEFAULT_WP, ...(wp || {}) };
+    if (bust) {
+      wpCacheBust = Date.now();
+      wpMeasuredUrl = '';
+    }
+    const hasImg = !!w.filename;
+    const backdropMode = w.backdropMode === 'workspace' ? 'workspace' : 'wallpaper';
+    const active = !!w.enabled && (backdropMode === 'workspace' || hasImg);
+    const imgUrl = hasImg ? `/api/v1/settings/wallpaper/image?t=${wpCacheBust}` : '';
+    if (hasImg && imgUrl !== wpMeasuredUrl) {
+      measureWallpaperLum(imgUrl);
+    }
+
+    const tone = resolveEffectiveTone(w); // 'dark' | 'light'
+    const rawScale = Math.max(1, Math.min(2.4, (Number(w.scale) || 100) / 100));
+    const parallaxPx = Math.max(0, Math.min(56, Number(w.parallax ?? 22)));
+    // 视差安全放大底线：避免鼠标滑到屏幕边缘时壁纸露出黑边
+    const minSafeScale = parallaxPx > 0 ? 1 + (parallaxPx * 2.2) / Math.max(600, Math.min(window.innerWidth, window.innerHeight)) : 1;
+    const renderScale = Math.max(rawScale, minSafeScale);
+    const root = document.documentElement;
+    root.style.setProperty('--wp-url', imgUrl ? `url("${imgUrl}")` : 'none');
+    root.style.setProperty('--wp-scale', String(rawScale));
+    root.style.setProperty('--wp-render-scale', renderScale.toFixed(4));
+    root.style.setProperty('--wp-x', `${Math.max(0, Math.min(100, Number(w.posX ?? 50)))}%`);
+    root.style.setProperty('--wp-y', `${Math.max(0, Math.min(100, Number(w.posY ?? 50)))}%`);
+    root.style.setProperty('--wp-blur', `${Math.max(0, Math.min(36, Number(w.blur ?? 14)))}px`);
+    root.style.setProperty('--wp-dim', String(Math.max(0.1, Math.min(0.92, (Number(w.dim ?? 50)) / 100))));
+    root.style.setProperty('--wp-panel-alpha', String(Math.max(0.38, Math.min(0.96, (Number(w.panelOpacity ?? 74)) / 100))));
+    if (!active || backdropMode !== 'wallpaper' || parallaxPx <= 0) {
+      root.style.setProperty('--wp-px', '0px');
+      root.style.setProperty('--wp-py', '0px');
+    }
+
+    document.body.classList.toggle('has-wallpaper', active);
+    document.body.classList.toggle('wp-scope-global', active && w.scope !== 'home');
+    document.body.classList.toggle('wp-scope-home', active && w.scope === 'home');
+    document.body.classList.toggle('wp-backdrop-wallpaper', active && backdropMode === 'wallpaper');
+    document.body.classList.toggle('wp-backdrop-workspace', active && backdropMode === 'workspace');
+    document.body.classList.toggle('wp-tone-dark', active && tone === 'dark');
+    document.body.classList.toggle('wp-tone-light', active && tone === 'light');
+
+    // 同步大面板主页实时镜像预览屏（背景 / 遮罩 / 模糊 / 浓度 / 字体明暗 1:1 实时同步）
+    const pImg = $('wpPreviewImg');
+    const pEmpty = $('wpPreviewEmpty');
+    const pDim = $('wpPreviewDim');
+    const pGlass = $('wpPreviewGlass');
+    if (pImg) {
+      pImg.style.backgroundImage = imgUrl ? `url("${imgUrl}")` : 'none';
+      pImg.style.backgroundPosition = `${w.posX}% ${w.posY}%`;
+      pImg.style.transformOrigin = `${w.posX}% ${w.posY}%`;
+      pImg.style.transform = `translate3d(var(--wp-m-px, 0px), var(--wp-m-py, 0px), 0) scale(${renderScale.toFixed(4)})`;
+    }
+    if (pEmpty) pEmpty.hidden = hasImg || backdropMode === 'workspace';
+    if (pDim) {
+      const dAlpha = Math.max(0.1, Math.min(0.92, (Number(w.dim ?? 50)) / 100));
+      pDim.style.background = tone === 'light'
+        ? `rgba(244, 247, 252, ${dAlpha})`
+        : `rgba(11, 15, 23, ${dAlpha})`;
+    }
+    if (pGlass) {
+      const a = Math.max(0.38, Math.min(0.96, (Number(w.panelOpacity ?? 74)) / 100));
+      pGlass.classList.toggle('is-light', tone === 'light');
+      pGlass.style.setProperty('--m-glass', tone === 'light' ? `rgba(255, 255, 255, ${a})` : `rgba(18, 23, 34, ${a})`);
+      pGlass.style.setProperty('--m-blur', `${Math.max(0, Math.min(36, Number(w.blur ?? 14)))}px`);
+      pGlass.hidden = false;
+    }
+
+    // 同步表单控件
+    if ($('wpEnableToggle')) $('wpEnableToggle').checked = !!w.enabled;
+    if ($('wpBackdropWallpaper')) $('wpBackdropWallpaper').classList.toggle('active', backdropMode === 'wallpaper');
+    if ($('wpBackdropWorkspace')) $('wpBackdropWorkspace').classList.toggle('active', backdropMode === 'workspace');
+    if ($('wpScopeGlobal')) $('wpScopeGlobal').classList.toggle('active', w.scope !== 'home');
+    if ($('wpScopeHome')) $('wpScopeHome').classList.toggle('active', w.scope === 'home');
+    if ($('wpToneAuto')) $('wpToneAuto').classList.toggle('active', !w.textTone || w.textTone === 'auto');
+    if ($('wpToneLightText')) $('wpToneLightText').classList.toggle('active', w.textTone === 'light_text');
+    if ($('wpToneDarkText')) $('wpToneDarkText').classList.toggle('active', w.textTone === 'dark_text');
+    if ($('wpToneLabel')) {
+      $('wpToneLabel').textContent = (!w.textTone || w.textTone === 'auto')
+        ? `字体配色 · 自动${tone === 'dark' ? '亮字' : '暗字'}`
+        : '字体配色';
+    }
+    const syncSlider = (rid, vid, val, unit) => {
+      if ($(rid) && document.activeElement !== $(rid)) $(rid).value = String(val);
+      if ($(vid)) $(vid).textContent = `${val}${unit}`;
+    };
+    syncSlider('wpParallaxRange', 'wpParallaxVal', Math.round(Number(w.parallax ?? 22)), 'px');
+    syncSlider('wpScaleRange', 'wpScaleVal', Math.round(Number(w.scale) || 108), '%');
+    syncSlider('wpPosXRange', 'wpPosXVal', Math.round(Number(w.posX ?? 50)), '%');
+    syncSlider('wpPosYRange', 'wpPosYVal', Math.round(Number(w.posY ?? 50)), '%');
+    syncSlider('wpBlurRange', 'wpBlurVal', Math.round(Number(w.blur ?? 14)), 'px');
+    syncSlider('wpDimRange', 'wpDimVal', Math.round(Number(w.dim ?? 50)), '%');
+    syncSlider('wpPanelOpacityRange', 'wpPanelOpacityVal', Math.round(Number(w.panelOpacity ?? 74)), '%');
+    const readoutStr = `${Math.round(Number(w.scale) || 108)}% · X ${Math.round(Number(w.posX ?? 50))}% · Y ${Math.round(Number(w.posY ?? 50))}%`;
+    if ($('wpFullDragReadout')) $('wpFullDragReadout').textContent = readoutStr;
+    if ($('wpStageReadout')) $('wpStageReadout').textContent = readoutStr;
+  };
+
+  window.__lcRefreshWallpaperTone = () => applyWallpaperToDom(getWpState());
+
+  let wpSaveTimer = null;
+  const updateWallpaperState = (patch, { immediatePersist = false, bust = false } = {}) => {
+    const next = { ...getWpState(), ...(patch || {}) };
+    settings.data.wallpaper = next;
+    applyWallpaperToDom(next, { bust });
+    clearTimeout(wpSaveTimer);
+    if (immediatePersist) {
+      settings.update({ wallpaper: next });
+    } else {
+      wpSaveTimer = setTimeout(() => settings.update({ wallpaper: next }), 220);
+    }
+  };
+
+  const setHomeWallpaperView = (open) => {
+    if (open) {
+      // 确保处于主页视图并切到宽敞的「壁纸与毛玻璃工坊」大面板
+      if ($('homeScreen')?.hidden) {
+        $('homeScreen').hidden = false;
+        document.body.classList.add('is-home-open');
+      }
+      if ($('homeDefaultPane')) $('homeDefaultPane').hidden = true;
+      if ($('homeWallpaperStudio')) $('homeWallpaperStudio').hidden = false;
+      document.querySelectorAll('.home-nav-item[data-home-filter]').forEach((b) => b.classList.remove('active'));
+      $('btnHomeWallpaper')?.classList.add('active');
+      applyWallpaperToDom(getWpState());
+    } else {
+      if ($('homeWallpaperStudio')) $('homeWallpaperStudio').hidden = true;
+      if ($('homeDefaultPane')) $('homeDefaultPane').hidden = false;
+      $('btnHomeWallpaper')?.classList.remove('active');
+      document.querySelector('.home-nav-item[data-home-filter="all"]')?.classList.add('active');
+    }
+  };
+  $('btnHomeWallpaper')?.addEventListener('click', () => setHomeWallpaperView(true));
+  $('btnHomeWallpaperTop')?.addEventListener('click', () => setHomeWallpaperView(true));
+  $('btnWpBackHome')?.addEventListener('click', () => setHomeWallpaperView(false));
+  document.querySelectorAll('.home-nav-item[data-home-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => setHomeWallpaperView(false));
+  });
+  $('btnOpenWallpaperFromSettings')?.addEventListener('click', () => {
+    if ($('settingsModal')) $('settingsModal').hidden = true;
+    setHomeWallpaperView(true);
+  });
+
+  $('wpFileInput')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const r = await fetch('/api/v1/settings/wallpaper', { method: 'POST', body: fd });
+      const data = await r.json();
+      if (!r.ok || !data?.ok) throw new Error(data?.error || '上传失败');
+      settings.data.wallpaper = data.wallpaper;
+      applyWallpaperToDom(data.wallpaper, { bust: true });
+      showToast('自定义壁纸已启用，可拖动预览框自由调位置与大小');
+    } catch (err) {
+      showToast(`壁纸上传失败：${err.message}`);
+    }
+  });
+
+  $('btnWpUseCurrentOrig')?.addEventListener('click', async () => {
+    const pid = store.projectId || (store.projects?.[0]?.project_id || '');
+    if (!pid) {
+      showToast('当前还没有工程原画，请先导入图片或选择本地壁纸');
+      return;
+    }
+    try {
+      const r = await fetch('/api/v1/settings/wallpaper', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: pid }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data?.ok) throw new Error(data?.error || '设置失败');
+      settings.data.wallpaper = data.wallpaper;
+      applyWallpaperToDom(data.wallpaper, { bust: true });
+      showToast('已将当前工程原画设为毛玻璃壁纸');
+    } catch (err) {
+      showToast(`设置失败：${err.message}`);
+    }
+  });
+
+  $('btnWpResetTransform')?.addEventListener('click', () => {
+    updateWallpaperState({ scale: 100, posX: 50, posY: 50, blur: 14, dim: 56, panelOpacity: 78 }, { immediatePersist: true });
+    showToast('已复位壁纸位置、大小与毛玻璃默认参数');
+  });
+
+  $('btnWpClear')?.addEventListener('click', async () => {
+    try {
+      const r = await fetch('/api/v1/settings/wallpaper', { method: 'DELETE' });
+      const data = await r.json();
+      settings.data.wallpaper = data.wallpaper || { ...DEFAULT_WP };
+      applyWallpaperToDom(settings.data.wallpaper, { bust: true });
+      showToast('已清除自定义壁纸，恢复纯色暗房主题');
+    } catch (err) {
+      showToast(`清除失败：${err.message}`);
+    }
+  });
+
+  $('wpEnableToggle')?.addEventListener('change', (e) => {
+    const cur = getWpState();
+    if (e.target.checked && cur.backdropMode !== 'workspace' && !cur.filename) {
+      e.target.checked = false;
+      showToast('请先选择壁纸图片、点「用当前原画」，或将玻璃透底切为「工程画布」');
+      return;
+    }
+    updateWallpaperState({ enabled: !!e.target.checked }, { immediatePersist: true });
+  });
+  $('wpBackdropWallpaper')?.addEventListener('click', () => {
+    updateWallpaperState({ backdropMode: 'wallpaper' }, { immediatePersist: true });
+    showToast('已切换为「透自定义壁纸」模式：主页毛玻璃下纯透你的壁纸');
+  });
+  $('wpBackdropWorkspace')?.addEventListener('click', () => {
+    updateWallpaperState({ backdropMode: 'workspace', enabled: true }, { immediatePersist: true });
+    showToast('已切换为「透工程画布」模式：主页毛玻璃下直接透出当前画布');
+  });
+  $('wpScopeGlobal')?.addEventListener('click', () => updateWallpaperState({ scope: 'global' }, { immediatePersist: true }));
+  $('wpScopeHome')?.addEventListener('click', () => updateWallpaperState({ scope: 'home' }, { immediatePersist: true }));
+  $('wpToneAuto')?.addEventListener('click', () => updateWallpaperState({ textTone: 'auto' }, { immediatePersist: true }));
+  $('wpToneLightText')?.addEventListener('click', () => updateWallpaperState({ textTone: 'light_text' }, { immediatePersist: true }));
+  $('wpToneDarkText')?.addEventListener('click', () => updateWallpaperState({ textTone: 'dark_text' }, { immediatePersist: true }));
+
+  const bindWpSlider = (id, key) => {
+    $(id)?.addEventListener('input', (e) => updateWallpaperState({ [key]: Number(e.target.value) }));
+    $(id)?.addEventListener('change', (e) => updateWallpaperState({ [key]: Number(e.target.value) }, { immediatePersist: true }));
+  };
+  bindWpSlider('wpParallaxRange', 'parallax');
+  bindWpSlider('wpScaleRange', 'scale');
+  bindWpSlider('wpPosXRange', 'posX');
+  bindWpSlider('wpPosYRange', 'posY');
+  bindWpSlider('wpBlurRange', 'blur');
+  bindWpSlider('wpDimRange', 'dim');
+  bindWpSlider('wpPanelOpacityRange', 'panelOpacity');
+
+  // 4 套一键风格预设（点一下即出片，不用挨个拖滑条）
+  const WP_STYLE_PRESETS = {
+    glow: { label: '通透微光', backdropMode: 'wallpaper', blur: 8, dim: 32, panelOpacity: 62, parallax: 24, textTone: 'auto' },
+    darkroom: { label: '沉浸暗房', backdropMode: 'wallpaper', blur: 16, dim: 64, panelOpacity: 82, parallax: 16, textTone: 'light_text' },
+    frost: { label: '清透白纱', backdropMode: 'wallpaper', blur: 18, dim: 38, panelOpacity: 78, parallax: 18, textTone: 'dark_text' },
+    canvas: { label: '透出画布', backdropMode: 'workspace', blur: 14, dim: 46, panelOpacity: 72, parallax: 0, textTone: 'auto' },
+  };
+  document.querySelectorAll('[data-wp-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = WP_STYLE_PRESETS[btn.dataset.wpPreset];
+      if (!p) return;
+      const cur = getWpState();
+      if (p.backdropMode === 'wallpaper' && !cur.filename) {
+        showToast('请先点「换壁纸」或「当前原画」选一张背景图');
+        return;
+      }
+      updateWallpaperState({ enabled: true, ...p }, { immediatePersist: true });
+      showToast(`已套用「${p.label}」壁纸风格`);
+    });
+  });
+
+  // 全屏直拖壁纸定位与滚轮缩放模式（所见即所得）
+  const wpFullOverlay = $('wpFullDragOverlay');
+  const setFullDragMode = (on) => {
+    if (on && !getWpState().filename) {
+      showToast('请先选一张壁纸图片再定位');
+      return;
+    }
+    if (on) updateWallpaperState({ enabled: true, backdropMode: 'wallpaper' }, { immediatePersist: false });
+    document.body.classList.toggle('is-wp-fulldrag', !!on);
+    if (wpFullOverlay) wpFullOverlay.hidden = !on;
+    if (!on) updateWallpaperState({}, { immediatePersist: true });
+  };
+  $('btnWpFullDrag')?.addEventListener('click', () => setFullDragMode(true));
+  $('btnWpFullDragDone')?.addEventListener('click', () => setFullDragMode(false));
+  $('btnWpFullDragReset')?.addEventListener('click', () => {
+    updateWallpaperState({ scale: 108, posX: 50, posY: 50 }, { immediatePersist: true });
+  });
+  if (wpFullOverlay) {
+    let fDrag = false, fsx = 0, fsy = 0, fbx = 50, fby = 50;
+    wpFullOverlay.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || ev.target.closest('.wp-fulldrag-bar')) return;
+      ev.preventDefault();
+      fDrag = true;
+      fsx = ev.clientX; fsy = ev.clientY;
+      const cur = getWpState();
+      fbx = Number(cur.posX ?? 50); fby = Number(cur.posY ?? 50);
+      wpFullOverlay.setPointerCapture?.(ev.pointerId);
+    });
+    wpFullOverlay.addEventListener('pointermove', (ev) => {
+      if (!fDrag) return;
+      const dxPct = ((ev.clientX - fsx) / Math.max(320, window.innerWidth)) * 100;
+      const dyPct = ((ev.clientY - fsy) / Math.max(240, window.innerHeight)) * 100;
+      updateWallpaperState({
+        posX: Math.max(0, Math.min(100, Math.round(fbx - dxPct))),
+        posY: Math.max(0, Math.min(100, Math.round(fby - dyPct))),
+      });
+    });
+    const endFullDrag = () => {
+      if (!fDrag) return;
+      fDrag = false;
+      updateWallpaperState({}, { immediatePersist: true });
+    };
+    wpFullOverlay.addEventListener('pointerup', endFullDrag);
+    wpFullOverlay.addEventListener('pointercancel', endFullDrag);
+    wpFullOverlay.addEventListener('wheel', (ev) => {
+      ev.preventDefault();
+      const cur = Number(getWpState().scale || 108);
+      const next = Math.max(100, Math.min(240, Math.round(cur + (ev.deltaY < 0 ? 8 : -8))));
+      updateWallpaperState({ scale: next });
+    }, { passive: false });
+  }
+
+  // 60fps 丝滑缓动鼠标视差引擎（静止自动停帧零 CPU 占用；开启全屏定位或减少动效时自动暂停）
+  let pxCur = 0, pyCur = 0, pxTgt = 0, pyTgt = 0, pxRaf = 0;
+  const tickParallax = () => {
+    pxRaf = 0;
+    pxCur += (pxTgt - pxCur) * 0.10;
+    pyCur += (pyTgt - pyCur) * 0.10;
+    if (Math.abs(pxTgt - pxCur) < 0.08 && Math.abs(pyTgt - pyCur) < 0.08) {
+      pxCur = pxTgt;
+      pyCur = pyTgt;
+    } else {
+      pxRaf = requestAnimationFrame(tickParallax);
+    }
+    const root = document.documentElement;
+    root.style.setProperty('--wp-px', `${pxCur.toFixed(2)}px`);
+    root.style.setProperty('--wp-py', `${pyCur.toFixed(2)}px`);
+    // 同步在大面板镜像预览屏中呈现等比例实时视差
+    root.style.setProperty('--wp-m-px', `${(pxCur * 0.65).toFixed(2)}px`);
+    root.style.setProperty('--wp-m-py', `${(pyCur * 0.65).toFixed(2)}px`);
+  };
+  window.addEventListener('pointermove', (ev) => {
+    if (document.body.classList.contains('is-wp-fulldrag')) return;
+    if (!document.body.classList.contains('has-wallpaper') || !document.body.classList.contains('wp-backdrop-wallpaper')) return;
+    if (settings.data.reducedMotion) return;
+    const amp = Math.max(0, Math.min(56, Number(getWpState().parallax ?? 22)));
+    if (amp <= 0) return;
+    const nx = (ev.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;  // -1..1
+    const ny = (ev.clientY / Math.max(1, window.innerHeight) - 0.5) * 2; // -1..1
+    pxTgt = -nx * amp;
+    pyTgt = -ny * amp;
+    if (!pxRaf) pxRaf = requestAnimationFrame(tickParallax);
+  }, { passive: true });
+  window.addEventListener('pointerleave', () => {
+    pxTgt = 0; pyTgt = 0;
+    if (!pxRaf && (Math.abs(pxCur) > 0.1 || Math.abs(pyCur) > 0.1)) {
+      pxRaf = requestAnimationFrame(tickParallax);
+    }
+  });
+
+  // 预览框内直接按住拖拽调 X/Y 位置 + 滚轮缩放大小
+  const wpStage = $('wpPreviewStage');
+  if (wpStage) {
+    let dragging = false;
+    let sx = 0, sy = 0, baseX = 50, baseY = 50;
+    wpStage.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || !getWpState().filename) return;
+      ev.preventDefault();
+      dragging = true;
+      sx = ev.clientX;
+      sy = ev.clientY;
+      const cur = getWpState();
+      baseX = Number(cur.posX ?? 50);
+      baseY = Number(cur.posY ?? 50);
+      wpStage.setPointerCapture?.(ev.pointerId);
+    });
+    wpStage.addEventListener('pointermove', (ev) => {
+      if (!dragging) return;
+      const rect = wpStage.getBoundingClientRect();
+      const dxPct = ((ev.clientX - sx) / Math.max(120, rect.width)) * 100;
+      const dyPct = ((ev.clientY - sy) / Math.max(80, rect.height)) * 100;
+      const nextX = Math.max(0, Math.min(100, Math.round(baseX - dxPct)));
+      const nextY = Math.max(0, Math.min(100, Math.round(baseY - dyPct)));
+      updateWallpaperState({ posX: nextX, posY: nextY });
+    });
+    const endWpDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      updateWallpaperState({}, { immediatePersist: true });
+    };
+    wpStage.addEventListener('pointerup', endWpDrag);
+    wpStage.addEventListener('pointercancel', endWpDrag);
+    wpStage.addEventListener('wheel', (ev) => {
+      if (!getWpState().filename) return;
+      ev.preventDefault();
+      const cur = Number(getWpState().scale || 100);
+      const next = Math.max(100, Math.min(240, Math.round(cur + (ev.deltaY < 0 ? 8 : -8))));
+      updateWallpaperState({ scale: next });
+    }, { passive: false });
+  }
+  applyWallpaperToDom(getWpState());
+
+  // 12. 内置 MCP Server 接入卡片（实时端点 / Token 配置 / 一键复制 JSON / 自检 tools/list）
+  const getMcpState = () => ({
+    enabled: true,
+    requireToken: false,
+    token: '',
+    ...(settings.data.mcp || {}),
+  });
+  const buildMcpConfigJson = (cfg) => {
+    const endpoint = `${window.location.origin}/mcp`;
+    const serverEntry = { url: endpoint };
+    if (cfg.requireToken && cfg.token) {
+      serverEntry.headers = { Authorization: `Bearer ${cfg.token}` };
+    }
+    return JSON.stringify({ mcpServers: { 'layercraft-studio': serverEntry } }, null, 2);
+  };
+  const syncMcpSettingsUI = () => {
+    const cfg = getMcpState();
+    const endpoint = `${window.location.origin}/mcp`;
+    if ($('setMcpEnabled')) $('setMcpEnabled').checked = cfg.enabled !== false;
+    if ($('setMcpEndpointText')) $('setMcpEndpointText').textContent = endpoint;
+    if ($('setMcpRequireToken')) $('setMcpRequireToken').checked = !!cfg.requireToken;
+    if ($('setMcpTokenInput') && document.activeElement !== $('setMcpTokenInput')) {
+      $('setMcpTokenInput').value = cfg.token || '';
+    }
+    if ($('setMcpConfigPreview')) $('setMcpConfigPreview').textContent = buildMcpConfigJson(cfg);
+  };
+  const saveMcpPatch = async (patch) => {
+    const next = { ...getMcpState(), ...(patch || {}) };
+    await settings.update({ mcp: next });
+    syncMcpSettingsUI();
+  };
+  $('setMcpEnabled')?.addEventListener('change', (e) => {
+    saveMcpPatch({ enabled: !!e.target.checked });
+    showToast(e.target.checked ? '已启用内置 MCP Server' : '已关闭内置 MCP Server');
+  });
+  $('setMcpRequireToken')?.addEventListener('change', (e) => {
+    saveMcpPatch({ requireToken: !!e.target.checked });
+  });
+  $('setMcpTokenInput')?.addEventListener('change', (e) => {
+    saveMcpPatch({ token: e.target.value.trim() });
+  });
+  $('btnGenMcpToken')?.addEventListener('click', () => {
+    const rand = Array.from(crypto.getRandomValues(new Uint8Array(16)))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const tok = `lc_mcp_${rand}`;
+    if ($('setMcpTokenInput')) $('setMcpTokenInput').value = tok;
+    saveMcpPatch({ requireToken: true, token: tok });
+    showToast('已生成新的 MCP Bearer Token 并开启鉴权');
+  });
+  $('btnCopyMcpUrl')?.addEventListener('click', async () => {
+    const url = `${window.location.origin}/mcp`;
+    try { await navigator.clipboard.writeText(url); showToast(`已复制 MCP 地址：${url}`); } catch (e) { showToast(url); }
+  });
+  $('btnCopyMcpJson')?.addEventListener('click', async () => {
+    const txt = buildMcpConfigJson(getMcpState());
+    try { await navigator.clipboard.writeText(txt); showToast('已复制 mcpServers JSON，可直接粘贴进 Cursor / Claude Code / Antigravity'); } catch (e) { showToast('复制失败，请手动选中上方 JSON'); }
+  });
+  $('btnTestMcpServer')?.addEventListener('click', async () => {
+    const out = $('mcpTestResult');
+    if (out) out.textContent = '正在向 /mcp 发送 JSON-RPC tools/list...';
+    const cfg = getMcpState();
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.requireToken && cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+    try {
+      const r = await fetch('/mcp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      const data = await r.json();
+      if (!r.ok || data.error) throw new Error(data.error?.message || `HTTP ${r.status}`);
+      const cnt = data.result?.tools?.length || 0;
+      if (out) out.textContent = `✓ MCP 正常在线 · 已暴露 ${cnt} 个 Agent 工具`;
+      showToast(`内置 MCP 自检通过（${cnt} 个工具就绪）`);
+    } catch (err) {
+      if (out) out.textContent = `✕ 检测失败：${err.message}`;
+    }
+  });
+  syncMcpSettingsUI();
+
+  // 初始化恢复上次工作区与模块化布局
+  applyWorkspaceModules(getWsModules(), { persist: false });
   const savedWs = normalizeWorkspaceId(settings.data.workspaceMode || 'work');
   applyWorkspaceMode(savedWs, { persist: false, silent: true });
 }

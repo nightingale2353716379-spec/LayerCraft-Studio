@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="static/img/logo.png" width="96" height="96" alt="LayerCraft Studio Logo" />
+  <img src="static/img/logo.png" width="136" height="136" alt="LayerCraft Studio Logo" />
 </p>
 
 <h1 align="center">LayerCraft Studio</h1>
@@ -63,25 +63,27 @@
 - **3 大进阶查错视图**：**微动穿帮巡检（Live Shake）**、**相邻层重复纹理透视镜**、**3D 景深爆炸展开视图**（拖拽 360° 审视 Z 序并联动 3D 剥洋葱）；
 - **像素级自动找茬扫描 + 交付前 4 步全检向导**。
 
-### 5. 阶段三：特效层 60fps 动效工坊 + 透明序列帧导出
-- 支持为蝴蝶、白羽/花瓣、掌心光团、丁达尔圣光等前景特效层开启 60fps 循环动画实时预览；
-- 一键导出 **原生 RGBA 透明 PNG 序列帧 ZIP** 或 **带 Alpha 通道的 VP9 WebM 视频**，直接拖进 AE / Spine / Wallpaper Engine 与人物 PSD 合成。
+### 5. 阶段三：真 Spine 4.2 绑骨工坊（早期测试）+ AI 特效视频抠透明 → AE 工坊
+- **独立全屏「真 Spine 4.2 绑骨工坊」（0 Token 纯本地）**：支持 `V` 选择/框选（`Ctrl` 多选 / `Shift` 选整链）、`C` 常规长骨、`B` 递减飘带物理链（第 1 根锚定不动 → 发梢逐节递减、错帧物理摆动）、`E` 补偿改起点、`W` 轮廓网格与彩色饼图权重刷 + 边缘焊接、`R` 拽骨与 2-Bone IK 测试、`Ctrl+Z / Ctrl+Y` 60 步撤销重做，以及剥洋葱逐层自动建骨演示；支持 1:1 导出标准 **Spine 4.2.40** 可编辑骨架包 ZIP（含 `bones` / `ik` / `physics` / 加权 `mesh`）；
+- **AI 透明特效视频抠像 → AE 合成工坊（0 Token 纯本地）**：支持一键导出纯黑底 / 纯绿幕 1080p 参考图给任意 AI 视频工具，拖回生成的特效视频后本地通过 FFmpeg + NumPy 做 **黑底发光反预乘（零黑边）** 或 **绿/蓝幕色度抠像 + 去溢色** 与首尾无缝循环，叠在角色画布实时验收，一键导出 **AE 透明 PNG 序列帧 ZIP**、**AE 原生 ProRes 4444 (`.mov`, 12-bit Alpha)** 或 **Alpha WebM**；
+- 同步保留内置 60fps 前景特效预览与透明序列帧导出。
 
 ### 6. 内置安全只读多模态「💬 AI 助手」侧栏
 - 支持在精修阶段随时点开右侧对话抽屉，发文字、上传/粘贴 (`Ctrl+V`) 参考截图、勾选自动附带「当前层」或「原画」与自配视觉模型沟通拆图与修图建议；
 - 严格安全沙箱边界：仅读取当前工程只读上下文并限制 7 项白名单工程快捷动作，绝无修改工作台源码或执行本机命令的权限。
 
-### 7. 标准 PSD 往返导入导出 & 离线 REST API v1
+### 7. 标准 PSD 往返导入导出、模块化工作区 & 内置 MCP Server
 - 导出带真实嵌套文件夹、混合模式、紧包围盒 PackBits RLE 压缩的标准 `.psd`，或打包全部透明 PNG 为 `.zip`；
 - 支持导入已有 `.psd` 保留文件夹结构与混合模式继续细拆、抗锯齿与质检；
-- 内置离线 OpenAPI 3.1 文档（`/api/v1/docs`）与 SSE 实时事件流，方便对接外部脚本或 ComfyUI 工作流。
+- 支持 **PS / SAI 模块化工作区自定义布局预设** 与 **主页自定义壁纸毛玻璃工坊**（60fps 鼠标视差 + 自适应字色对比度）；
+- 内置离线 OpenAPI 3.1 文档（`/api/v1/docs`）、SSE 实时事件流与标准 **Streamable HTTP MCP Server（`POST /mcp`，12 项原生工具）**，可直接供外部 Agent / ComfyUI 协同调用。
 
 ---
 
 ## 快速启动（两种方式，推荐免环境独立版）
 
 ### 方式一：Windows 免 Python 绿色独立版（最推荐，原生单窗口直接打开）
-1. 前往右侧 **[Releases](https://github.com/nightingale2353716379-spec/LayerCraft-Studio/releases)** 下载最新版 **`LayerCraft_Studio_v0.2.4-beta_Win64_Portable.zip`** 并解压；
+1. 前往右侧 **[Releases](https://github.com/nightingale2353716379-spec/LayerCraft-Studio/releases)** 下载最新版 **`LayerCraft_Studio_v0.2.5-beta_Win64_Portable.zip`** 并解压；
 2. **无需安装 Python、无需联网配环境**，直接双击 **`LayerCraftStudio.exe`**，2 秒弹出原生单窗口工作台即用；
 3. 后续有新版本时软件顶部会自动滑出非打扰更新横幅，支持国内加速线路一键应用内热更新，自动保留你的全部工程、暂存盘路径和加密 API 配置。
 

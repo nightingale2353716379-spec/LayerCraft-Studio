@@ -62,9 +62,9 @@ def _read_app_version_fast() -> str:
     """免重型依赖极速读取版本号，避免窗口创建前卡黑屏。"""
     try:
         import api_v1
-        return str(getattr(api_v1, "APP_VERSION", "0.2.4-beta"))
+        return str(getattr(api_v1, "APP_VERSION", "0.2.5-beta"))
     except Exception:
-        return "0.2.4-beta"
+        return "0.2.5-beta"
 
 
 def _load_logo_data_uri() -> str:
@@ -86,7 +86,7 @@ def _build_splash_html(version: str) -> str:
     logo_uri = _load_logo_data_uri()
     logo_tag = (
         f'<img src="{logo_uri}" alt="LayerCraft Studio" '
-        'style="width:68px;height:68px;border-radius:16px;box-shadow:0 10px 30px rgba(62,163,125,0.28);border:1px solid rgba(255,255,255,0.12);" />'
+        'style="width:84px;height:84px;border-radius:19px;box-shadow:0 10px 30px rgba(56,189,248,0.30);" />'
         if logo_uri
         else '<div style="width:68px;height:68px;border-radius:16px;background:linear-gradient(135deg,#3ea37d,#1e7e57);display:grid;place-items:center;font-size:28px;font-weight:800;color:#fff;box-shadow:0 10px 30px rgba(62,163,125,0.3);">L</div>'
     )

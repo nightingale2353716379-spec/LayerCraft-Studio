@@ -278,12 +278,35 @@ export const store = {
     pausedTimeSec: 0,
     roleOverrides: {},                // { [layerId]: 'back_hair' | 'body' | 'head' | ... }
     customPivots: {},                 // { [layerId]: { x: 0..1, y: 0..1 } } 鼠标拖拽自定义发根/关节支点
+    userRig: { layers: {} },          // 剥洋葱自动/手动绑骨持久数据：{ layers: { [lid]: { part, parentBone, chains, skip } } }
     customTracks: {},                 // { [perfKey]: { duration, beats, tracks } }
     mouseTargetX: 0,
     mouseTargetY: 0,
     mouseCurX: 0,
     mouseCurY: 0,
   },
+
+  // 剥洋葱逐层独显绑骨工作台状态（自动播片 + 手动拉骨 + 解剖父子级确认）
+  onionRig: {
+    active: false,
+    autoPlaying: false,
+    queue: [],
+    index: 0,
+    currentLayerId: null,
+    anchors: null,
+    showGhost: true,
+    showOtherBones: true,
+    showParentLinks: false,
+    draftPoints: [],
+    brushStroke: [],
+    hoveredJoint: null,
+  },
+
+  // 真 Spine 4.2 绑骨工坊持久数据（常规骨 / 递减飘带物理链 / 2-Bone IK / 轮廓网格与饼图权重）
+  spineRig: null,
+
+  // AI 透明特效视频抠像工坊（导入 AI 特效视频 → 0 Token 本地抠透明 → 画布叠加预览 → 导出 AE ProRes 4444 / PNG 序列）
+  fxAlphaClips: {}, // { [layerId]: { jobId, previewUrl, pngZipUrl, proresUrl, webmUrl, mode, blend, opacity, enabled, fps, frames } }
 
   // 状态快照（用于增量对比更新提醒）
   prevSnap: {},
@@ -322,6 +345,58 @@ export function savePenPathHistory(projectId = store.projectId) {
   try {
     const list = Array.isArray(store.penPathHistory) ? store.penPathHistory.slice(0, 40) : [];
     localStorage.setItem(`lc_studio_v2_${projectId}_pen_paths`, JSON.stringify(list));
+  } catch (e) {}
+}
+
+export function loadUserRigMemory(projectId = store.projectId) {
+  if (!projectId) {
+    store.charAnim.userRig = { layers: {} };
+    return store.charAnim.userRig;
+  }
+  try {
+    const raw = localStorage.getItem(`lc_studio_v2_${projectId}_user_rig`);
+    const obj = raw ? JSON.parse(raw) : null;
+    if (obj && typeof obj === 'object' && obj.layers && typeof obj.layers === 'object') {
+      store.charAnim.userRig = obj;
+      return obj;
+    }
+  } catch (e) {}
+  store.charAnim.userRig = { layers: {} };
+  return store.charAnim.userRig;
+}
+
+export function saveUserRigMemory(projectId = store.projectId) {
+  if (!projectId) return;
+  try {
+    localStorage.setItem(`lc_studio_v2_${projectId}_user_rig`, JSON.stringify(store.charAnim.userRig || { layers: {} }));
+  } catch (e) {}
+}
+
+export function loadSpineRigMemory(projectId = store.projectId) {
+  if (!projectId) {
+    store.spineRig = null;
+    return null;
+  }
+  try {
+    const raw = localStorage.getItem(`lc_studio_v2_${projectId}_spine_rig`);
+    const obj = raw ? JSON.parse(raw) : null;
+    if (obj && typeof obj === 'object' && Array.isArray(obj.bones) && obj.bones.length) {
+      store.spineRig = obj;
+      return obj;
+    }
+  } catch (e) {}
+  store.spineRig = null;
+  return null;
+}
+
+export function saveSpineRigMemory(projectId = store.projectId) {
+  if (!projectId) return;
+  try {
+    if (!store.spineRig || !Array.isArray(store.spineRig.bones) || store.spineRig.bones.length <= 1 && !Object.keys(store.spineRig.slots || {}).length) {
+      localStorage.removeItem(`lc_studio_v2_${projectId}_spine_rig`);
+      return;
+    }
+    localStorage.setItem(`lc_studio_v2_${projectId}_spine_rig`, JSON.stringify(store.spineRig));
   } catch (e) {}
 }
 

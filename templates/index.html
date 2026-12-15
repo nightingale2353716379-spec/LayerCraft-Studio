@@ -4,17 +4,22 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
-  <link rel="icon" type="image/png" href="/static/img/logo.png?v=4.0" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=8.3" />
+  <link rel="icon" type="image/png" href="/static/img/logo.png?v=5.0" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=9.5" />
 </head>
 <body data-theme="dark" data-layout="ps" data-font-scale="md" data-ws="work">
+  <!-- 自定义壁纸底层（支持自由缩放、拖拽定位与毛玻璃压暗遮罩，绝不影响画布精准审色） -->
+  <div id="customWallpaperLayer" class="custom-wallpaper-layer" aria-hidden="true">
+    <div id="customWallpaperImg" class="custom-wallpaper-img"></div>
+    <div class="custom-wallpaper-dim"></div>
+  </div>
   <!-- 首帧无缝启动加载界面（纯内联样式零闪烁，承接桌面启动器直至主页/画布完全渲染就绪后平滑淡出） -->
   <div id="bootSplash" style="position:fixed;inset:0;z-index:9999;background:#12151b;background-image:radial-gradient(ellipse 65% 55% at 50% 40%,rgba(62,163,125,0.14),transparent 65%);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#eef1f6;user-select:none;transition:opacity 0.28s ease;">
     <div style="display:flex;flex-direction:column;align-items:center;gap:14px;padding:28px 36px;text-align:center;">
-      <img src="/static/img/logo.png?v=4.0" alt="LayerCraft Studio" style="width:68px;height:68px;border-radius:16px;box-shadow:0 10px 30px rgba(62,163,125,0.28);border:1px solid rgba(255,255,255,0.12);" />
+      <img src="/static/img/logo.png?v=5.0" alt="LayerCraft Studio" style="width:84px;height:84px;border-radius:19px;box-shadow:0 10px 30px rgba(56,189,248,0.30);" />
       <div style="display:flex;align-items:center;gap:8px;">
         <span style="font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#f8fafc;">LayerCraft Studio</span>
-        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(62,163,125,0.18);color:#6ee7b7;border:1px solid rgba(62,163,125,0.38);">v0.2.4-beta</span>
+        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,0.18);color:#7dd3fc;border:1px solid rgba(56,189,248,0.38);">v0.2.5-beta</span>
       </div>
       <div style="font-size:12.5px;color:#8c96a8;margin-top:-6px;">4K / 5K 二次元商业级拆图、精修与特效工坊</div>
       <div style="width:248px;height:4px;border-radius:999px;margin-top:8px;background:rgba(255,255,255,0.08);overflow:hidden;">
@@ -167,6 +172,10 @@
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span>导出</span>
       </button>
+      <button id="btnWorkspaceLayout" type="button" class="btn ut-mini-btn ut-editor-only" data-tip-title="PS 式模块化工作区与预设" data-tip-desc="自由控制工具箱、视口条、图层侧栏、导航器与状态栏的显隐、左右停靠与宽度，并保存为自定义预设">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+        <span id="topWsLayoutLabel" class="ut-btn-txt">布局</span>
+      </button>
       <button id="btnFeatureTour" type="button" class="btn ut-mini-btn ut-tour-btn ut-editor-only" data-tip-title="功能位置导览" data-tip-desc="15 秒聚光灯带你认清：撤销/历史/存档、画布精度切换、钢笔取色与路径历史都在哪">
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         <span class="ut-btn-txt">导览</span>
@@ -200,6 +209,10 @@
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
           <span>交付前全检</span>
         </button>
+        <button id="btnHomeWallpaper" class="home-nav-item">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <span>壁纸与毛玻璃</span>
+        </button>
         <button id="btnHomeSettings" class="home-nav-item">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9"/></svg>
           <span>设置</span>
@@ -208,18 +221,27 @@
     </aside>
 
     <div class="home-main">
-      <!-- Photoshop 2026 风格居中核心指令台（拖拽上传原图/PSD + 一键拆层 + 新手引导） -->
-      <div class="home-hero ps-hero-wrap">
-        <div class="ps-hero-topbar">
-          <div style="display:flex;align-items:center;gap:10px">
-            <img src="/static/img/logo.png?v=3.8" alt="LayerCraft Studio" width="32" height="32" style="border-radius:8px" />
-            <span class="hint-text" style="font-weight:600">LayerCraft Studio</span>
+      <div id="homeDefaultPane">
+      <!-- 全新升级 Studio 级主页 Hero 门户 + 核心指令台 -->
+      <div class="home-hero ps-hero-wrap home-studio-hero">
+        <div class="hsh-top">
+          <div class="hsh-brand">
+            <div class="hsh-logo-wrap">
+              <img src="/static/img/logo.png?v=5.0" alt="LayerCraft Studio" width="60" height="60" />
+            </div>
+            <div class="hsh-brand-meta">
+              <div class="hsh-title-row">
+                <h1 class="ps-hero-title hsh-title">LayerCraft Studio</h1>
+                <span class="hsh-ver-badge">v0.2.5-beta</span>
+              </div>
+              <p class="hsh-sub">原画前置扩图超分 · 精拆补洞 · 1:1 质感核对 · 3D 展开与微动验收</p>
+            </div>
           </div>
-          <h1 class="ps-hero-title">欢迎使用 LayerCraft Studio</h1>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <button id="btnHomeReturnTop" class="btn primary-soft" style="height:34px;padding:0 13px;font-size:13px">进入当前画布 →</button>
-            <button id="btnHomeSetupWizard" class="btn" style="height:34px;padding:0 13px;font-size:13px">✨ 初始化设置引导</button>
-            <button id="btnHomeWatchFullVideo" class="btn" style="height:34px;padding:0 13px;font-size:13px">🎬 全功能宣传片</button>
+          <div class="hsh-actions">
+            <button id="btnHomeReturnTop" class="btn primary-soft hsh-act-btn">进入当前画布 →</button>
+            <button id="btnHomeWallpaperTop" class="btn hsh-act-btn" title="上传自定义背景壁纸，自由调节位置、大小与毛玻璃模糊度">🖼️ 壁纸装扮</button>
+            <button id="btnHomeSetupWizard" class="btn hsh-act-btn">✨ 初始化引导</button>
+            <button id="btnHomeWatchFullVideo" class="btn hsh-act-btn">🎬 全功能宣传片</button>
           </div>
         </div>
 
@@ -254,54 +276,60 @@
         </div>
       </div>
 
-      <!-- 4 张真实自动播放小视频功能演示卡片（置顶展示，打开主页一眼看懂核心能力） -->
-      <div class="home-section-head" style="margin-top:16px">
-        <h2>特色功能 · 真实小视频演示</h2>
-        <span class="hint-text">全部为真实 5K 实测录屏 · 点击放大播放并一键进入对应功能实战</span>
+      <!-- 4 张核心精选演示小视频（全部基于《流萤末光》实机录制）+ 一键进入更多功能演示视频库 -->
+      <div class="home-section-head home-demo-head" style="margin-top:18px">
+        <div class="home-sec-left">
+          <h2>核心功能 · 《流萤末光》实机演示</h2>
+          <span class="hint-text">点击卡片放大播放并一键进入对应功能</span>
+        </div>
+        <button id="btnOpenVideoGallery" type="button" class="btn primary-soft home-more-videos-btn">
+          <span>🎬 查看更多功能演示 (8个)</span>
+          <span>→</span>
+        </button>
       </div>
       <div class="home-guide-grid">
         <div class="guide-card" data-guide-id="peel" role="button" tabindex="0">
           <div class="guide-thumb">
-            <video src="/static/guides/demo_peel.mp4" autoplay loop muted playsinline></video>
+            <video src="/static/guides/demo_peel.mp4?v=3" autoplay loop muted playsinline></video>
             <span class="gt-play">▶ 放大演示</span>
             <span class="gt-badge">3D 展开 & 剥洋葱</span>
           </div>
           <div class="guide-meta">
             <strong>1. 3D 景深爆炸展开 & 反向剥洋葱</strong>
-            <span>拖拽 360° 透视全部图层 Z 序层次，联动 3D 剥洋葱一眼查清遮挡补全</span>
+            <span>自由拖拽 360° 透视全部图层 Z 序层次，联动剥洋葱查遮挡补洞</span>
           </div>
         </div>
         <div class="guide-card" data-guide-id="pen" role="button" tabindex="0">
           <div class="guide-thumb">
-            <video src="/static/guides/demo_wipe_pen.mp4" autoplay loop muted playsinline></video>
+            <video src="/static/guides/demo_wipe_pen.mp4?v=3" autoplay loop muted playsinline></video>
             <span class="gt-play">▶ 放大演示</span>
-            <span class="gt-badge">精修工具箱</span>
+            <span class="gt-badge">钢笔 & 精修</span>
           </div>
           <div class="guide-meta">
-            <strong>2. PS 钢笔 / 橡皮 / 原画刷回笔 / 实时调色</strong>
-            <span>贝塞尔钢笔 22ms 自动补洞、原画无损刷回、仿制图章补图与全工具 Ctrl+Z</span>
+            <strong>2. PS 钢笔补洞 / 路径历史 / 原画无损刷回</strong>
+            <span>贝塞尔钢笔自定义取色与路径历史、原画无损刷回笔、仿制图章与实时调色</span>
           </div>
         </div>
         <div class="guide-card" data-guide-id="qc" role="button" tabindex="0">
           <div class="guide-thumb">
-            <video src="/static/guides/demo_qc_shake.mp4" autoplay loop muted playsinline></video>
+            <video src="/static/guides/demo_qc_shake.mp4?v=3" autoplay loop muted playsinline></video>
             <span class="gt-play">▶ 放大演示</span>
-            <span class="gt-badge">质检与验收</span>
+            <span class="gt-badge">1:1 核对 & 找茬</span>
           </div>
           <div class="guide-meta">
-            <strong>3. 并排原画比对 / 微动穿帮 / 重叠镜 / 验收</strong>
-            <span>同步准星原画核对、三底快闪 (G)、微动巡检、重复纹理热力图与 4 步全检</span>
+            <strong>3. 1:1 并排原画 / 自动找茬 / 多底色切换</strong>
+            <span>同步准星原画核对纹理、SAI2 多色背景查白边、重叠镜与一键找茬进度条</span>
           </div>
         </div>
         <div class="guide-card" data-guide-id="fx" role="button" tabindex="0">
           <div class="guide-thumb">
-            <video src="/static/guides/demo_fx_full.mp4" autoplay loop muted playsinline></video>
+            <video src="/static/guides/demo_fx_full.mp4?v=3" autoplay loop muted playsinline></video>
             <span class="gt-play">▶ 放大演示</span>
-            <span class="gt-badge">特效序列帧</span>
+            <span class="gt-badge">动效 & 序列帧</span>
           </div>
           <div class="guide-meta">
-            <strong>4. 特效层 60fps 动效 + 透明序列帧导出</strong>
-            <span>静态人物导 PSD，蝴蝶/白羽/掌心晶光实时预览并一键导 RGBA 序列帧 & WebM</span>
+            <strong>4. 前景粒子特效 + 早期微动穿帮预览</strong>
+            <span>蝴蝶/白羽/圣光导透明序列帧，配合轻量微动提前测漏底穿帮</span>
           </div>
         </div>
       </div>
@@ -311,6 +339,168 @@
         <span id="homeProjectCount" class="hint-text">共 0 个工程 · 悬停卡片可重命名 / 打开目录 / 删除</span>
       </div>
       <div id="homeProjectsGrid" class="home-grid"></div>
+      </div>
+
+      <!-- 专属大面板：壁纸与毛玻璃工坊（大尺寸主页实时镜像预览 + 舒展无拥挤全参数调节台） -->
+      <div id="homeWallpaperStudio" class="home-wp-studio" hidden>
+        <div class="hws-header">
+          <div>
+            <h2 style="margin:0;font-size:19px">壁纸与毛玻璃工坊</h2>
+            <p class="hint-text" style="margin:4px 0 0;font-size:12.5px">左侧就是主页实时等比效果：直接拖壁纸调位置、滚轮缩放、晃鼠标看视差；右侧参数舒展平铺，无需关闭面板反复切看</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <label class="wp-studio-enable">
+              <input id="wpEnableToggle" type="checkbox" />
+              <span>启用壁纸毛玻璃</span>
+            </label>
+            <button id="btnWpBackHome" type="button" class="btn primary-soft">← 返回主页工程</button>
+          </div>
+        </div>
+
+        <!-- 上方超大通栏：100% 满宽主页实时镜像预览屏（面积翻倍，细节一目了然） -->
+        <div class="hws-hero-preview-wrap">
+          <div id="wpPreviewStage" class="hws-mirror-stage hws-mirror-giant" title="按住左键拖拽壁纸位置 · 滚轮缩放大小 · 轻移鼠标实时体验视差">
+            <div id="wpPreviewImg" class="hws-mirror-bg"></div>
+            <div id="wpPreviewDim" class="hws-mirror-dim"></div>
+            <div id="wpPreviewGlass" class="hws-mock-home">
+              <div class="hmh-topbar">
+                <div class="hmh-dots"><i></i><i></i><i></i></div>
+                <div class="hmh-pill-title">LayerCraft Studio · 主页实时预览</div>
+                <div class="hmh-status-dot"></div>
+              </div>
+              <div class="hmh-body">
+                <div class="hmh-side">
+                  <div class="hmh-cta-btn">+ 新建原图工程</div>
+                  <div class="hmh-side-btn">导入已有 PSD</div>
+                  <div class="hmh-side-btn">打开 .lcproj</div>
+                  <div class="hmh-side-nav active">全部工程</div>
+                  <div class="hmh-side-nav">PSD 导入工程</div>
+                  <div class="hmh-side-nav">壁纸与毛玻璃</div>
+                  <div class="hmh-side-nav">设置</div>
+                </div>
+                <div class="hmh-main">
+                  <div class="hmh-hero">
+                    <div class="hmh-hero-top">
+                      <img src="/static/img/logo.png?v=5.0" alt="" class="hmh-logo" />
+                      <div class="hmh-hero-txt">
+                        <strong>LayerCraft Studio</strong>
+                        <span>原画前置扩图超分 · 精拆补洞 · 1:1 质感核对 · 3D 展开与微动验收</span>
+                      </div>
+                      <div class="hmh-hero-btns">
+                        <i class="hmh-chip primary">进入画布 →</i>
+                        <i class="hmh-chip">壁纸装扮</i>
+                        <i class="hmh-chip">全功能宣传片</i>
+                      </div>
+                    </div>
+                    <div class="hmh-cmd">
+                      <div class="hmh-drop">上传原画图片</div>
+                      <div class="hmh-input">输入工程名称，支持拖拽 PNG / JPG / WebP / PSD...</div>
+                    </div>
+                  </div>
+                  <div class="hmh-sec-title">核心功能 · 《流萤末光》实机演示</div>
+                  <div class="hmh-cards">
+                    <div class="hmh-card"><div class="hmh-card-th"></div><span>1. 3D 景深展开 & 剥洋葱</span></div>
+                    <div class="hmh-card"><div class="hmh-card-th"></div><span>2. 钢笔补洞 & 路径历史</span></div>
+                    <div class="hmh-card"><div class="hmh-card-th"></div><span>3. 1:1 并排原画 & 找茬</span></div>
+                    <div class="hmh-card"><div class="hmh-card-th"></div><span>4. 粒子特效 & 序列帧</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div id="wpPreviewEmpty" class="wp-preview-empty">尚未设置壁纸<br/>点击下方「选择本地壁纸」或「当前原画」即可实时预览</div>
+            <div class="hws-stage-hud">
+              <span>🖱️ 在大预览框内按住拖动壁纸位置 · 滚轮缩放大小 · 轻移鼠标看视差</span>
+              <strong id="wpStageReadout" class="mono-val">108% · X 50% · Y 50%</strong>
+            </div>
+          </div>
+
+          <div class="hws-action-bar">
+            <label class="btn primary hws-act" style="cursor:pointer">
+              📂 换本地壁纸
+              <input id="wpFileInput" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+            </label>
+            <button id="btnWpUseCurrentOrig" type="button" class="btn primary-soft hws-act">✨ 用当前工程原画</button>
+            <button id="btnWpFullDrag" type="button" class="btn hws-act">🎯 全屏直拖定位</button>
+            <button id="btnWpResetTransform" type="button" class="btn hws-act">复位默认</button>
+            <button id="btnWpClear" type="button" class="btn bad-btn hws-act">清除壁纸</button>
+          </div>
+        </div>
+
+        <!-- 下方通栏横排控制台（左右均衡，所有参数一屏整齐铺开） -->
+        <div class="hws-controls-dock">
+          <div class="hws-card">
+            <div class="hws-card-title">一键风格预设</div>
+            <div class="hws-preset-grid">
+              <button type="button" class="hws-preset-btn" data-wp-preset="glow"><strong>✨ 通透微光</strong><span>轻柔模糊 · 保留壁纸质感</span></button>
+              <button type="button" class="hws-preset-btn" data-wp-preset="darkroom"><strong>🌙 沉浸暗房</strong><span>深邃压暗 · 护眼高对比</span></button>
+              <button type="button" class="hws-preset-btn" data-wp-preset="frost"><strong>☁️ 清透白纱</strong><span>明亮柔白 · 浅色毛玻璃</span></button>
+              <button type="button" class="hws-preset-btn" data-wp-preset="canvas"><strong>🎨 透出画布</strong><span>主页直接透出当前工程</span></button>
+            </div>
+          </div>
+
+          <div class="hws-card">
+            <div class="hws-card-title">显示模式与自适应字体</div>
+            <div class="hws-opt-list">
+              <div class="hws-opt-row">
+                <span class="hws-opt-lbl">玻璃透底</span>
+                <div class="wsl-seg">
+                  <button id="wpBackdropWallpaper" type="button" class="wsl-seg-btn active">自定义壁纸</button>
+                  <button id="wpBackdropWorkspace" type="button" class="wsl-seg-btn">工程画布</button>
+                </div>
+              </div>
+              <div class="hws-opt-row">
+                <span class="hws-opt-lbl">生效范围</span>
+                <div class="wsl-seg">
+                  <button id="wpScopeHome" type="button" class="wsl-seg-btn">仅主页</button>
+                  <button id="wpScopeGlobal" type="button" class="wsl-seg-btn active">主页 + 全局</button>
+                </div>
+              </div>
+              <div class="hws-opt-row">
+                <span id="wpToneLabel" class="hws-opt-lbl">字体配色</span>
+                <div class="wsl-seg">
+                  <button id="wpToneAuto" type="button" class="wsl-seg-btn active">自动</button>
+                  <button id="wpToneLightText" type="button" class="wsl-seg-btn">亮字</button>
+                  <button id="wpToneDarkText" type="button" class="wsl-seg-btn">暗字</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hws-card hws-bottom-bar">
+            <div class="hws-card-title">画面位置、大小、视差与毛玻璃质感</div>
+            <div class="hws-sliders-full">
+              <div class="wp-slider-item">
+                <div class="wp-sl-head"><span>✨ 鼠标视差</span><strong id="wpParallaxVal" class="mono-val">22px</strong></div>
+                <input id="wpParallaxRange" type="range" min="0" max="56" step="2" value="22" />
+              </div>
+              <div class="wp-slider-item">
+                <div class="wp-sl-head"><span>壁纸缩放</span><strong id="wpScaleVal" class="mono-val">108%</strong></div>
+                <input id="wpScaleRange" type="range" min="100" max="240" step="2" value="108" />
+              </div>
+              <div class="wp-slider-item">
+                <div class="wp-sl-head"><span>水平位置 X</span><strong id="wpPosXVal" class="mono-val">50%</strong></div>
+                <input id="wpPosXRange" type="range" min="0" max="100" step="1" value="50" />
+              </div>
+              <div class="wp-slider-item">
+                <div class="wp-sl-head"><span>垂直位置 Y</span><strong id="wpPosYVal" class="mono-val">50%</strong></div>
+                <input id="wpPosYRange" type="range" min="0" max="100" step="1" value="50" />
+              </div>
+              <div class="wp-slider-item">
+                <div class="wp-sl-head"><span>毛玻璃模糊</span><strong id="wpBlurVal" class="mono-val">14px</strong></div>
+                <input id="wpBlurRange" type="range" min="0" max="36" step="1" value="14" />
+              </div>
+              <div class="wp-slider-item">
+                <div class="wp-sl-head"><span>背景压暗</span><strong id="wpDimVal" class="mono-val">50%</strong></div>
+                <input id="wpDimRange" type="range" min="15" max="88" step="1" value="50" />
+              </div>
+              <div class="wp-slider-item hws-sl-span2">
+                <div class="wp-sl-head"><span>面板毛玻璃浓度（越低越通透，越高文字越醒目）</span><strong id="wpPanelOpacityVal" class="mono-val">74%</strong></div>
+                <input id="wpPanelOpacityRange" type="range" min="42" max="95" step="1" value="74" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -410,6 +600,25 @@
 
         <!-- 子页签 1：Zero-SDK WebGL2 Live2D 实时互动 + 4×4 贝塞尔连续网格 + 二阶弹簧物理 -->
         <div id="animPaneChar" class="anim-subpane">
+          <!-- 核心高频入口置顶：真 Spine 4.2 绑骨工坊（0 Token 纯本地 · 常规骨/递减飘带物理链/IK/饼图权重） -->
+          <div class="ic-card-block onion-rig-hero-card">
+            <div class="ic-block-title" style="display:flex;align-items:center;justify-content:space-between">
+              <span>🦴 真 Spine 4.2 绑骨工坊</span>
+              <span class="ors-zero-badge">0 Token</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:6px">
+              <button id="btnOnionAutoRig" type="button" class="sc-hero-btn primary" style="padding:8px 10px" title="打开独立全屏 Spine 绑骨工坊，按剥洋葱顺序慢速逐层演示生成常规骨、递减飘带物理链与轮廓网格，可随时半路接管修改">
+                <strong>✨ 剥洋葱自动建骨演示</strong>
+                <small>全屏逐层长骨 + 递减飘带链 · 随时接管精修</small>
+              </button>
+              <div style="display:flex;gap:6px">
+                <button id="btnOnionManualRig" type="button" class="ic-act-btn" style="flex:1;height:32px;font-size:12px;white-space:nowrap" title="打开独立全屏 Spine 绑骨工坊：C 常规骨 · B 递减飘带 · E 补偿改起点 · W 饼图权重 · R 拽骨/IK">🦴 手动专业绑骨</button>
+                <button id="btnOnionClearAllSide" type="button" class="ic-act-btn" style="height:32px;padding:0 10px;font-size:12px;white-space:nowrap" title="一键清空当前工程全部自定义骨骼、网格与 IK">🗑️ 清空</button>
+              </div>
+            </div>
+            <div id="onionRigSavedTag" class="hint-text" style="font-size:11px;margin:0">0 Token 纯本地 · 支持常规长骨/2-Bone IK/递减飘带物理链/饼图权重</div>
+          </div>
+
           <div class="ic-card-block">
             <div class="ic-block-title">Live2D 实时互动（WebGL2 连续网格）</div>
             <button id="btnCharAnimToggle" type="button" class="sc-hero-btn primary">
@@ -456,7 +665,7 @@
           </div>
 
           <div class="ic-card-block">
-            <div class="ic-block-title">网格线框 · 红蓝骨架 · 支点拖拽</div>
+            <div class="ic-block-title">网格线框 · Spine 骨架 · 支点拖拽</div>
             <div class="ic-dual-row">
               <button id="btnCharShowWireframe" type="button" class="ic-act-btn" title="显示 WebGL2 4×4 贝塞尔连续变形三角网格线框 (W)">🕸️ 网格线框</button>
               <button id="btnCharShowRig" type="button" class="ic-act-btn" title="显示红色刚性骨骼 + 蓝色物理弹簧链，可直接鼠标拖拽白圈支点调整发根位置">🔴🔵 红蓝骨架</button>
@@ -500,8 +709,9 @@
               <option value="eye_iris">眼珠/瞳孔（Live2D 眼神跟踪）</option>
               <option value="eye_sclera">眼白（跟随眨眼开合）</option>
               <option value="eye_combo">眉眼合层（局部网格眨眼）</option>
-              <option value="body">躯干/服饰（主骨架呼吸）</option>
-              <option value="body_acc">胸饰/吊坠（跟随躯干微摆）</option>
+              <option value="body">躯干/主身（主骨架呼吸）</option>
+              <option value="body_cloth">礼服/裙摆/斗篷（上身焊死·下摆微动）</option>
+              <option value="body_acc">飘带/丝带/吊坠（接缝焊死·末端轻摆）</option>
               <option value="hand">前景手/手指组（整体联动）</option>
               <option value="fg_fx">前景冰锥/蝴蝶/光团（轻盈悬浮）</option>
               <option value="bg_fx">背景光效/星云（柔缓不露边）</option>
@@ -512,8 +722,11 @@
           </div>
 
           <div class="ic-card-block">
-            <div class="ic-block-title">录制动态展示成片</div>
-            <button id="btnCharAnimRecord" type="button" class="ic-act-btn primary-act" style="width:100%;height:36px">录制 6s 高清 Live2D 视频 (WebM)</button>
+            <div class="ic-block-title">录制展示成片 & Spine 4.2 骨架导出</div>
+            <div style="display:flex;flex-direction:column;gap:7px">
+              <button id="btnCharAnimRecord" type="button" class="ic-act-btn primary-act" style="width:100%;height:34px">🎬 录制 6s 高清 Live2D 视频 (WebM)</button>
+              <button id="btnExportSpine42Anim" type="button" class="ic-act-btn" style="width:100%;height:34px" title="导出专业级 Spine 4.2.40 skeleton.json（含分色主干 + 多节发丝/飘带链骨 + 自动权重网格 + Physics 物理约束 + 待机/眨眼/微风动画）">🦴 导出 Spine 4.2 专业骨架包 (ZIP)</button>
+            </div>
           </div>
         </div>
 
@@ -563,6 +776,65 @@
             </div>
             <button id="btnFxExportZip" type="button" class="ic-act-btn primary-act" style="width:100%;height:36px">导出透明 PNG 序列帧 ZIP</button>
             <button id="btnFxExportWebm" type="button" class="ic-act-btn" style="width:100%;height:34px">导出透明 Alpha WebM</button>
+          </div>
+
+          <!-- AI 透明特效视频抠像 → AE 合成工坊（0 Token 纯本地 Unmultiply + 绿/蓝幕去溢色 + 无缝循环 + ProRes 4444） -->
+          <div class="ic-card-block fx-alpha-card">
+            <div class="ic-block-title" style="display:flex;align-items:center;justify-content:space-between">
+              <span>✨ AI 特效视频抠透明 → AE</span>
+              <span class="ors-zero-badge">0 Token</span>
+            </div>
+            <div class="hint-text" style="font-size:11px;line-height:1.45;margin-bottom:6px">
+              先导出纯黑/绿底参考图给 AI（即梦/可灵/MiniMax/ComfyUI）生成动态特效，再拖回视频本地零黑边抠出 Alpha，画布实时叠在角色上验收，满意一键导进 AE！
+            </div>
+            <div class="ic-dual-row" style="margin-bottom:6px">
+              <button id="btnFxExportRefBlack" type="button" class="ic-act-btn" style="font-size:11.5px" title="导出当前特效层的纯黑底 1080p PNG（适合发光/圣光/火焰/蝴蝶）">⬛ 导出黑底参考图</button>
+              <button id="btnFxExportRefGreen" type="button" class="ic-act-btn" style="font-size:11.5px" title="导出当前特效层的纯绿幕 1080p PNG（适合实心花瓣/羽毛/实体道具）">🟩 导出绿幕参考图</button>
+            </div>
+            <input id="fxAiVideoInput" type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" hidden />
+            <button id="btnFxPickAiVideo" type="button" class="sc-hero-btn accent" style="padding:7px 10px;margin-bottom:6px">
+              <strong>🎬 导入 AI 特效视频并抠透明通道</strong>
+              <small id="fxAiVideoFileName">支持 MP4 / MOV / WebM · 本地 FFmpeg + 反预乘去黑边</small>
+            </button>
+            <div class="ic-dual-row" style="margin-bottom:5px">
+              <select id="fxAlphaModeSel" class="ctrl-select" style="height:28px;font-size:11.5px" aria-label="AI视频抠像算法">
+                <option value="black_glow" selected>黑底发光反预乘 (零黑边)</option>
+                <option value="green_key">绿幕色度抠像 + 去绿溢</option>
+                <option value="blue_key">蓝幕色度抠像 + 去蓝溢</option>
+              </select>
+              <select id="fxAlphaFpsSel" class="ctrl-select" style="height:28px;font-size:11.5px" aria-label="目标帧率">
+                <option value="24" selected>24 fps</option>
+                <option value="30">30 fps</option>
+                <option value="60">60 fps</option>
+              </select>
+            </div>
+            <label class="fc-chk-row" style="font-size:11.5px;margin-bottom:6px">
+              <input id="fxLoopFadeChk" type="checkbox" checked />
+              <span>自动首尾交叉淡化（无缝循环壁纸）</span>
+            </label>
+            <div id="fxAlphaProgBox" class="prog-card" hidden style="margin-bottom:6px">
+              <div class="prog-head">
+                <span id="fxAlphaProgText">正在抠取 Alpha 通道...</span>
+                <span id="fxAlphaProgPct" class="mono-val">--</span>
+              </div>
+              <div class="prog-track"><div id="fxAlphaProgFill" class="prog-fill" style="width:45%"></div></div>
+            </div>
+            <div id="fxAlphaResultBox" class="fx-alpha-result" hidden>
+              <div class="fx-alpha-meta">
+                <span id="fxAlphaSummary">已抠出透明视频</span>
+                <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:11px">
+                  <input id="fxAlphaOverlayChk" type="checkbox" checked /> 叠画布预览
+                </label>
+              </div>
+              <video id="fxAlphaMiniPreview" class="fx-alpha-mini-vid" loop muted playsinline autoplay></video>
+              <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px">
+                <button id="btnFxDlPngZip" type="button" class="ic-act-btn primary-act" style="width:100%;height:32px;font-size:12px">📦 导出 AE 透明 PNG 序列帧 ZIP</button>
+                <div class="ic-dual-row">
+                  <button id="btnFxDlProresMov" type="button" class="ic-act-btn" style="font-size:11.5px" title="AE 原生无损带透明通道 ProRes 4444 (.mov)">🎞️ AE ProRes 4444</button>
+                  <button id="btnFxDlAlphaWebm" type="button" class="ic-act-btn" style="font-size:11.5px" title="轻量带透明通道 VP9 WebM">🌐 Alpha WebM</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -670,9 +942,10 @@
           </div>
         </div>
 
-        <!-- 统一三标签页头：图层 ｜ 属性 ｜ AI 助手 -->
+        <!-- 统一标签页头：图层 ｜ 骨骼树 ｜ 属性 ｜ AI 助手 -->
         <div id="rightStudioTabs" class="right-studio-tabs" role="tablist">
           <button type="button" class="rtab-btn active" data-rtab="layers" role="tab" aria-selected="true">图层</button>
+          <button type="button" class="rtab-btn" data-rtab="bones" role="tab" aria-selected="false" title="Spine 风格骨骼层次树（动画模式下自动激活）">🦴 骨骼树</button>
           <button type="button" class="rtab-btn" data-rtab="inspector" role="tab" aria-selected="false">属性</button>
           <button type="button" class="rtab-btn" data-rtab="ai" role="tab" aria-selected="false">AI 助手</button>
           <button id="btnCollapseLayerPane" type="button" class="pane-collapse-btn" title="收起侧栏面板 (Tab 可全屏纯画布)">
@@ -773,6 +1046,22 @@
             <button id="btnQuickRework" type="button" class="qrf-btn bad" title="将当前层打回返工并填写备注">✕ 返工</button>
             <button id="btnQuickAa" type="button" class="qrf-btn" title="一键 2× 抗锯齿并去白边">去白边</button>
           </div>
+        </div>
+
+        <!-- Tab 1b: Spine 风格实时「骨骼层次树」（动画模式自动激活！） -->
+        <div id="paneBoneTree" class="rtab-pane" data-rtab-pane="bones">
+          <div class="bt-toolbar">
+            <div class="bt-toolbar-head">
+              <strong>🦴 骨骼层次树 (Spine 层级)</strong>
+              <span id="btSummaryBadge" class="bt-summary-badge">自动识别</span>
+            </div>
+            <div class="bt-toolbar-acts">
+              <button id="btnBtOpenAuto" type="button" class="ic-act-btn primary-act" style="flex:1;height:28px;font-size:11.5px;white-space:nowrap">✨ 自动绑骨</button>
+              <button id="btnBtOpenManual" type="button" class="ic-act-btn" style="flex:1;height:28px;font-size:11.5px;white-space:nowrap">🦴 绑骨工坊</button>
+              <button id="btnBtClearAll" type="button" class="ic-act-btn" style="height:28px;padding:0 8px;font-size:11.5px;white-space:nowrap" title="一键清空全部自定义骨骼">🗑️ 清空</button>
+            </div>
+          </div>
+          <div id="rightBoneTreeBody" class="bt-tree-scroll"></div>
         </div>
 
         <!-- Tab 2: 属性与验收（原 inspectorPane 内容无损整合） -->
@@ -1034,6 +1323,9 @@
           <button id="btnView3d" type="button" class="cvs-btn cvs-feature view3d" title="3D 景深爆炸展开视图">
             <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
             <span>3D展开</span>
+          </button>
+          <button id="btnViewOnionRig" type="button" class="cvs-btn cvs-feature onion-rig" title="打开独立全屏「剥洋葱逐层绑骨工坊」（0 Token 纯本地 · 自动展示 + 手动拉骨 + 解剖父子级）">
+            <span>🦴 绑骨工坊</span>
           </button>
           <span class="vs-sep"></span>
           <button id="btnViewAutoScan" type="button" class="cvs-qc-pill scan" title="像素级自动找茬扫描：标出合成错位、浮渣、溢出并支持一键修复">
@@ -1347,7 +1639,7 @@
               <button id="btnClosePenHistory" type="button" class="lc-dialog-close" title="关闭">×</button>
             </div>
           </div>
-          <div class="lc-pop-sub">闭合路径或建立选区时自动记录（按工程本地保存，随时一键复选）</div>
+          <div class="lc-pop-sub">仅记录已闭合完成路径与新的未闭合草稿（自动去重，随时一键复选或接着画）</div>
           <div id="penHistoryList" class="lc-pop-list"></div>
         </div>
 
@@ -1560,6 +1852,10 @@
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
               <div><strong>先跑交付前 4 步全检</strong><small>分层展示 → 独显三底 → 隐藏查底 → 部件微移</small></div>
             </button>
+            <button id="btnExpBigSpine42" type="button" class="exp-big-btn">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"/><circle cx="12" cy="19" r="2.5"/><path d="M12 7.5v9"/><path d="M8 12l4-2.5 4 2.5"/></svg>
+              <div><strong>导出 Spine 4.2 专业骨架包 (.ZIP)</strong><small>分色主干 + 多节链骨 + 自动权重网格 + 物理约束 + 待机/眨眼/微风动画</small></div>
+            </button>
             <button id="btnExpBigRecord" type="button" class="exp-big-btn">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
               <div><strong>录制分层展开 / 剥洋葱展示视频</strong><small>直接导出高清 WebM 演示片用于验收或宣发</small></div>
@@ -1577,6 +1873,53 @@
           <div id="exportWsTreeList" class="export-ws-tree"></div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- PS 式模块化工作区布局与预设浮窗 -->
+  <div id="workspaceLayoutPopover" class="lc-floating-popover ws-layout-popover" hidden>
+    <div class="lc-pop-head">
+      <span class="lc-pop-title">模块化工作区与预设</span>
+      <div class="lc-pop-tools">
+        <button id="btnResetWsLayout" type="button" class="btn btn-xs" title="恢复 PS 默认全能布局">复位默认</button>
+        <button id="btnCloseWsLayout" type="button" class="lc-dialog-close" title="关闭">×</button>
+      </div>
+    </div>
+    <div class="wsl-section">
+      <div class="wsl-sec-title">工作区预设（内置 + 自定义）</div>
+      <div id="wslPresetsGrid" class="wsl-presets-grid"></div>
+    </div>
+    <div class="wsl-section">
+      <div class="wsl-sec-title">自由组合模块显隐（像 PS「窗口」菜单）</div>
+      <div class="wsl-mod-grid">
+        <label class="wsl-mod-toggle"><input id="wslModTools" type="checkbox" checked /><span>左侧工具箱</span></label>
+        <label class="wsl-mod-toggle"><input id="wslModViewStrip" type="checkbox" checked /><span>顶部视口条</span></label>
+        <label class="wsl-mod-toggle"><input id="wslModSidePane" type="checkbox" checked /><span>图层/属性侧栏</span></label>
+        <label class="wsl-mod-toggle"><input id="wslModNavigator" type="checkbox" checked /><span>导航器小窗</span></label>
+        <label class="wsl-mod-toggle"><input id="wslModStatusBar" type="checkbox" checked /><span>底部状态栏</span></label>
+      </div>
+    </div>
+    <div class="wsl-section">
+      <div class="wsl-sec-title">侧栏停靠与尺寸</div>
+      <div class="wsl-dock-row">
+        <div class="wsl-seg" role="group" aria-label="侧栏停靠方向">
+          <button id="wslDockRight" type="button" class="wsl-seg-btn active">右停靠 (PS)</button>
+          <button id="wslDockLeft" type="button" class="wsl-seg-btn">左停靠 (SAI)</button>
+        </div>
+        <div class="wsl-seg" role="group" aria-label="侧栏默认页签">
+          <button id="wslTabLayers" type="button" class="wsl-seg-btn active">图层</button>
+          <button id="wslTabInspector" type="button" class="wsl-seg-btn">属性</button>
+        </div>
+      </div>
+      <div class="wsl-width-row">
+        <span>侧栏宽度</span>
+        <input id="wslSideWidthRange" type="range" min="220" max="420" step="4" value="276" />
+        <span id="wslSideWidthVal" class="mono-val">276px</span>
+      </div>
+    </div>
+    <div class="wsl-foot">
+      <button id="btnSaveWsPresetNew" type="button" class="btn btn-xs primary-soft">+ 存为新预设</button>
+      <button id="btnUpdateWsPresetCur" type="button" class="btn btn-xs" hidden>覆盖更新当前预设</button>
     </div>
   </div>
 
@@ -1609,6 +1952,10 @@
           <!-- Tab 1: 外观与布局 -->
           <div class="stab-pane" data-spane="appearance">
             <div class="form-row">
+              <div><label>自定义背景壁纸与毛玻璃</label><small>上传任意图片作为主页或全局毛玻璃背景，支持自由拖拽位置、缩放大小与调节模糊/通透度</small></div>
+              <button id="btnOpenWallpaperFromSettings" type="button" class="btn primary-soft">🖼️ 打开壁纸装扮...</button>
+            </div>
+            <div class="form-row">
               <div><label for="setThemeSelect">界面主题风格</label><small>柔白提供舒适呼吸感留白，暗灰与经典 SAI 2 适合长时间暗房审色</small></div>
               <select id="setThemeSelect" class="form-input">
                 <option value="dark">专业暗灰 Studio Dark（推荐）</option>
@@ -1617,7 +1964,7 @@
               </select>
             </div>
             <div class="form-row">
-              <div><label for="setLayoutSelect">工作区面板布局</label><small>Photoshop 布局（左工具+中画布+右图层）或 SAI 2 布局（左图层+中画布）</small></div>
+              <div><label for="setLayoutSelect">工作区面板布局</label><small>Photoshop 布局（左工具+中画布+右图层）或 SAI 2 布局（左图层+中画布），也可在顶栏「布局」里自由定制模块化预设</small></div>
               <select id="setLayoutSelect" class="form-input">
                 <option value="ps">Photoshop 专业布局（默认）</option>
                 <option value="sai">PaintTool SAI 2 布局</option>
@@ -1810,6 +2157,37 @@
               <button id="btnTestApiSettings" class="btn primary-soft" type="button">🔌 测试 API 连通性</button>
               <button id="btnSaveApiSettings" class="btn primary" type="button">保存 API 配置</button>
             </div>
+
+            <!-- 内置标准 MCP Server（Streamable HTTP JSON-RPC 2.0，开箱即用给 Claude Code / Cursor / Antigravity / Codex 接入） -->
+            <div class="mcp-settings-card">
+              <div class="mcp-sc-head">
+                <div>
+                  <strong>🤖 内置 MCP Server（给外部 Agent 调用）</strong>
+                  <small>免装额外脚本 · 绿色 .exe 开箱支持标准 Streamable HTTP (JSON-RPC 2.0)，已内置 11 个拆图/查返工/自动找茬/导 PSD 工具</small>
+                </div>
+                <label class="mcp-toggle-pill"><input id="setMcpEnabled" type="checkbox" checked /><span>启用 MCP</span></label>
+              </div>
+              <div class="mcp-url-row">
+                <span class="mcp-url-lbl">端点地址</span>
+                <code id="setMcpEndpointText" class="mcp-code-pill">http://127.0.0.1:39590/mcp</code>
+                <button id="btnCopyMcpUrl" type="button" class="btn btn-xs">复制地址</button>
+              </div>
+              <div class="mcp-token-row">
+                <label class="sel-chk" style="font-size:12px"><input id="setMcpRequireToken" type="checkbox" /><span>开启 Bearer Token 鉴权（可选）</span></label>
+                <div style="display:flex;gap:6px;flex:1;min-width:210px">
+                  <input id="setMcpTokenInput" class="form-input" type="text" placeholder="留空表示本机免密直连，或点右侧随机生成" style="flex:1;height:28px;font-size:12px" />
+                  <button id="btnGenMcpToken" type="button" class="btn btn-xs">随机生成</button>
+                </div>
+              </div>
+              <pre id="setMcpConfigPreview" class="mcp-json-pre"></pre>
+              <div class="mcp-sc-foot">
+                <span id="mcpTestResult" class="hint-text"></span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <button id="btnCopyMcpJson" type="button" class="btn btn-xs primary-soft">📋 复制 mcpServers 配置 JSON</button>
+                  <button id="btnTestMcpServer" type="button" class="btn btn-xs">🔌 自检 MCP (tools/list)</button>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- Tab 6: 数据与存储（含自动保存还原点 + PS 同款暂存盘设置） -->
@@ -1887,11 +2265,11 @@
           <!-- Tab 7: 关于我们 -->
           <div class="stab-pane" data-spane="about" hidden>
             <div class="about-hero-card">
-              <img src="/static/img/logo.png?v=4.0" alt="LayerCraft Studio" />
+              <img src="/static/img/logo.png?v=5.0" alt="LayerCraft Studio" />
               <div>
                 <div style="font-size:16px;font-weight:800;color:var(--text-1)">
                   LayerCraft Studio
-                  <span id="aboutVerPill" class="about-ver-pill">v0.2.4-beta</span>
+                  <span id="aboutVerPill" class="about-ver-pill">v0.2.5-beta</span>
                 </div>
                 <div id="aboutRuntimeMeta" style="font-size:12px;color:var(--text-3);margin-top:4px">
                   作者：夜莺Night · 交流群：1126290785 · 面向 Live2D / Spine / 4K-5K 动态壁纸
@@ -2197,7 +2575,7 @@
     <div class="modal-dialog setup-wizard-dialog" role="dialog" aria-labelledby="setupWizardTitle">
       <div class="modal-head">
         <div style="display:flex;align-items:center;gap:10px">
-          <img src="/static/img/logo.png?v=3.9" alt="" width="28" height="28" style="border-radius:7px" />
+          <img src="/static/img/logo.png?v=5.0" alt="" width="34" height="34" style="border-radius:8px" />
           <div>
             <h3 id="setupWizardTitle" style="margin:0">欢迎使用 LayerCraft Studio · 新手初始化向导</h3>
             <div class="hint-text" style="padding:0;margin-top:2px">4 步配好最顺手的工作环境，每一项都有清晰说明，点选即实时预览</div>
@@ -2396,6 +2774,45 @@
     </div>
   </div>
 
+  <!-- 更多功能展示视频库弹窗（全模块《流萤末光》实机视频分类浏览） -->
+  <div id="videoGalleryModal" class="modal-backdrop" hidden>
+    <div class="modal-dialog video-gallery-dialog" role="dialog" aria-labelledby="videoGalleryTitle">
+      <div class="modal-head">
+        <div>
+          <h3 id="videoGalleryTitle" style="margin:0">全功能演示视频库 · 《流萤末光》实机录屏</h3>
+          <div class="hint-text" style="padding:0;margin-top:2px">按工作流分类浏览全部核心功能演示，点开高清播放或直接一键跳转体验</div>
+        </div>
+        <button id="btnCloseVideoGallery" type="button" class="btn">关闭 (Esc)</button>
+      </div>
+      <div class="vg-featured-bar">
+        <div class="vg-featured-info">
+          <span class="vg-hot-tag">完整宣传片</span>
+          <strong>LayerCraft Studio 全链路实机演示（《流萤末光》5K 案例）</strong>
+          <span>原画前置 → 拆层 → 钢笔补洞与 1:1 质感核对 → 3D 展开与自动找茬 → 特效序列帧与模块化布局</span>
+        </div>
+        <button id="btnGalleryPlayFull" type="button" class="btn primary">▶ 播放完整宣传片</button>
+      </div>
+      <div id="vgCategoryTabs" class="vg-tabs">
+        <button type="button" class="vg-tab active" data-vg-cat="all">全部功能 (8)</button>
+        <button type="button" class="vg-tab" data-vg-cat="prep">原画与拆层</button>
+        <button type="button" class="vg-tab" data-vg-cat="retouch">钢笔与精修</button>
+        <button type="button" class="vg-tab" data-vg-cat="qc">3D 与质检</button>
+        <button type="button" class="vg-tab" data-vg-cat="workspace">动效与工作区</button>
+      </div>
+      <div id="vgCardsGrid" class="vg-grid"></div>
+    </div>
+  </div>
+
+  <!-- 全屏直拖壁纸定位遮罩（点击「全屏直拖定位」后进入，直接拖拽整张壁纸与滚轮缩放，所见即所得） -->
+  <div id="wpFullDragOverlay" class="wp-fulldrag-overlay" hidden>
+    <div class="wp-fulldrag-bar">
+      <span>🎯 按住鼠标拖动壁纸位置 · 滚轮缩放大小</span>
+      <span id="wpFullDragReadout" class="mono-val">108% · X 50% · Y 50%</span>
+      <button id="btnWpFullDragReset" type="button" class="btn btn-xs">复位</button>
+      <button id="btnWpFullDragDone" type="button" class="btn btn-xs primary">✓ 完成定位</button>
+    </div>
+  </div>
+
   <!-- 主页功能演示视频/交互引导弹窗 -->
   <div id="guideVideoModal" class="modal-backdrop" hidden>
     <div class="modal-dialog guide-video-dialog" role="dialog" aria-labelledby="guideVideoTitle">
@@ -2538,6 +2955,95 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/app.js?v=8.7"></script>
+  <!-- 独立全屏「真 Spine 4.2 绑骨工坊」（0 Token 纯本地 · 常规骨/递减飘带物理链/补偿改起点/饼图权重/2-Bone IK） -->
+  <div id="onionRigStudioModal" class="ors-modal" hidden>
+    <header class="ors-topbar">
+      <div class="ors-topbar-row1">
+        <div class="ors-brand">
+          <span class="ors-brand-icon">🦴</span>
+          <strong>真 Spine 4.2 绑骨工坊</strong>
+          <span class="ors-zero-badge">0 Token 纯本地</span>
+        </div>
+        <div class="ors-step-ctrl">
+          <button id="btnOrsPrev" type="button" class="orh-btn" title="上一层">← 上一层</button>
+          <div class="orh-title-box">
+            <span id="orsStepBadge" class="orh-step">1 / 14</span>
+            <strong id="orsLayerName" class="orh-lname">--</strong>
+            <span id="orsChainCount" class="orh-chain-cnt">1 骨 · 0 IK</span>
+          </div>
+          <button id="btnOrsNext" type="button" class="orh-btn" title="下一层">下一层 →</button>
+        </div>
+        <div class="ors-right-ctrl">
+          <button id="btnOrsUndo" type="button" class="orh-btn" disabled title="撤销上一步绑骨/权重操作 (Ctrl+Z)">↶ 撤销</button>
+          <button id="btnOrsRedo" type="button" class="orh-btn" disabled title="重做 (Ctrl+Y / Ctrl+Shift+Z)">↷ 重做</button>
+          <button id="btnOrsApplyPlayTop" type="button" class="orh-btn primary">✅ 保存并开播</button>
+          <button id="btnOrsExit" type="button" class="orh-btn danger">× 退出</button>
+        </div>
+      </div>
+      <div class="ors-topbar-row2">
+        <div class="spt-tool-strip" role="toolbar" aria-label="Spine 专业绑骨工具">
+          <button type="button" class="orh-btn spt-tool-btn active" data-spine-tool="select" title="选择/多选/框选 (V)：画布直接点选骨骼，Ctrl 加减多选，Shift 选整链，空处拖拽框选！">↖ 选择 V</button>
+          <button type="button" class="orh-btn spt-tool-btn" data-spine-tool="create_normal" title="常规长骨 (C)：点骨骼换父骨，拖建躯干/四肢/手指长骨，连拖自动串联，右键回父骨">🦴 常规骨 C</button>
+          <button type="button" class="orh-btn spt-tool-btn" data-spine-tool="create_ribbon" title="飘带递减物理链 (B)：沿发丝/飘带从根划到梢，自动按 0.74^k 从长到短切分并开启错帧物理">🎀 飘带链 B</button>
+          <button type="button" class="orh-btn spt-tool-btn" data-spine-tool="edit" title="改骨起点/长度 (E)：拖黄点改起点（支持补偿图片 0px 不动），拖蓝点改长度角度">✏️ 改起点 E</button>
+          <button type="button" class="orh-btn spt-tool-btn" data-spine-tool="weight" title="轮廓网格与彩色饼图权重刷 (W)：生成贴边网格、多骨 Bind、饼图刷权重与边缘焊接">🎨 权重 W</button>
+          <button type="button" class="orh-btn spt-tool-btn" data-spine-tool="pose" title="拽骨与 IK 测试 (R)：直接拖骨旋转或拖黄色 IK 靶心弯曲四肢，实时检验撕裂">🎯 拽骨/IK R</button>
+        </div>
+        <span class="orh-sep"></span>
+        <button id="btnOrsPlayDemo" type="button" class="orh-btn accent" title="实时播放飘带递减物理错帧波浪与躯干呼吸">▶ 播放飘带与物理</button>
+        <button id="btnOrsAutoPlay" type="button" class="orh-btn" title="按剥洋葱顺序慢速逐层演示自动生成真 Spine 骨架，可随时半路暂停接管">✨ 剥洋葱自动建骨</button>
+        <select id="orsSpeedSel" class="opp-parent-sel" title="自动播片展示速度" aria-label="播片展示速度" style="height:28px">
+          <option value="1400">慢速精看 1.4s/层</option>
+          <option value="950" selected>标准展示 1.0s/层</option>
+          <option value="450">快速演示 0.5s/层</option>
+        </select>
+        <button id="btnOrsAutoLayer" type="button" class="orh-btn" title="仅对当前独显图层自动生成轮廓网格与递减飘带/主干骨">⚡ 本层建骨</button>
+        <button id="btnOrsClearAll" type="button" class="orh-btn danger" title="一键清空全部骨骼、网格、权重与 IK 约束">🗑️ 一键清空全部</button>
+        <span class="orh-sep"></span>
+        <button id="btnOrsToggleLinks" type="button" class="orh-btn">👁 全角色视图</button>
+        <button id="btnOrsFitView" type="button" class="orh-btn" title="居中适配画布">适配画布</button>
+      </div>
+    </header>
+
+    <div class="ors-body">
+      <!-- 左侧：剥洋葱有序插槽队列 -->
+      <aside class="ors-left">
+        <div class="ors-pane-head">
+          <strong>剥洋葱插槽队列</strong>
+          <span class="ors-pane-sub">由内主干 → 外层部件 · 点击独显绑骨</span>
+        </div>
+        <div id="orsQueueList" class="ors-queue-list"></div>
+      </aside>
+
+      <!-- 中央：无遮挡独立高分 Spine 绑骨暗房画布 -->
+      <main class="ors-stage">
+        <div id="orsLiveBanner" class="ors-live-banner">常规长骨模式 (C)：先在右侧树选父骨，再在画布拖建子骨；切 B 画递减飘带物理链，切 E 补偿改起点，切 W 饼图刷权重</div>
+        <canvas id="onionRigCanvas" class="ors-canvas"></canvas>
+        <div class="ors-bottom-dock">
+          <div class="ors-dock-parts">
+            <div id="orsPartChips" class="orh-part-chips"></div>
+          </div>
+          <div class="ors-dock-view">
+            <label class="ors-mini-ctrl" title="勾选后仅清晰显示当前插槽归属骨骼与主干，其余层骨骼淡化防干扰"><input id="orsSoloBonesChk" type="checkbox" checked /> 突出本层骨</label>
+            <label class="ors-mini-ctrl">原画底稿 <input id="orsGhostSlider" type="range" min="0" max="65" value="22" /> <span id="orsGhostVal">22%</span></label>
+          </div>
+        </div>
+      </main>
+
+      <!-- 右侧：真正的 Spine 4.2 骨骼层次树 -->
+      <aside class="ors-right">
+        <div class="ors-pane-head">
+          <strong>🦴 Spine 骨骼层次树</strong>
+          <span class="ors-pane-sub">单击选父骨 · 拖放改父子级 · 双击重命名 · 点色点换色</span>
+        </div>
+        <div id="orsParentList" class="ors-parent-list"></div>
+        <div class="ors-right-foot">
+          <button id="btnOrsApplyPlay" type="button" class="orh-btn primary" style="width:100%;height:36px;font-size:13px">✅ 保存 Spine 骨架并在主画布开播</button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="/static/js/app.js?v=9.11"></script>
 </body>
 </html>
