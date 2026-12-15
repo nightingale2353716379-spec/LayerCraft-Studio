@@ -1568,7 +1568,8 @@ def api_extract_sublayer(project_id: str, layer_id: str):
             }
 
             if is_orig:
-                parent_list.insert(src_idx + 1, new_node)
+                # 新抠出的图层一律插在源图层正上方（符合 PS/SAI 习惯，避免出现在 L00 下层被挡住）
+                parent_list.insert(src_idx, new_node)
             elif wrap_folder and (parent_folder is None or parent_folder.get("subsplit_of") != layer_id):
                 sub_folder = {
                     "kind": "folder",
@@ -1829,8 +1830,8 @@ def api_duplicate_layer(project_id: str, layer_id: str):
             "review_note": "",
             "progress": {"state": "done", "percent": 100, "stage": "已复制图层"},
         }
-        insert_idx = src_idx + 1 if is_orig else src_idx
-        parent_list.insert(insert_idx, new_node)
+        # 复制出的图层一律插在源图层正上方（包含从原画 L00 复制）
+        parent_list.insert(src_idx, new_node)
         data["tree"] = strip_runtime_fields(tree)
         data.pop("layers", None)
         data["updated_at"] = int(time.time())

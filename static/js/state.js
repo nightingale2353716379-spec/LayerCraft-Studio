@@ -54,15 +54,38 @@ export function getAllNodeIds(nodes = []) {
 
 export class UndoStack {
   constructor(limit = 50) {
-    this.limit = limit;
+    this.limit = Math.max(5, Math.min(200, Number(limit) || 50));
     this.past = [];
     this.future = [];
+    this._seq = 0;
+    this._jumping = false;
+    this.onChange = null;
+  }
+
+  _emit() {
+    try { this.onChange?.(); } catch (e) {}
+  }
+
+  setLimit(limit) {
+    const next = Math.max(5, Math.min(200, Math.round(Number(limit) || 50)));
+    this.limit = next;
+    while (this.past.length > this.limit) this.past.shift();
+    this._emit();
   }
 
   push(cmd) {
-    this.past.push(cmd);
-    if (this.past.length > this.limit) this.past.shift();
+    if (!cmd) return;
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const entry = {
+      ...cmd,
+      _id: ++this._seq,
+      time: cmd.time || `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
+    };
+    this.past.push(entry);
+    while (this.past.length > this.limit) this.past.shift();
     this.future = [];
+    this._emit();
   }
 
   async undo() {
@@ -70,6 +93,7 @@ export class UndoStack {
     if (!cmd) return null;
     await cmd.undo();
     this.future.push(cmd);
+    this._emit();
     return cmd.label;
   }
 
@@ -78,12 +102,54 @@ export class UndoStack {
     if (!cmd) return null;
     await cmd.redo();
     this.past.push(cmd);
+    this._emit();
     return cmd.label;
+  }
+
+  /**
+   * 跳转到历史记录中的指定位置（targetPastCount = 0 表示回到初始态，past.length 表示当前态）
+   */
+  async jumpTo(targetPastCount) {
+    if (this._jumping) return false;
+    const total = this.past.length + this.future.length;
+    const target = Math.max(0, Math.min(total, Math.round(Number(targetPastCount) || 0)));
+    if (target === this.past.length) return false;
+    this._jumping = true;
+    try {
+      while (this.past.length > target) {
+        const cmd = this.past.pop();
+        if (!cmd) break;
+        await cmd.undo();
+        this.future.push(cmd);
+      }
+      while (this.past.length < target) {
+        const cmd = this.future.pop();
+        if (!cmd) break;
+        await cmd.redo();
+        this.past.push(cmd);
+      }
+      this._emit();
+      return true;
+    } finally {
+      this._jumping = false;
+    }
+  }
+
+  getEntries() {
+    const redoList = [...this.future].reverse();
+    return {
+      limit: this.limit,
+      currentIndex: this.past.length, // 0 = 初始态，1..N = 对应步骤
+      past: this.past,
+      future: redoList,
+      total: this.past.length + redoList.length,
+    };
   }
 
   clear() {
     this.past = [];
     this.future = [];
+    this._emit();
   }
 
   get canUndo() { return this.past.length > 0; }
@@ -221,7 +287,12 @@ export const store = {
 
   // 状态快照（用于增量对比更新提醒）
   prevSnap: {},
-  undoStack: new UndoStack(60),
+  undoStack: new UndoStack(50),
+
+  // 钢笔自定义路径颜色 & 工程级钢笔路径历史记录（支持复选选区与再次编辑）
+  penPathColor: '#2563eb',
+  customBgColor: '#00ff66',
+  penPathHistory: [],
 
   // 正在交互标志（拖拽期间绝不触发外部重绘干扰）
   isInteracting: false,
@@ -229,6 +300,29 @@ export const store = {
 
 function memKey(suffix) {
   return `lc_studio_v2_${store.projectId || 'default'}_${suffix}`;
+}
+
+export function loadPenPathHistory(projectId = store.projectId) {
+  if (!projectId) {
+    store.penPathHistory = [];
+    return [];
+  }
+  try {
+    const raw = localStorage.getItem(`lc_studio_v2_${projectId}_pen_paths`);
+    const list = raw ? JSON.parse(raw) : [];
+    store.penPathHistory = Array.isArray(list) ? list.slice(0, 40) : [];
+  } catch (e) {
+    store.penPathHistory = [];
+  }
+  return store.penPathHistory;
+}
+
+export function savePenPathHistory(projectId = store.projectId) {
+  if (!projectId) return;
+  try {
+    const list = Array.isArray(store.penPathHistory) ? store.penPathHistory.slice(0, 40) : [];
+    localStorage.setItem(`lc_studio_v2_${projectId}_pen_paths`, JSON.stringify(list));
+  } catch (e) {}
 }
 
 export function saveProjectMemory() {

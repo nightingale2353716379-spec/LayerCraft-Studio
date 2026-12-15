@@ -3003,7 +3003,7 @@ def v1_download_fx_export(project_id: str, filename: str):
 # ============================================================================
 # 自动更新系统（GitHub Releases 检测 + 保留用户工程/配置的静默热更新）
 # ============================================================================
-APP_VERSION = "0.2.3-beta"
+APP_VERSION = "0.2.4-beta"
 GITHUB_REPO = "nightingale2353716379-spec/LayerCraft-Studio"
 _UPDATE_LOCK = threading.RLock()
 _UPDATE_STATE: dict[str, Any] = {
@@ -3372,6 +3372,320 @@ def v1_pick_folder():
         )
         chosen = (proc.stdout or "").strip()
         return jsonify({"ok": True, "path": chosen, "cancelled": not bool(chosen)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+def _win_file_dialog(
+    mode: str = "save",
+    title: str = "选择文件",
+    default_name: str = "",
+    filter_str: str = "LayerCraft 专用工程存档 (*.lcproj)|*.lcproj|所有文件 (*.*)|*.*",
+    initial_dir: str = "",
+) -> str:
+    """弹出 Windows 原生文件资源管理器保存/打开对话框（UTF-8 中文路径安全 + 置顶防被浏览器遮挡）。"""
+    import subprocess
+    if os.name != "nt":
+        raise RuntimeError("仅 Windows 桌面环境支持原生文件选择器")
+
+    def _ps_esc(s: str) -> str:
+        return str(s or "").replace("'", "''").replace("\r", "").replace("\n", "")
+
+    dlg_cls = "System.Windows.Forms.SaveFileDialog" if mode == "save" else "System.Windows.Forms.OpenFileDialog"
+    lines = [
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;",
+        "Add-Type -AssemblyName System.Windows.Forms;",
+        "$owner = New-Object System.Windows.Forms.Form;",
+        "$owner.TopMost = $true;",
+        "$owner.StartPosition = 'Manual';",
+        "$owner.Location = New-Object System.Drawing.Point(-32000, -32000);",
+        "$owner.ShowInTaskbar = $false;",
+        f"$d = New-Object {dlg_cls};",
+        f"$d.Title = '{_ps_esc(title)}';",
+        f"$d.Filter = '{_ps_esc(filter_str)}';",
+        "$d.RestoreDirectory = $true;",
+    ]
+    if mode == "save":
+        lines.append("$d.AddExtension = $true;")
+        lines.append("$d.DefaultExt = 'lcproj';")
+        lines.append("$d.OverwritePrompt = $true;")
+    if default_name:
+        lines.append(f"$d.FileName = '{_ps_esc(default_name)}';")
+    if initial_dir and Path(initial_dir).is_dir():
+        lines.append(f"$d.InitialDirectory = '{_ps_esc(initial_dir)}';")
+    lines.append("if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.FileName) }")
+    lines.append("$owner.Dispose();")
+
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-STA", "-Command", " ".join(lines)],
+        capture_output=True,
+        timeout=180,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return (proc.stdout or b"").decode("utf-8", errors="replace").strip()
+
+
+def _pack_project_to_lcproj(srv, project_id: str, dst_path: Path) -> dict[str, Any]:
+    """将完整工程无损封装为 LayerCraft Studio 专用单文件格式 (.lcproj)。"""
+    import zipfile
+    with srv._LOCK:
+        data, cfg_path = srv.load_project(project_id)
+        tree = srv.ensure_tree(data)
+        proj_dir = cfg_path.parent
+        layers_dir = Path(data.get("layers_dir") or (proj_dir / "layers"))
+        orig_path = Path(data.get("original_image") or "")
+
+        clean_contract = dict(data)
+        clean_contract["tree"] = srv.strip_runtime_fields(tree)
+        clean_contract.pop("layers", None)
+        orig_ext = orig_path.suffix.lower() if orig_path.is_file() and orig_path.suffix else ".png"
+        orig_arc = f"original{orig_ext}"
+        clean_contract["original_image"] = orig_arc
+        clean_contract["layers_dir"] = "layers"
+        clean_contract["saved_format"] = "lcproj"
+        clean_contract["saved_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
+        layer_count = 0
+        manifest = {
+            "format": "lcproj",
+            "format_version": 1,
+            "app": "LayerCraft Studio",
+            "app_version": APP_VERSION,
+            "project_id": project_id,
+            "title": str(data.get("title") or project_id),
+            "canvas_width": int(data.get("canvas_width") or 1920),
+            "canvas_height": int(data.get("canvas_height") or 1080),
+            "original_arc": orig_arc,
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dst_path.with_suffix(dst_path.suffix + ".tmp")
+        try:
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+                zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+                zf.writestr("contract.json", json.dumps(clean_contract, ensure_ascii=False, indent=2))
+                if orig_path.is_file():
+                    zf.write(orig_path, orig_arc)
+                if layers_dir.is_dir():
+                    for f in sorted(layers_dir.iterdir()):
+                        if f.is_file() and f.suffix.lower() in (".png", ".webp", ".jpg", ".jpeg", ".json"):
+                            zf.write(f, f"layers/{f.name}")
+                            if f.suffix.lower() == ".png":
+                                layer_count += 1
+                # 一并打包原画无限画布资产（若存在）
+                prep_dir = proj_dir / "prep_board"
+                if prep_dir.is_dir():
+                    for f in sorted(prep_dir.rglob("*")):
+                        if f.is_file():
+                            rel = f.relative_to(proj_dir).as_posix()
+                            zf.write(f, rel)
+            os.replace(tmp_path, dst_path)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
+
+        # 记住本次保存路径（便于后续快捷覆盖或定位）
+        try:
+            data["last_lcproj_path"] = str(dst_path)
+            cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    size_mb = round(dst_path.stat().st_size / (1024 * 1024), 2)
+    return {
+        "path": str(dst_path),
+        "filename": dst_path.name,
+        "size_mb": size_mb,
+        "layer_count": layer_count,
+    }
+
+
+def _unpack_lcproj_to_project(srv, src_path: Path) -> dict[str, Any]:
+    """将 .lcproj 专用工程包安全解包并导入工作台，返回新工程 ID 与标题。"""
+    import zipfile
+    if not src_path.is_file():
+        raise FileNotFoundError(f"找不到工程文件：{src_path}")
+    if not zipfile.is_zipfile(src_path):
+        raise ValueError("所选文件不是有效的 .lcproj 工程存档格式")
+
+    with zipfile.ZipFile(src_path, "r") as zf:
+        names = set(zf.namelist())
+        if "contract.json" not in names:
+            raise ValueError("该 .lcproj 存档缺少核心工程结构 (contract.json)")
+        manifest = {}
+        if "manifest.json" in names:
+            try:
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            except Exception:
+                manifest = {}
+        contract = json.loads(zf.read("contract.json").decode("utf-8"))
+
+        raw_title = str(contract.get("title") or manifest.get("title") or src_path.stem).strip() or src_path.stem
+        base_slug = re.sub(r"[^a-zA-Z0-9_\-]+", "_", src_path.stem).strip("_").lower() or "lcproj"
+        slug = base_slug
+        idx = 2
+        while (srv.OUTPUTS_DIR / slug).exists():
+            slug = f"{base_slug}_{idx}"
+            idx += 1
+
+        proj_dir = srv.OUTPUTS_DIR / slug
+        layers_dir = proj_dir / "layers"
+        layers_dir.mkdir(parents=True, exist_ok=True)
+
+        # 安全解包（严防路径穿越）
+        for member in zf.infolist():
+            if member.is_dir():
+                continue
+            rel_parts = Path(member.filename).parts
+            if not rel_parts or any(p in ("..", "") or ":" in p for p in rel_parts):
+                continue
+            if member.filename in ("manifest.json", "contract.json"):
+                continue
+            target = (proj_dir / member.filename).resolve()
+            if not str(target).startswith(str(proj_dir.resolve())):
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as rf, open(target, "wb") as wf:
+                shutil.copyfileobj(rf, wf)
+
+        orig_arc = str(contract.get("original_image") or manifest.get("original_arc") or "original.png")
+        orig_file = proj_dir / orig_arc
+        if not orig_file.is_file():
+            for cand in proj_dir.glob("original.*"):
+                if cand.is_file():
+                    orig_file = cand
+                    break
+
+        contract["project_id"] = slug
+        contract["title"] = raw_title
+        contract["original_image"] = str(orig_file)
+        contract["layers_dir"] = str(layers_dir)
+        contract["last_lcproj_path"] = str(src_path)
+        contract["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        (proj_dir / "contract.json").write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    publish_event("project_created", {"project_id": slug, "reason": "lcproj_opened"})
+    return {"project_id": slug, "title": raw_title, "source_path": str(src_path)}
+
+
+@v1_bp.route("/projects/<project_id>/save-lcproj", methods=["POST"])
+def v1_save_lcproj(project_id: str):
+    """使用系统文件资源管理器另存为 .lcproj 专用工程格式（支持自定义任意路径与文件名）。"""
+    srv = _srv()
+    payload = request.get_json(silent=True) or {}
+    pick_dialog = bool(payload.get("pick_dialog", True))
+    target_path_str = str(payload.get("target_path") or "").strip()
+
+    try:
+        data, _ = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+
+    if pick_dialog and not target_path_str:
+        safe_title = re.sub(r'[\\/:*?"<>|]+', "_", str(data.get("title") or project_id)).strip("_ ") or project_id
+        default_name = f"{safe_title}.lcproj"
+        last_saved = str(data.get("last_lcproj_path") or "").strip()
+        init_dir = str(Path(last_saved).parent) if last_saved and Path(last_saved).parent.is_dir() else str(srv.OUTPUTS_DIR)
+        try:
+            chosen = _win_file_dialog(
+                mode="save",
+                title="另存为 LayerCraft 专用工程存档 (.lcproj)",
+                default_name=default_name,
+                initial_dir=init_dir,
+            )
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"拉起系统保存窗口失败：{exc}"}), 500
+        if not chosen:
+            return jsonify({"ok": True, "cancelled": True})
+        target_path_str = chosen
+
+    if not target_path_str:
+        return jsonify({"ok": False, "error": "未指定保存路径"}), 400
+    dst = Path(target_path_str)
+    if dst.suffix.lower() != ".lcproj":
+        dst = dst.with_suffix(".lcproj")
+    try:
+        info = _pack_project_to_lcproj(srv, project_id, dst)
+        return jsonify({"ok": True, "cancelled": False, **info})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"写入 .lcproj 存档失败：{exc}"}), 500
+
+
+@v1_bp.route("/projects/<project_id>/export/lcproj", methods=["GET"])
+def v1_export_lcproj_download(project_id: str):
+    """直接浏览器下载 .lcproj 专用工程包（跨平台兜底）。"""
+    srv = _srv()
+    try:
+        data, _ = srv.load_project(project_id)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "工程不存在"}), 404
+    safe_title = re.sub(r'[\\/:*?"<>|]+', "_", str(data.get("title") or project_id)).strip("_ ") or project_id
+    tmp_dir = srv.CACHE_DIR / "_lcproj_exports"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    dst = tmp_dir / f"{project_id}.lcproj"
+    _pack_project_to_lcproj(srv, project_id, dst)
+    return send_file(str(dst), as_attachment=True, download_name=f"{safe_title}.lcproj", mimetype="application/octet-stream")
+
+
+@v1_bp.route("/projects/open-lcproj", methods=["POST"])
+def v1_open_lcproj():
+    """通过系统文件查看器选择或上传 .lcproj 专用工程文件并打开。"""
+    srv = _srv()
+    if request.files and "file" in request.files:
+        f = request.files["file"]
+        fname = f.filename or "project.lcproj"
+        tmp_dir = srv.CACHE_DIR / "_lcproj_uploads"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_file = tmp_dir / f"{int(time.time())}_{Path(fname).name}"
+        f.save(str(tmp_file))
+        try:
+            info = _unpack_lcproj_to_project(srv, tmp_file)
+            return jsonify({"ok": True, "cancelled": False, **info})
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        finally:
+            try:
+                tmp_file.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    payload = request.get_json(silent=True) or {}
+    file_path_str = str(payload.get("file_path") or "").strip()
+    if not file_path_str:
+        try:
+            chosen = _win_file_dialog(
+                mode="open",
+                title="打开 LayerCraft 专用工程存档 (.lcproj)",
+                initial_dir=str(srv.OUTPUTS_DIR),
+            )
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"拉起系统文件查看器失败：{exc}"}), 500
+        if not chosen:
+            return jsonify({"ok": True, "cancelled": True})
+        file_path_str = chosen
+    try:
+        info = _unpack_lcproj_to_project(srv, Path(file_path_str))
+        return jsonify({"ok": True, "cancelled": False, **info})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@v1_bp.route("/system/reveal-file", methods=["POST"])
+def v1_reveal_file():
+    """在系统文件资源管理器中高亮定位指定文件。"""
+    import subprocess
+    payload = request.get_json(silent=True) or {}
+    p = Path(str(payload.get("path") or "").strip())
+    if not p.exists():
+        return jsonify({"ok": False, "error": "文件不存在"}), 404
+    try:
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", str(p)])
+        return jsonify({"ok": True})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 

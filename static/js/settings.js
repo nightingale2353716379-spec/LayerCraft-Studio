@@ -147,6 +147,10 @@ export const DEFAULT_SETTINGS = {
   autoCheckUpdate: true,
   autoSaveIntervalMin: 5,
   maxCheckpoints: 40,
+  undoHistoryLimit: 50,
+  penPathColor: '#2563eb',
+  customBgColor: '#00ff66',
+  layerBarPosition: 'top',
   updateMirror: 'auto',
   updateMirrorCustom: '',
   storage: {

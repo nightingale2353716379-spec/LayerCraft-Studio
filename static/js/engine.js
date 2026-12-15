@@ -643,15 +643,17 @@ export class CanvasEngine {
   penCloseCurrentPath(mode = 'add') {
     if (this.penPoints.length < 3) return false;
     const before = this.captureSelectionSnapshot();
-    this.penClosedPaths.push({
+    const closedCopy = {
       points: this.penPoints.map((p) => ({ ...p })),
       mode,
       isSelection: false,
-    });
+    };
+    this.penClosedPaths.push(closedCopy);
     this.penPoints = [];
     this.dirty = true;
     this.cb.onSelectionChange?.();
     this.cb.onSelectionCommitted?.('钢笔闭合路径', before, this.captureSelectionSnapshot());
+    this.cb.onPenPathRecorded?.([closedCopy], '闭合路径');
     return true;
   }
 
@@ -691,6 +693,68 @@ export class CanvasEngine {
     this.cb.onSelectionChange?.();
     const lbl = op === 'add' ? '添加到选区' : op === 'sub' ? '从选区减去' : '建立选区';
     this.cb.onSelectionCommitted?.(lbl, before, this.captureSelectionSnapshot());
+    this.cb.onPenPathRecorded?.(working, lbl);
+    return true;
+  }
+
+  /**
+   * 提取当前画布中可存入路径历史的贝塞尔路径（优先工作路径，其次钢笔选区路径）
+   */
+  getRecordablePenPaths() {
+    const working = this.penClosedPaths.filter((p) => !p.isSelection && Array.isArray(p.points) && p.points.length >= 3);
+    if (this.penPoints.length >= 3) {
+      working.push({ points: this.penPoints.map((p) => ({ ...p })), mode: 'add', isSelection: false });
+    }
+    if (working.length) {
+      return working.map((p) => ({ points: p.points.map((pt) => ({ ...pt })), mode: p.mode || 'add' }));
+    }
+    const selPaths = this.penClosedPaths.filter((p) => !!p.isSelection && Array.isArray(p.points) && p.points.length >= 3);
+    return selPaths.map((p) => ({ points: p.points.map((pt) => ({ ...pt })), mode: p.mode || 'add' }));
+  }
+
+  /**
+   * 从钢笔路径历史记录恢复路径：可作为可编辑钢笔路径载入，或直接一键复选为选区（支持新建/加选/减选）
+   */
+  loadPenPaths(paths, { asSelection = false, op = 'new', label = '复选历史路径' } = {}) {
+    if (!Array.isArray(paths) || !paths.length) return false;
+    const valid = paths
+      .filter((p) => Array.isArray(p.points) && p.points.length >= 3)
+      .map((p) => ({
+        points: p.points.map((pt) => ({
+          x: Number(pt.x) || 0,
+          y: Number(pt.y) || 0,
+          hxIn: Number(pt.hxIn ?? pt.x) || 0,
+          hyIn: Number(pt.hyIn ?? pt.y) || 0,
+          hxOut: Number(pt.hxOut ?? pt.x) || 0,
+          hyOut: Number(pt.hyOut ?? pt.y) || 0,
+        })),
+        mode: asSelection ? (op === 'sub' ? 'sub' : 'add') : (p.mode || 'add'),
+        isSelection: !!asSelection,
+      }));
+    if (!valid.length) return false;
+    const before = this.captureSelectionSnapshot();
+    if (asSelection) {
+      if (op === 'new') {
+        this.penClosedPaths = valid;
+        this.hasWandMask = false;
+        this.selCanvas.width = 1;
+        this.selCanvas.height = 1;
+        this.selTintCanvas.width = 1;
+        this.selTintCanvas.height = 1;
+      } else {
+        const existingSels = this.penClosedPaths.filter((p) => !!p.isSelection);
+        this.penClosedPaths = [...existingSels, ...valid];
+      }
+      this.penPoints = [];
+      this._selRevision++;
+    } else {
+      const existingSels = this.penClosedPaths.filter((p) => !!p.isSelection);
+      this.penClosedPaths = [...existingSels, ...valid];
+      this.penPoints = [];
+    }
+    this.dirty = true;
+    this.cb.onSelectionChange?.();
+    this.cb.onSelectionCommitted?.(label, before, this.captureSelectionSnapshot());
     return true;
   }
 
@@ -2441,21 +2505,31 @@ export class CanvasEngine {
     this.dirty = true;
   }
 
-  _ensureCheckerPattern(ctx) {
+  _ensureCheckerPattern(ctx, dark = false) {
     const sz = Number(this.settings.data.checkerSize) || 16;
-    if (this.checkerPattern && this.checkerSizeCached === sz) return this.checkerPattern;
+    const key = `${sz}_${dark ? 'd' : 'l'}`;
+    if (this._checkerCacheKey === key && this.checkerPattern) return this.checkerPattern;
     const p = document.createElement('canvas');
     p.width = sz * 2;
     p.height = sz * 2;
     const pc = p.getContext('2d');
-    pc.fillStyle = '#e5e5e5';
+    pc.fillStyle = dark ? '#3e434d' : '#e5e5e5';
     pc.fillRect(0, 0, sz * 2, sz * 2);
-    pc.fillStyle = '#cccccc';
+    pc.fillStyle = dark ? '#2d3139' : '#cccccc';
     pc.fillRect(0, 0, sz, sz);
     pc.fillRect(sz, sz, sz, sz);
     this.checkerPattern = ctx.createPattern(p, 'repeat');
-    this.checkerSizeCached = sz;
+    this._checkerCacheKey = key;
     return this.checkerPattern;
+  }
+
+  _resolveSolidBgColor(vm) {
+    if (vm === 'black') return '#000000';
+    if (vm === 'white') return '#ffffff';
+    if (vm === 'gray') return '#808080';
+    if (vm === 'green') return '#00ff00';
+    if (vm === 'custom') return /^#[0-9a-f]{6}$/i.test(store.customBgColor || '') ? store.customBgColor : '#00ff66';
+    return null;
   }
 
   _startLoop() {
@@ -2518,18 +2592,13 @@ export class CanvasEngine {
     ctx.clip();
 
     const vm = store.viewMode;
-    const hasSolidBg = (vm === 'black' || vm === 'white' || vm === 'green');
-    if (vm === 'black') {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, cw, ch);
-    } else if (vm === 'white') {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, cw, ch);
-    } else if (vm === 'green') {
-      ctx.fillStyle = '#00ff00';
+    const solidBg = this._resolveSolidBgColor(vm);
+    const hasSolidBg = !!solidBg;
+    if (hasSolidBg) {
+      ctx.fillStyle = solidBg;
       ctx.fillRect(0, 0, cw, ch);
     } else {
-      const pat = this._ensureCheckerPattern(ctx);
+      const pat = this._ensureCheckerPattern(ctx, vm === 'checker_dark');
       if (pat) {
         ctx.save();
         const inv = 1 / Math.max(0.15, store.zoom);
@@ -2552,12 +2621,13 @@ export class CanvasEngine {
       // 构建当前可见图层列表与缓存指纹：图层内容/属性未变时，平移/缩放全程只做 1 次离屏 blit！
       const drawList = [];
       const activeQ = String(this._activeQuality || '2k');
-      let sig = `${store.projectId}|${cw}x${ch}|${activeQ}|${vm}|${store.displayMode}|${store.sideCompare ? 1 : 0}|${this._bitmapVersion}|${this._brushVersion}`;
+      let sig = `${store.projectId}|${cw}x${ch}|${activeQ}|${vm}|${vm === 'custom' ? (store.customBgColor || '') : ''}|${store.displayMode}|${store.sideCompare ? 1 : 0}|${this._bitmapVersion}|${this._brushVersion}`;
       const cp = store.colorPreview;
       if (cp?.active) {
         sig += `|cp:${cp.layerId}:${cp.hue}:${cp.saturation}:${cp.brightness}:${cp.contrast}:${cp.warmth}`;
       }
 
+      let onionOverlayItem = null;
       for (const l of ordered) {
         if (!l.exists) continue;
         const entry = this.bitmaps.get(l.id);
@@ -2573,8 +2643,14 @@ export class CanvasEngine {
           const op = Math.max(0, Math.min(1, store.origOpacity));
           if (op <= 0.005) continue;
           const gco = BLEND_TO_GCO[st.blendMode] || 'source-over';
-          drawList.push({ l, srcImg: entry.bitmap, off: { dx: 0, dy: 0 }, op, gco, isOrig: true });
-          sig += `|O:${op.toFixed(3)}:${gco}`;
+          const origItem = { l, srcImg: entry.bitmap, off: { dx: 0, dy: 0 }, op, gco, isOrig: true };
+          // 半透明洋葱皮对照（< 100% 且未显式选中 L00）延后叠在最顶层方便透视核对；其余按真实树层级绘制，绝不盖住上方抠出的图层
+          if (vm === 'onion' && !explicitShowOrig && op < 0.995) {
+            onionOverlayItem = origItem;
+          } else {
+            drawList.push(origItem);
+            sig += `|O:${op.toFixed(3)}:${gco}`;
+          }
           continue;
         }
 
@@ -2588,6 +2664,10 @@ export class CanvasEngine {
         const srcImg = isBrush ? this.brushCanvas : entry.bitmap;
         drawList.push({ l, srcImg, off, op: st.opacity, gco, isOrig: false });
         sig += `|${l.id}:${st.opacity.toFixed(3)}:${gco}:${off.dx},${off.dy}:${isBrush ? 1 : 0}`;
+      }
+      if (onionOverlayItem) {
+        drawList.push(onionOverlayItem);
+        sig += `|Otop:${onionOverlayItem.op.toFixed(3)}:${onionOverlayItem.gco}`;
       }
 
       const charRigOverlayOn = store.workspaceMode === 'fx' && !!(store.charAnim?.showRig || store.charAnim?.showDepthMap || store.charAnim?.showWireframe);
@@ -2635,7 +2715,7 @@ export class CanvasEngine {
           bctx.filter = 'none';
           bctx.clearRect(0, 0, tw, th);
           if (includeBg && hasSolidBg) {
-            bctx.fillStyle = vm === 'black' ? '#000000' : (vm === 'white' ? '#ffffff' : '#00ff00');
+            bctx.fillStyle = solidBg;
             bctx.fillRect(0, 0, tw, th);
           }
           bctx.imageSmoothingEnabled = true;
@@ -2713,7 +2793,7 @@ export class CanvasEngine {
           cctx.filter = 'none';
           cctx.clearRect(0, 0, tw, th);
           if (hasSolidBg) {
-            cctx.fillStyle = vm === 'black' ? '#000000' : (vm === 'white' ? '#ffffff' : '#00ff00');
+            cctx.fillStyle = solidBg;
             cctx.fillRect(0, 0, tw, th);
           }
           cctx.imageSmoothingEnabled = true;
@@ -3092,19 +3172,22 @@ export class CanvasEngine {
         ctx.lineDashOffset = 0;
       } else {
         // PS 矢量闭合路径：清爽 1.2px PS 蓝细线 + 微白描边，零填充遮挡
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+        // 钢笔工作路径使用用户自定义颜色 + 自动明暗反差描边，确保任意浅/深底图上都清晰可见
+        const penCol = store.penPathColor || '#2563eb';
+        const penHalo = this._getPenHaloColor(penCol);
+        ctx.strokeStyle = penHalo;
         ctx.lineWidth = 2.2 * invZ;
         ctx.stroke();
-        ctx.strokeStyle = '#2563eb';
-        ctx.lineWidth = 1.25 * invZ;
+        ctx.strokeStyle = penCol;
+        ctx.lineWidth = 1.35 * invZ;
         ctx.stroke();
 
         if (store.tool === 'pen') {
           const sq = 3.2 * invZ;
           for (const p of pts) {
             ctx.fillStyle = '#ffffff';
-            ctx.strokeStyle = '#2563eb';
-            ctx.lineWidth = 1.2 * invZ;
+            ctx.strokeStyle = penCol;
+            ctx.lineWidth = 1.25 * invZ;
             ctx.fillRect(p.x - sq, p.y - sq, sq * 2, sq * 2);
             ctx.strokeRect(p.x - sq, p.y - sq, sq * 2, sq * 2);
           }
@@ -3112,13 +3195,16 @@ export class CanvasEngine {
       }
     }
 
-    // 钢笔悬停路径线段中途：高亮蓝色插点圆圈提示（点击 De Casteljau 零变形加锚点！）
+    const penCol = store.penPathColor || '#2563eb';
+    const penHalo = this._getPenHaloColor(penCol);
+
+    // 钢笔悬停路径线段中途：高亮插点圆圈提示（点击 De Casteljau 零变形加锚点！）
     if (store.tool === 'pen' && this.penHoverSeg && !this.drag) {
       ctx.beginPath();
       ctx.arc(this.penHoverSeg.x, this.penHoverSeg.y, 5.5 * invZ, 0, Math.PI * 2);
-      ctx.fillStyle = '#2563eb';
+      ctx.fillStyle = penCol;
       ctx.fill();
-      ctx.strokeStyle = '#ffffff';
+      ctx.strokeStyle = penHalo;
       ctx.lineWidth = 1.6 * invZ;
       ctx.stroke();
     }
@@ -3134,7 +3220,7 @@ export class CanvasEngine {
       ctx.strokeStyle = 'rgba(255,255,255,0.92)';
       ctx.lineWidth = 2.0 * invZ;
       ctx.stroke();
-      ctx.strokeStyle = '#2563eb';
+      ctx.strokeStyle = penCol;
       ctx.lineWidth = 1.25 * invZ;
       ctx.stroke();
     }
@@ -3170,14 +3256,14 @@ export class CanvasEngine {
       }, 150);
     }
 
-    // 3. 正在绘制的钢笔开放路径（纯正 PS 蓝细线 + 锚点手柄）
+    // 3. 正在绘制的钢笔开放路径（自定义路径颜色 + 反差外描边 + 锚点手柄）
     if (this.penPoints.length > 0) {
       tracePath(this.penPoints, false);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.strokeStyle = penHalo;
       ctx.lineWidth = 2.2 * invZ;
       ctx.stroke();
-      ctx.strokeStyle = '#2563eb';
-      ctx.lineWidth = 1.25 * invZ;
+      ctx.strokeStyle = penCol;
+      ctx.lineWidth = 1.35 * invZ;
       ctx.stroke();
 
       // 实时橡皮筋预览曲线到光标
@@ -3187,8 +3273,8 @@ export class CanvasEngine {
         ctx.moveTo(last.x, last.y);
         ctx.bezierCurveTo(last.hxOut, last.hyOut, this.lastCursorArt.x, this.lastCursorArt.y, this.lastCursorArt.x, this.lastCursorArt.y);
         ctx.setLineDash([4 * invZ, 4 * invZ]);
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 1.15 * invZ;
+        ctx.strokeStyle = penCol;
+        ctx.lineWidth = 1.25 * invZ;
         ctx.stroke();
         ctx.setLineDash([]);
       }
@@ -3202,43 +3288,55 @@ export class CanvasEngine {
           ctx.beginPath();
           ctx.moveTo(p.x, p.y);
           ctx.lineTo(p.hxIn, p.hyIn);
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 1.0 * invZ;
+          ctx.strokeStyle = penCol;
+          ctx.lineWidth = 1.05 * invZ;
           ctx.stroke();
           ctx.beginPath();
           ctx.arc(p.hxIn, p.hyIn, hr, 0, Math.PI * 2);
-          ctx.fillStyle = '#38bdf8';
+          ctx.fillStyle = penCol;
           ctx.fill();
         }
         if (p.hxOut !== p.x || p.hyOut !== p.y) {
           ctx.beginPath();
           ctx.moveTo(p.x, p.y);
           ctx.lineTo(p.hxOut, p.hyOut);
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 1.0 * invZ;
+          ctx.strokeStyle = penCol;
+          ctx.lineWidth = 1.05 * invZ;
           ctx.stroke();
           ctx.beginPath();
           ctx.arc(p.hxOut, p.hyOut, hr, 0, Math.PI * 2);
-          ctx.fillStyle = '#38bdf8';
+          ctx.fillStyle = penCol;
           ctx.fill();
         }
         // 起点悬停闭合圆环提示（与 _isHoveringPenCloseStart 1:1 严格同步，亮圈必可闭合！）
         if (i === 0 && this.lastCursorArt && this._isHoveringPenCloseStart(this.lastCursorArt.x, this.lastCursorArt.y)) {
           ctx.beginPath();
           ctx.arc(p.x, p.y, 10 * invZ, 0, Math.PI * 2);
-          ctx.strokeStyle = '#2563eb';
+          ctx.strokeStyle = penCol;
           ctx.lineWidth = 2.0 * invZ;
           ctx.stroke();
         }
-        ctx.fillStyle = i === this.penPoints.length - 1 ? '#2563eb' : '#ffffff';
-        ctx.strokeStyle = '#2563eb';
-        ctx.lineWidth = 1.2 * invZ;
+        ctx.fillStyle = i === this.penPoints.length - 1 ? penCol : '#ffffff';
+        ctx.strokeStyle = penCol;
+        ctx.lineWidth = 1.25 * invZ;
         ctx.fillRect(p.x - sq, p.y - sq, sq * 2, sq * 2);
         ctx.strokeRect(p.x - sq, p.y - sq, sq * 2, sq * 2);
       }
     }
 
     ctx.restore();
+  }
+
+  _getPenHaloColor(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+    if (!m) return 'rgba(255, 255, 255, 0.78)';
+    const n = parseInt(m[1], 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    // 亮色路径配深色外描边，暗色路径配白色外描边，确保在黑白/浅色背景上都清晰
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    return luma > 185 ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.80)';
   }
 
   _drawPaneTag(ctx, x, y, text, accent = false) {

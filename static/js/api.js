@@ -578,4 +578,31 @@ export const API = {
     });
     return parseJsonSafe(r);
   },
+
+  async saveLcproj(projectId, { pickDialog = true, targetPath = '' } = {}) {
+    const r = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/save-lcproj`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pick_dialog: pickDialog, target_path: targetPath }),
+    });
+    return parseJsonSafe(r);
+  },
+
+  async openLcproj({ filePath = '' } = {}) {
+    const r = await fetch('/api/v1/projects/open-lcproj', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file_path: filePath }),
+    });
+    return parseJsonSafe(r);
+  },
+
+  async revealFile(path) {
+    const r = await fetch('/api/v1/system/reveal-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    return parseJsonSafe(r);
+  },
 };

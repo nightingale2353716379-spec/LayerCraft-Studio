@@ -1583,9 +1583,14 @@ export class PrepBoardController {
     if (!this.projectId || !nodeId || nodeId === 'root') return;
     const splitCnt = Number(this.getSplitLayerCount?.() || 0);
     if (splitCnt > 0) {
-      const ok = window.confirm(
-        `当前工程已有 ${splitCnt} 个已拆分图层。\n将此节点「设为终稿」会替换 L00 底层参考原画（旧原画会自动备份，随时可按 Ctrl+Z 或点顶部「↩ 撤回 L00」一键恢复）。\n\n确定要替换 L00 原画吗？`
-      );
+      const ok = typeof window.appConfirm === 'function'
+        ? await window.appConfirm(
+            `当前工程已有 ${splitCnt} 个已拆分图层。\n将此节点「设为终稿」会替换 L00 底层参考原画（旧原画会自动备份，随时可按 Ctrl+Z 或点顶部「↩ 撤回 L00」一键恢复）。\n\n确定要替换 L00 原画吗？`,
+            { title: '替换工程 L00 底图', okText: '确认替换' }
+          )
+        : window.confirm(
+            `当前工程已有 ${splitCnt} 个已拆分图层。\n将此节点「设为终稿」会替换 L00 底层参考原画（旧原画会自动备份，随时可按 Ctrl+Z 或点顶部「↩ 撤回 L00」一键恢复）。\n\n确定要替换 L00 原画吗？`
+          );
       if (!ok) return;
     }
     try {

@@ -14,7 +14,7 @@
       <img src="/static/img/logo.png?v=4.0" alt="LayerCraft Studio" style="width:68px;height:68px;border-radius:16px;box-shadow:0 10px 30px rgba(62,163,125,0.28);border:1px solid rgba(255,255,255,0.12);" />
       <div style="display:flex;align-items:center;gap:8px;">
         <span style="font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#f8fafc;">LayerCraft Studio</span>
-        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(62,163,125,0.18);color:#6ee7b7;border:1px solid rgba(62,163,125,0.38);">v0.2.3-beta</span>
+        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(62,163,125,0.18);color:#6ee7b7;border:1px solid rgba(62,163,125,0.38);">v0.2.4-beta</span>
       </div>
       <div style="font-size:12.5px;color:#8c96a8;margin-top:-6px;">4K / 5K 二次元商业级拆图、精修与特效工坊</div>
       <div style="width:248px;height:4px;border-radius:999px;margin-top:8px;background:rgba(255,255,255,0.08);overflow:hidden;">
@@ -119,15 +119,21 @@
         <button id="btnNewProject" class="btn icon-only ut-mini-btn" title="新建原图工程 (Ctrl+N)">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         </button>
-        <div class="seg-group">
-          <button id="btnUndo" class="btn icon-only ut-mini-btn" title="撤销 (Ctrl+Z)" disabled>
+        <div id="topUndoGroup" class="seg-group">
+          <button id="btnUndo" class="btn icon-only ut-mini-btn" data-tip-title="撤销上一步" data-tip-kbd="Ctrl+Z" data-tip-desc="回退上一步画笔、选区、抠图或图层顺序操作" disabled>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
           </button>
-          <button id="btnRedo" class="btn icon-only ut-mini-btn" title="重做 (Ctrl+Y)" disabled>
+          <button id="btnRedo" class="btn icon-only ut-mini-btn" data-tip-title="重做操作" data-tip-kbd="Ctrl+Y" data-tip-desc="恢复刚刚撤销的操作步骤" disabled>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>
           </button>
-          <button id="btnProjectHistory" class="btn icon-only ut-mini-btn" title="工程时光机与还原点（Ctrl+S 存还原点 · 关软件误删图层也能一键救回）">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+          <button id="btnActionHistory" class="btn ut-mini-btn history-trigger-btn" data-tip-title="操作历史记录" data-tip-desc="列出当前会话每一步操作，点击任意行一键回退/前进；可在顶部自由设定最大保存步数（10~200 步）">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+            <span class="ut-btn-txt">历史</span>
+            <span id="actionHistoryCount" class="ut-count-pill">0</span>
+          </button>
+          <button id="btnProjectHistory" class="btn ut-mini-btn history-trigger-btn" data-tip-title="工程存档 (.lcproj) 与时光机" data-tip-kbd="Ctrl+S" data-tip-desc="可弹出系统文件查看器自选路径另存为 .lcproj 专用单文件工程，也可打开已有 .lcproj 或管理磁盘时光机还原点">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+            <span class="ut-btn-txt">存档</span>
           </button>
         </div>
       </div>
@@ -161,7 +167,11 @@
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span>导出</span>
       </button>
-      <button id="btnOpenSettings" class="btn icon-only ut-mini-btn" title="设置（外观主题 / PS·SAI 布局 / 暂存盘 / 快捷键 · Ctrl+,）">
+      <button id="btnFeatureTour" type="button" class="btn ut-mini-btn ut-tour-btn ut-editor-only" data-tip-title="功能位置导览" data-tip-desc="15 秒聚光灯带你认清：撤销/历史/存档、画布精度切换、钢笔取色与路径历史都在哪">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span class="ut-btn-txt">导览</span>
+      </button>
+      <button id="btnOpenSettings" class="btn icon-only ut-mini-btn" data-tip-title="偏好设置" data-tip-kbd="Ctrl+," data-tip-desc="外观主题、PS/SAI 布局、暂存盘目录、历史步数与快捷键配置">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       </button>
     </div>
@@ -172,6 +182,7 @@
     <aside class="home-sidebar">
       <button id="btnHomeNewProj" class="btn primary home-cta">+ 新建原图工程</button>
       <button id="btnHomeImportPsd" class="btn home-cta">导入已有 PSD</button>
+      <button id="btnHomeOpenLcproj" class="btn home-cta" title="使用系统文件查看器打开任意盘符保存的 .lcproj 专用工程文件">📂 打开 .lcproj 工程</button>
       <div class="home-nav">
         <button id="btnHomeBackEditor" class="home-nav-item">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
@@ -692,6 +703,34 @@
             </div>
           </div>
 
+          <!-- 图层增删与显示模式工具条（默认在图层树正上方，支持点击右侧 ↕ 一键切换置顶/置底） -->
+          <div id="layerActionsBar" class="layer-bottom-bar is-top">
+            <div class="lab-row">
+              <button id="btnNewLayer" type="button" class="btn lab-btn" data-tip-title="新建图层" data-tip-desc="在图层树中新增一个空白/待拆图层">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+                <span>建层</span>
+              </button>
+              <button id="btnNewFolder" type="button" class="btn lab-btn" data-tip-title="新建文件夹组" data-tip-desc="创建一个嵌套图层分组用于整理部件">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+                <span>建组</span>
+              </button>
+              <button id="btnDeleteLayerQuick" type="button" class="btn lab-btn lab-danger" data-tip-title="删除选中图层 / 分组" data-tip-kbd="Delete" data-tip-desc="删除当前选中的图层或分组（支持 Ctrl+Z 一键撤销）">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                <span>删除</span>
+              </button>
+              <button id="btnToggleLayerBarPos" type="button" class="btn lab-pos-btn" data-tip-title="切换操作栏位置" data-tip-desc="在「图层树上方（SAI2 习惯）」与「图层树底部（PS 习惯）」之间一键切换并记住偏好">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 8 12 3 17 8"/><polyline points="7 16 12 21 17 16"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+              </button>
+            </div>
+            <div class="lab-row lab-row-sub">
+              <button id="btnOrigTop" type="button" class="btn lab-btn-sm" data-tip-title="原画 L00 置顶 / 置底" data-tip-desc="切换 L00 原画参考在图层树中的顶部/底部位置">原画顶</button>
+              <div class="seg-group lab-seg">
+                <button id="btnDisplayStack" type="button" class="btn active" data-tip-title="叠合显示" data-tip-desc="显示所有打开眼睛的图层合成效果">叠合</button>
+                <button id="btnDisplaySingle" type="button" class="btn" data-tip-title="仅看单层" data-tip-desc="只单独显示当前选中的图层或组">单层</button>
+              </div>
+            </div>
+          </div>
+
           <div class="filter-bar">
             <input id="layerSearch" class="search-input" type="search" placeholder="搜索图层名 / 编号..." aria-label="搜索图层" />
             <div class="filter-chips">
@@ -726,18 +765,6 @@
           <div id="soloBanner" class="solo-banner" hidden>
             <span>独显中：<b id="soloName">--</b></span>
             <button id="btnExitSolo" type="button">退出独显</button>
-          </div>
-
-          <!-- 28px PS 经典图层底栏 -->
-          <div class="layer-bottom-bar">
-            <button id="btnNewLayer" type="button" class="btn" title="新建待拆图层">+ 层</button>
-            <button id="btnNewFolder" type="button" class="btn" title="新建文件夹组">+ 组</button>
-            <button id="btnDeleteLayerQuick" type="button" class="btn" title="删除当前选中图层或分组 (Delete，支持 Ctrl+Z 撤销)" style="color:var(--bad)">删除</button>
-            <button id="btnOrigTop" type="button" class="btn" title="切换 L00 原画置顶/置底">原画顶</button>
-            <div class="seg-group" style="margin-left:auto">
-              <button id="btnDisplayStack" type="button" class="btn active">叠合</button>
-              <button id="btnDisplaySingle" type="button" class="btn">单层</button>
-            </div>
           </div>
 
           <!-- 等宽三列快速质检底条（零切换 Tab 直接点通过/返工/抗锯齿） -->
@@ -946,14 +973,21 @@
       <!-- 眼平视口检视与质检主行动条（36px，跨拆层/修检/特效统一唯一真源） -->
       <div id="canvasViewStrip" class="canvas-view-strip">
         <div class="cvs-group">
-          <button id="btnViewBgCycle" type="button" class="cvs-btn" title="快速循环切换背景底色：洋葱皮 / 纯黑 / 纯白 / 亮绿 / 棋盘格 (G)">底色: 洋葱</button>
+          <button id="btnViewBgCycle" type="button" class="cvs-btn cvs-bg-trigger" data-tip-title="画布背景调整（SAI2 风格）" data-tip-kbd="G" data-tip-desc="点击展开：浅/深透明格、纯白、纯黑、中灰、亮绿、洋葱皮，或自由调任意纯色背景查白边与不同颜色部件；按 G 键快速循环切换">
+            <span id="viewBgSwatch" class="cvs-bg-dot is-checker-light"></span>
+            <span id="viewBgLabel">背景: 洋葱</span>
+            <span class="cvs-caret">▾</span>
+          </button>
           <select id="viewModeSelect" class="sr-select" aria-label="视图背景模式" hidden>
             <option value="onion">洋葱皮</option>
             <option value="wipe">卷帘对比</option>
-            <option value="black">纯黑盲审</option>
-            <option value="white">纯白盲审</option>
-            <option value="green">亮绿盲审</option>
-            <option value="checker">棋盘格</option>
+            <option value="checker">浅色透明格</option>
+            <option value="checker_dark">深色透明格</option>
+            <option value="white">纯白背景</option>
+            <option value="black">纯黑背景</option>
+            <option value="gray">中灰背景</option>
+            <option value="green">亮绿背景</option>
+            <option value="custom">自定义背景色</option>
           </select>
           <div class="onion-mini" title="L00 原画参考叠底透明度">
             <span>L00</span>
@@ -961,8 +995,22 @@
             <span id="origOpacityVal" class="mono-val">45%</span>
           </div>
           <span class="vs-sep"></span>
-          <button id="btnSideCompare" type="button" class="cvs-btn" title="左右同步并排对照原画 L00（带同步准星）">并排原画</button>
+          <button id="btnSideCompare" type="button" class="cvs-btn cvs-hero-compare" data-tip-title="并排原画 1:1 同步对照（核心推荐）" data-tip-desc="左侧原画 L00 · 右侧当前拆分合成，放大看纹理与修图时双侧光标 1:1 实时同步">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+            <span>并排原画</span>
+          </button>
           <button id="btnViewWipe" type="button" class="cvs-btn" title="卷帘滑动对比原画 (2)">卷帘</button>
+          <div id="topQualitySeg" class="sb-quality-seg cvs-quality-pill" data-tip-title="画布实时预览精度" data-tip-desc="随时切换预览分辨率：觉得卡顿切 2K/1080P 提速，放大修纹理点右侧「原图1:1」拉满原始像素；绝不影响导出 PSD 画质">
+            <span class="cvs-q-lbl">画质</span>
+            <select id="topQualitySelect" class="sb-q-select" aria-label="顶栏切换画布预览精度">
+              <option value="1440">1080P</option>
+              <option value="2k">2K</option>
+              <option value="3072">3K</option>
+              <option value="3840">4K</option>
+            </select>
+            <button id="btnTopQFull" type="button" class="sb-q-btn" data-quick-q="full" data-tip-title="原图 1:1 无损精度" data-tip-desc="一键拉满 4K/5K 原始分辨率显示，逐像素对比原画纹理">原图1:1</button>
+          </div>
+          <span class="vs-sep"></span>
           <button id="btnFlipX" type="button" class="cvs-btn" title="水平镜像翻转 (F)">镜像</button>
           <button id="btnRotLeft" type="button" class="cvs-btn icon-mini" title="逆时针旋转 15°">↺</button>
           <button id="rotReadout" type="button" class="cvs-btn mono-val" title="点击复位旋转">0°</button>
@@ -1134,10 +1182,15 @@
         <div id="selectToolbar" class="float-pill select-hud" hidden>
           <span id="selModeTag" class="brush-mode-tag">钢笔路径</span>
           <div id="selPenBox" class="sel-subbox">
-            <span id="selPenStatus" class="hint-text">右键或 Ctrl+Enter 建立选区 · Alt 断手柄</span>
+            <span id="selPenStatus" class="hint-text">右键/Ctrl+Enter 建选区 · Alt 断手柄</span>
+            <button id="btnPenColorTrigger" type="button" class="btn pen-color-trigger" title="自定义钢笔路径颜色（打开自由取色盘 / 输入 HEX 色号）">
+              <span id="penColorDot" class="pen-color-dot" style="background:#2563eb"></span>
+              <span>路径色</span>
+            </button>
             <button id="btnPenMakeSel" class="btn primary-soft" disabled title="PS 建立选区弹窗（可设羽化半径、新建/添加到选区/从选区减去 · 快捷 Ctrl+Enter）">建立选区</button>
             <button id="btnPenClose" class="btn" disabled>闭合路径</button>
             <button id="btnPenUndoPt" class="btn" disabled>退一点</button>
+            <button id="btnPenHistory" class="btn" title="查看钢笔路径历史记录，一键复选选区或重新编辑路径">路径历史 (0)</button>
           </div>
           <div id="selWandBox" class="sel-subbox" hidden>
             <span class="hint-text">容差</span>
@@ -1161,6 +1214,141 @@
           <button id="btnSelCopyLayer" class="btn" disabled title="PS 经典 Ctrl+J：将选区复制到新图层（原层不变）">复制层 ^J</button>
           <button id="btnSelExtract" class="btn primary" disabled title="PS 经典 Ctrl+Shift+J：将选区剪切到新图层">剪切层 ^⇧J</button>
           <button id="btnSelClear" class="btn" disabled title="PS 经典 Ctrl+D：取消选区并清空路径">取消选区 ^D</button>
+        </div>
+
+        <!-- 操作历史记录悬浮抽屉（PS History 风格，可点击跳转任意步 + 实时调最大保存步数） -->
+        <div id="actionHistoryPopover" class="lc-floating-popover history-popover" hidden>
+          <div class="lc-pop-head">
+            <span class="lc-pop-title">操作历史记录</span>
+            <div class="lc-pop-tools">
+              <label class="lc-pop-limit" title="设置操作历史记录最大保存步数（10 ~ 200 步）">
+                <span>步数上限</span>
+                <input id="historyLimitInput" type="number" min="10" max="200" step="5" value="50" />
+              </label>
+              <button id="btnClearActionHistory" type="button" class="btn btn-xs" title="清空当前会话的操作历史">清空</button>
+              <button id="btnCloseActionHistory" type="button" class="lc-dialog-close" title="关闭">×</button>
+            </div>
+          </div>
+          <div id="actionHistoryMeta" class="lc-pop-sub">当前第 0 步 · 最多保存 50 步（点击任意行一键回退/前进）</div>
+          <div id="actionHistoryList" class="lc-pop-list"></div>
+        </div>
+
+        <!-- SAI 2 风格画布背景调整面板（深/浅透明格 + 白/黑/灰/绿/洋葱 + 自由自定义纯色背景） -->
+        <div id="canvasBgPopover" class="lc-floating-popover canvas-bg-popover" hidden>
+          <div class="lc-pop-head">
+            <span class="lc-pop-title">画布背景调整</span>
+            <div class="lc-pop-tools">
+              <span style="font-size:10.5px;color:var(--text-3)">快捷键 G 循环</span>
+              <button id="btnCloseCanvasBg" type="button" class="lc-dialog-close" title="关闭">×</button>
+            </div>
+          </div>
+          <div class="cbg-body">
+            <div class="cbg-modes-grid">
+              <button type="button" class="cbg-mode-btn" data-cbg-mode="checker">
+                <i class="cbg-ico is-checker-light"></i><span>浅透明格</span>
+              </button>
+              <button type="button" class="cbg-mode-btn" data-cbg-mode="checker_dark">
+                <i class="cbg-ico is-checker-dark"></i><span>深透明格</span>
+              </button>
+              <button type="button" class="cbg-mode-btn" data-cbg-mode="white">
+                <i class="cbg-ico" style="background:#ffffff"></i><span>纯白</span>
+              </button>
+              <button type="button" class="cbg-mode-btn" data-cbg-mode="black">
+                <i class="cbg-ico" style="background:#000000"></i><span>纯黑</span>
+              </button>
+              <button type="button" class="cbg-mode-btn" data-cbg-mode="gray">
+                <i class="cbg-ico" style="background:#808080"></i><span>中灰</span>
+              </button>
+              <button type="button" class="cbg-mode-btn" data-cbg-mode="green">
+                <i class="cbg-ico" style="background:#00ff00"></i><span>亮绿</span>
+              </button>
+              <button type="button" class="cbg-mode-btn" data-cbg-mode="onion">
+                <i class="cbg-ico is-onion"></i><span>洋葱 L00</span>
+              </button>
+              <button type="button" class="cbg-mode-btn" data-cbg-mode="custom">
+                <i id="cbgCustomIco" class="cbg-ico" style="background:#00ff66"></i><span>自定义色</span>
+              </button>
+            </div>
+            <div class="cbg-custom-sec">
+              <div class="cbg-sec-lbl">任意自定义纯色背景（拖动实时生效，方便查各色部件）</div>
+              <div class="pcp-sv-wrap cbg-sv-wrap" id="bgSvWrap">
+                <canvas id="bgSvCanvas" width="256" height="128"></canvas>
+                <span id="bgSvCursor" class="pcp-sv-cursor"></span>
+              </div>
+              <div class="pcp-hue-row">
+                <span id="bgColorPreview" class="pcp-preview"></span>
+                <div class="pcp-hue-wrap">
+                  <input id="bgHueSlider" type="range" min="0" max="360" step="1" value="144" aria-label="背景色相" />
+                </div>
+              </div>
+              <div class="pcp-inputs-row">
+                <label class="pcp-hex-field">
+                  <span>HEX</span>
+                  <input id="bgHexInput" type="text" maxlength="7" value="#00ff66" spellcheck="false" />
+                </label>
+                <label class="pcp-rgb-field"><span>R</span><input id="bgRInput" type="number" min="0" max="255" value="0" /></label>
+                <label class="pcp-rgb-field"><span>G</span><input id="bgGInput" type="number" min="0" max="255" value="255" /></label>
+                <label class="pcp-rgb-field"><span>B</span><input id="bgBInput" type="number" min="0" max="255" value="102" /></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 钢笔自定义颜色 HSV 自由取色盘（支持二维色板拖拽 + 360°色相条 + HEX/RGB 精确输入） -->
+        <div id="penColorPopover" class="lc-floating-popover pen-color-popover" hidden>
+          <div class="lc-pop-head">
+            <span class="lc-pop-title">自定义钢笔路径颜色</span>
+            <div class="lc-pop-tools">
+              <button id="btnPenColorReset" type="button" class="btn btn-xs" title="恢复默认蓝色">默认</button>
+              <button id="btnClosePenColor" type="button" class="lc-dialog-close" title="关闭">×</button>
+            </div>
+          </div>
+          <div class="pcp-body">
+            <div class="pcp-sv-wrap" id="penSvWrap">
+              <canvas id="penSvCanvas" width="224" height="148"></canvas>
+              <span id="penSvCursor" class="pcp-sv-cursor"></span>
+            </div>
+            <div class="pcp-hue-row">
+              <span id="penColorPreview" class="pcp-preview"></span>
+              <div class="pcp-hue-wrap" id="penHueWrap">
+                <input id="penHueSlider" type="range" min="0" max="360" step="1" value="221" aria-label="色相" />
+              </div>
+            </div>
+            <div class="pcp-inputs-row">
+              <label class="pcp-hex-field">
+                <span>HEX</span>
+                <input id="penHexInput" type="text" maxlength="7" value="#2563eb" spellcheck="false" />
+              </label>
+              <label class="pcp-rgb-field"><span>R</span><input id="penRInput" type="number" min="0" max="255" value="37" /></label>
+              <label class="pcp-rgb-field"><span>G</span><input id="penGInput" type="number" min="0" max="255" value="99" /></label>
+              <label class="pcp-rgb-field"><span>B</span><input id="penBInput" type="number" min="0" max="255" value="235" /></label>
+            </div>
+            <div class="pcp-quick-row">
+              <span class="pcp-quick-lbl">快捷</span>
+              <button type="button" class="pen-swatch" data-pen-color="#2563eb" style="background:#2563eb" title="经典蓝"></button>
+              <button type="button" class="pen-swatch" data-pen-color="#ef4444" style="background:#ef4444" title="高对比红"></button>
+              <button type="button" class="pen-swatch" data-pen-color="#22c55e" style="background:#22c55e" title="荧光绿"></button>
+              <button type="button" class="pen-swatch" data-pen-color="#facc15" style="background:#facc15" title="亮黄"></button>
+              <button type="button" class="pen-swatch" data-pen-color="#ec4899" style="background:#ec4899" title="洋红"></button>
+              <button type="button" class="pen-swatch" data-pen-color="#06b6d4" style="background:#06b6d4" title="亮青"></button>
+              <button type="button" class="pen-swatch" data-pen-color="#ffffff" style="background:#ffffff" title="纯白"></button>
+              <button type="button" class="pen-swatch" data-pen-color="#111827" style="background:#111827" title="纯黑"></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 钢笔路径历史记录悬浮抽屉（支持矢量缩略预览 + 一键复选 / 加选 / 载入编辑） -->
+        <div id="penHistoryPopover" class="lc-floating-popover pen-history-popover" hidden>
+          <div class="lc-pop-head">
+            <span class="lc-pop-title">钢笔路径历史</span>
+            <div class="lc-pop-tools">
+              <button id="btnSaveCurrentPenPath" type="button" class="btn btn-xs primary-soft" title="将当前画布上的钢笔路径/选区手动保存到历史">+ 存当前</button>
+              <button id="btnClearPenHistory" type="button" class="btn btn-xs" title="清空当前工程的钢笔路径历史">清空</button>
+              <button id="btnClosePenHistory" type="button" class="lc-dialog-close" title="关闭">×</button>
+            </div>
+          </div>
+          <div class="lc-pop-sub">闭合路径或建立选区时自动记录（按工程本地保存，随时一键复选）</div>
+          <div id="penHistoryList" class="lc-pop-list"></div>
         </div>
 
         <div id="brushToolbar" class="float-pill brush-hud" hidden>
@@ -1244,8 +1432,19 @@
           <button id="btnLiveSplitStop" type="button" class="btn bad-btn" style="height:24px;padding:0 9px;font-size:11.5px">停止</button>
         </div>
         <canvas id="studioCanvas"></canvas>
-        <!-- 暗房安全型特殊视图退出浮标 -->
+        <!-- 暗房安全型特殊视图退出浮标（顶部居中大号醒目） -->
         <div id="activeModeExitBar" class="active-mode-exit-bar" hidden></div>
+        <!-- 自动找茬实时扫描进度条浮卡 -->
+        <div id="qcScanProgressCard" class="qc-scan-progress-card" hidden>
+          <div class="qsp-head">
+            <span class="qsp-spinner"></span>
+            <span id="qspTitle" class="qsp-title">正在自动找茬扫描...</span>
+            <span id="qspElapsed" class="mono-val qsp-elapsed">0.0s</span>
+            <strong id="qspPct" class="mono-val qsp-pct">0%</strong>
+          </div>
+          <div class="qsp-track"><div id="qspFill" class="qsp-fill" style="width:0%"></div></div>
+          <div id="qspStage" class="qsp-stage">正在读取原画与全部拆分图层...</div>
+        </div>
         <div id="stage3dOverlay" class="stage-3d-overlay" hidden>
           <div id="stage3dScene" class="stage-3d-scene"></div>
           <div id="stage3dHoverTag" class="stage-3d-hover-tag" hidden>--</div>
@@ -1302,36 +1501,35 @@
           <span id="cursorReadout" class="mono-val sb-coord">X 0 · Y 0</span>
           <span class="sb-hint">空格平移 · ` 速览原画 · / 锁透明 · Tab 纯画布</span>
         </div>
-        <div class="sb-center">
+        <div id="sbCenterGroup" class="sb-center">
+          <span class="sb-tag">缩放</span>
           <span id="zoomReadout" class="mono-val">100%</span>
-          <button id="btnZoomFit" type="button" class="sb-btn">适配</button>
-          <button id="btnZoom100" type="button" class="sb-btn">100%</button>
-          <button id="btnZoom250" type="button" class="sb-btn">250%</button>
-          <button id="btnZoom500" type="button" class="sb-btn">500%</button>
+          <button id="btnZoomFit" type="button" class="sb-btn" data-tip-title="适配画布" data-tip-kbd="0" data-tip-desc="让整张原画完整缩放适配到当前窗口大小">适配</button>
+          <button id="btnZoom100" type="button" class="sb-btn" data-tip-title="100% 视图" data-tip-kbd="=" data-tip-desc="按 1:1 屏幕像素放大观察细节">100%</button>
+          <button id="btnZoom250" type="button" class="sb-btn" data-tip-title="250% 放大" data-tip-desc="快速放大检查发梢与五官边缘">250%</button>
+          <button id="btnZoom500" type="button" class="sb-btn" data-tip-title="500% 像素级" data-tip-desc="高倍放大检查像素白边与溢色">500%</button>
           <span class="stat-sep">|</span>
-          <div class="sb-quality-seg" title="一键切换画布展示精度（左侧为省显存档位，可点击选 1080P/2K/3K/4K；右侧 1:1 一键拉满原始像素）">
-            <select id="quickQualitySelect" class="sb-q-select" aria-label="快速切换画布预览精度">
-              <option value="1440">1080P</option>
-              <option value="2k">2K</option>
-              <option value="3072">3K</option>
-              <option value="3840">4K</option>
-            </select>
-            <button id="btnQuickQFull" type="button" class="sb-q-btn" data-quick-q="full" title="一键切换 1:1 原始全分辨率无损显示">1:1</button>
-          </div>
+          <span id="sbCanvasDim" class="mono-val sb-info-pill" data-tip-title="当前原画原始分辨率" data-tip-desc="最终导出 PSD / PNG 时严格保持此原始分辨率">--×--</span>
         </div>
-        <button id="sysMetricsPill" type="button" class="sys-metrics-pill" title="点击打开「设置 → 数据与存储」切换暂存盘或清理缓存">
-          <span class="sm-item">
-            <span class="sm-lbl">内存</span>
-            <span class="sm-bar"><i id="smRamFill" style="width:0%"></i></span>
-            <span id="smRamVal" class="mono-val">--%</span>
-          </span>
+        <div class="sb-right">
+          <button id="sysMetricsPill" type="button" class="sys-metrics-pill" title="点击打开「设置 → 数据与存储」切换暂存盘或清理缓存">
+            <span class="sm-item">
+              <span class="sm-lbl">内存</span>
+              <span class="sm-bar"><i id="smRamFill" style="width:0%"></i></span>
+              <span id="smRamVal" class="mono-val">--%</span>
+            </span>
+            <span class="stat-sep">|</span>
+            <span class="sm-item">
+              <span id="smDiskLbl" class="sm-lbl">暂存盘</span>
+              <span class="sm-bar"><i id="smDiskFill" style="width:0%"></i></span>
+              <span id="smDiskVal" class="mono-val">--%</span>
+            </span>
+          </button>
           <span class="stat-sep">|</span>
-          <span class="sm-item">
-            <span id="smDiskLbl" class="sm-lbl">暂存盘</span>
-            <span class="sm-bar"><i id="smDiskFill" style="width:0%"></i></span>
-            <span id="smDiskVal" class="mono-val">--%</span>
+          <span id="sbClockPill" class="mono-val sb-clock-plain" data-tip-title="当前日期与时间" data-tip-desc="本次已专注修图 0 分钟">
+            <span id="sbClockText">---- --:--:--</span>
           </span>
-        </button>
+        </div>
       </div>
     </section>
   </main>
@@ -1639,6 +1837,10 @@
                     <option value="100">最近 100 个还原点</option>
                   </select>
                 </label>
+                <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px" title="类似 PS 性能中的历史记录状态步数（10~200 步），调大可回退更远，调小更省内存">
+                  操作历史步数上限
+                  <input id="setUndoLimit" type="number" min="10" max="200" step="5" value="50" class="form-input" style="width:78px" />
+                </label>
               </div>
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
                 <small id="setAutoSaveStatusDesc" style="color:var(--text-3)">已开启 · 每 5 分钟自动存档（仅在有新改动时写入，不占冗余空间）</small>
@@ -1689,7 +1891,7 @@
               <div>
                 <div style="font-size:16px;font-weight:800;color:var(--text-1)">
                   LayerCraft Studio
-                  <span id="aboutVerPill" class="about-ver-pill">v0.2.3-beta</span>
+                  <span id="aboutVerPill" class="about-ver-pill">v0.2.4-beta</span>
                 </div>
                 <div id="aboutRuntimeMeta" style="font-size:12px;color:var(--text-3);margin-top:4px">
                   作者：夜莺Night · 交流群：1126290785 · 面向 Live2D / Spine / 4K-5K 动态壁纸
@@ -2244,19 +2446,34 @@
     </div>
   </div>
 
-  <!-- 工程时光机 / 历史还原点弹窗（Ctrl+S 手动点 + 删层/合并/拆层前自动磁盘备份，关软件重开照样救回） -->
+  <!-- 工程存档（.lcproj 专用格式自定义路径读写）+ 工程时光机还原点弹窗 -->
   <div id="projectHistoryModal" class="modal-backdrop" style="z-index:260" hidden>
-    <div class="modal-dialog" style="max-width:560px">
+    <div class="modal-dialog" style="max-width:600px">
       <div class="modal-head">
-        <h3>工程时光机 · 历史还原点</h3>
+        <h3>工程存档 (.lcproj) · 时光机</h3>
         <button id="btnCloseProjectHistory" class="btn icon-only" type="button" title="关闭">✕</button>
       </div>
-      <div class="modal-body" style="padding:14px 18px;display:flex;flex-direction:column;gap:12px">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-          <div style="font-size:12px;color:var(--text-muted);line-height:1.5">
-            删除图层、合并或拆层前都会自动写入磁盘备份；随时按 <strong>Ctrl+S</strong> 可手动打还原点，<strong>关闭软件重开也能一键恢复误删图层</strong>。
+      <div class="modal-body" style="padding:14px 18px;display:flex;flex-direction:column;gap:14px">
+        <div class="lcproj-card">
+          <div class="lcproj-card-head">
+            <div>
+              <div class="lcproj-title">LayerCraft 专用单文件工程格式（<code>.lcproj</code>）</div>
+              <div class="lcproj-sub">无损打包原画、全部透明图层 PNG、嵌套目录/色标与原画画布，可像 PS 一样自选任意盘符路径保存、迁移或随时重新打开。</div>
+            </div>
           </div>
-          <button id="btnCreateManualCheckpoint" class="btn primary" type="button">保存当前还原点 (Ctrl+S)</button>
+          <div class="lcproj-actions">
+            <button id="btnSaveLcprojAs" class="btn primary" type="button">💾 另存为 .lcproj（自选路径）</button>
+            <button id="btnOpenLcprojFromModal" class="btn primary-soft" type="button">📂 打开 .lcproj 工程</button>
+            <button id="btnRevealLastLcproj" class="btn" type="button" hidden>定位文件</button>
+          </div>
+          <div id="lcprojLastPathBar" class="lcproj-last-path" hidden></div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)">
+          <div style="font-size:12px;color:var(--text-muted);line-height:1.5">
+            <strong>工程时光机（自动/手动还原点）</strong>：删层、合并或拆层前自动备份；按 <strong>Ctrl+S</strong> 可随时打点，关软件重开照样一键救回。
+          </div>
+          <button id="btnCreateManualCheckpoint" class="btn" type="button">+ 保存时光机还原点 (Ctrl+S)</button>
         </div>
         <div id="projectCheckpointList" class="cp-list">
           <div class="empty-hint">正在读取历史还原点...</div>
