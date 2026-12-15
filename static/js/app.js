@@ -4689,7 +4689,7 @@ function renderSettingsModal() {
   }
 
   $('setApiProvider').value = cfg.api?.provider || 'custom_agent';
-  $('setApiModel').value = cfg.api?.model || 'gemini-nano-banana-3';
+  $('setApiModel').value = cfg.api?.model || 'gemini-2.5-flash-image-preview';
   if ($('setApiPlanModel')) $('setApiPlanModel').value = cfg.api?.planModel || '';
   if ($('setApiKey')) $('setApiKey').value = cfg.api?.apiKey || '';
   $('setApiEndpoint').value = cfg.api?.endpoint || '';
@@ -6467,13 +6467,149 @@ function bindUiEvents() {
       showToast('API 与模型配置已加密保存至本机');
     }
   };
+  // 统一的中转站可用模型一键点选面板（复用于：设置页 / 新手向导 / AI 自动拆层弹窗，彻底消灭假绿灯！）
+  const escapeModelHtml = (s) => String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+  const renderApiModelPicker = (res, opts) => {
+    const {
+      msgEl,
+      pickerEl,
+      providerEl,
+      modelEl,
+      planModelEl = null,
+      retestFn = null,
+    } = opts || {};
+    const hasWarn = Boolean(res?.warning || res?.model_found === false || res?.suggested_provider);
+    if (msgEl) {
+      msgEl.style.color = hasWarn ? 'var(--warn)' : 'var(--ok)';
+      msgEl.textContent = `${hasWarn ? '⚠️' : '✅'} ${res?.message || '连接成功'}`;
+    }
+    if (!pickerEl) return;
+    const allModels = Array.isArray(res?.models) ? res.models : [];
+    const imgModels = Array.isArray(res?.image_models) ? res.image_models : [];
+    const visModels = Array.isArray(res?.vision_models) ? res.vision_models : [];
+    const sugProv = res?.suggested_provider || '';
+
+    if (!allModels.length && !sugProv) {
+      pickerEl.hidden = true;
+      pickerEl.innerHTML = '';
+      return;
+    }
+
+    pickerEl.hidden = false;
+    pickerEl.classList.toggle('is-warn', hasWarn);
+
+    const buildBody = (filterText = '') => {
+      const q = filterText.trim().toLowerCase();
+      const curModel = (modelEl?.value || '').trim().toLowerCase();
+      const curPlan = (planModelEl?.value || '').trim().toLowerCase();
+      const filt = (arr) => (q ? arr.filter((m) => m.toLowerCase().includes(q)) : arr);
+
+      const fImg = filt(imgModels);
+      const imgSet = new Set(imgModels);
+      const fOther = filt(allModels.filter((m) => !imgSet.has(m)));
+
+      let html = '';
+      if (sugProv) {
+        const sugLabel = sugProv === 'openai' ? 'OpenAI 兼容协议' : 'Google Gemini 原生协议';
+        html += `<div class="api-mp-switch-bar">
+          <span>💡 探测到该中转站在 <b>${sugLabel}</b> 下可用，推荐直接切换协议：</span>
+          <button type="button" class="btn primary-soft" data-mp-switch="${sugProv}" style="height:26px;padding:0 10px;font-size:11.5px">🔄 切到 ${sugLabel}</button>
+        </div>`;
+      }
+
+      html += `<div class="api-mp-head">
+        <span class="api-mp-title">📋 该中转站实测可用模型（共 ${allModels.length} 个 · 点击即填入生图模型）</span>
+        ${allModels.length > 10 ? `<input type="text" class="api-mp-search" placeholder="筛选模型名..." value="${escapeModelHtml(filterText)}" />` : ''}
+      </div>`;
+
+      if (fImg.length) {
+        html += `<div><div class="api-mp-group-label">🎨 识别到的生图 / 拆层推荐模型（点击设为生图模型）</div><div class="api-mp-chips">`;
+        for (const m of fImg) {
+          const act = m.toLowerCase() === curModel ? ' is-active' : '';
+          html += `<button type="button" class="api-model-chip is-img${act}" data-mp-pick-img="${escapeModelHtml(m)}" title="点击设为生图拆层模型">🎨 ${escapeModelHtml(m)}</button>`;
+        }
+        html += `</div></div>`;
+      } else if (!q) {
+        html += `<div style="color:var(--warn);font-size:11.5px">⚠️ 该分组下未识别到带 image / banana / flux / gpt-image 关键字的生图模型；如拆图报错，请确认中转站令牌分组是否包含画图渠道，或点击下方对应生图别名。</div>`;
+      }
+
+      if (fOther.length) {
+        const label = planModelEl
+          ? '🧠 其余可用模型（左键填入生图模型 · 右键填入「看图规划模型」）'
+          : '📦 其余可用模型（点击填入）';
+        html += `<div><div class="api-mp-group-label">${label}</div><div class="api-mp-chips">`;
+        for (const m of fOther) {
+          const act = m.toLowerCase() === curModel ? ' is-active' : '';
+          const planTag = (planModelEl && m.toLowerCase() === curPlan) ? ' · 规划' : '';
+          html += `<button type="button" class="api-model-chip${act}" data-mp-pick-img="${escapeModelHtml(m)}" data-mp-pick-plan="${escapeModelHtml(m)}" title="左键设生图模型${planModelEl ? ' / 右键设规划模型' : ''}">${escapeModelHtml(m)}${planTag}</button>`;
+        }
+        html += `</div></div>`;
+      }
+
+      pickerEl.innerHTML = html;
+
+      const searchEl = pickerEl.querySelector('.api-mp-search');
+      if (searchEl) {
+        searchEl.oninput = () => {
+          const pos = searchEl.selectionStart || searchEl.value.length;
+          buildBody(searchEl.value);
+          const nextIn = pickerEl.querySelector('.api-mp-search');
+          if (nextIn) { nextIn.focus(); nextIn.setSelectionRange(pos, pos); }
+        };
+      }
+
+      const swBtn = pickerEl.querySelector('[data-mp-switch]');
+      if (swBtn && providerEl) {
+        swBtn.onclick = () => {
+          providerEl.value = swBtn.dataset.mpSwitch;
+          showToast(`已切换协议为 ${swBtn.dataset.mpSwitch === 'openai' ? 'OpenAI 兼容协议' : 'Gemini 原生协议'}，正在重新校验...`);
+          if (typeof retestFn === 'function') retestFn();
+        };
+      }
+
+      pickerEl.querySelectorAll('[data-mp-pick-img]').forEach((chip) => {
+        chip.onclick = () => {
+          const m = chip.dataset.mpPickImg;
+          if (modelEl) modelEl.value = m;
+          // 如果未填规划模型且存在推荐视觉模型，顺手贴心自动回填
+          if (planModelEl && !planModelEl.value.trim() && res?.recommended_plan_model) {
+            planModelEl.value = res.recommended_plan_model;
+          }
+          if (msgEl) {
+            msgEl.style.color = 'var(--ok)';
+            msgEl.textContent = `✅ 已选中该站真实模型「${m}」（点击保存或开始拆层即可生效）`;
+          }
+          pickerEl.classList.remove('is-warn');
+          showToast(`已填入生图模型：${m}`);
+          buildBody(pickerEl.querySelector('.api-mp-search')?.value || '');
+        };
+        if (planModelEl) {
+          chip.oncontextmenu = (ev) => {
+            ev.preventDefault();
+            const m = chip.dataset.mpPickPlan || chip.dataset.mpPickImg;
+            planModelEl.value = m;
+            showToast(`已填入看图规划模型：${m}`);
+            buildBody(pickerEl.querySelector('.api-mp-search')?.value || '');
+          };
+        }
+      });
+    };
+
+    buildBody('');
+  };
+
   if ($('btnTestApiSettings')) {
-    $('btnTestApiSettings').onclick = async () => {
+    const runSettingsApiTest = async () => {
       const btn = $('btnTestApiSettings');
       const out = $('apiTestResult');
       btn.disabled = true;
-      btn.textContent = '测试连接中...';
-      if (out) out.textContent = '正在探测三方 API 接口与鉴权...';
+      btn.textContent = '拉取模型中...';
+      if (out) { out.style.color = 'var(--text-2)'; out.textContent = '正在探测接口并拉取该中转站真实可用模型列表...'; }
       try {
         const res = await API.testApi({
           provider: $('setApiProvider').value,
@@ -6482,22 +6618,28 @@ function bindUiEvents() {
           endpoint: $('setApiEndpoint').value.trim(),
         });
         if (!res.ok) throw new Error(res.error || '连接失败');
-        if (out) {
-          out.style.color = 'var(--ok)';
-          out.textContent = `✅ ${res.message}${res.model_found ? '' : '（提示：未在列表里看到所填模型名，若为中转隐藏模型可忽略）'}`;
-        }
-        showToast(res.message);
+        renderApiModelPicker(res, {
+          msgEl: out,
+          pickerEl: $('apiModelsPicker'),
+          providerEl: $('setApiProvider'),
+          modelEl: $('setApiModel'),
+          planModelEl: $('setApiPlanModel'),
+          retestFn: runSettingsApiTest,
+        });
+        showToast(res.warning ? '接口已通，但模型名不匹配——请在下方一键点选！' : res.message);
       } catch (err) {
         if (out) {
           out.style.color = 'var(--bad)';
           out.textContent = `❌ 测试失败：${err.message}`;
         }
+        if ($('apiModelsPicker')) $('apiModelsPicker').hidden = true;
         showToast(`API 测试失败：${err.message}`);
       } finally {
         btn.disabled = false;
-        btn.textContent = '🔌 测试 API 连通性';
+        btn.textContent = '🔌 测试并拉取可用模型';
       }
     };
+    $('btnTestApiSettings').onclick = runSettingsApiTest;
   }
   $('btnResetSettings').onclick = async () => {
     await settings.resetAll();
@@ -6903,11 +7045,12 @@ function bindUiEvents() {
     b.onclick = () => { settings.update({ preDeliveryGate: b.dataset.swQcgate === 'true' }); syncSetupWizardCards(); };
   });
   if ($('btnSwTestApi')) {
-    $('btnSwTestApi').onclick = async () => {
+    const runWizardApiTest = async () => {
       const btn = $('btnSwTestApi');
       const msg = $('swApiTestMsg');
       btn.disabled = true;
-      btn.textContent = '测试中...';
+      btn.textContent = '拉取模型中...';
+      if (msg) { msg.style.color = 'var(--text-2)'; msg.textContent = '正在探测接口并拉取可用模型...'; }
       try {
         const res = await API.testApi({
           provider: $('swApiProvider').value,
@@ -6916,14 +7059,22 @@ function bindUiEvents() {
           endpoint: ($('swApiEndpoint').value || '').trim(),
         });
         if (!res.ok) throw new Error(res.error || '连通失败');
-        if (msg) { msg.style.color = 'var(--ok)'; msg.textContent = `✅ ${res.message}`; }
+        renderApiModelPicker(res, {
+          msgEl: msg,
+          pickerEl: $('swModelsPicker'),
+          providerEl: $('swApiProvider'),
+          modelEl: $('swApiModel'),
+          retestFn: runWizardApiTest,
+        });
       } catch (err) {
         if (msg) { msg.style.color = 'var(--bad)'; msg.textContent = `❌ ${err.message}`; }
+        if ($('swModelsPicker')) $('swModelsPicker').hidden = true;
       } finally {
         btn.disabled = false;
-        btn.textContent = '🔌 测试 API 连通性';
+        btn.textContent = '🔌 测试并拉取可用模型';
       }
     };
+    $('btnSwTestApi').onclick = runWizardApiTest;
   }
 
   // Photoshop 2026 风格主页居中指令台（拖拽/选择原画或 PSD 直接创建开工 + 全功能宣传片）
@@ -8295,6 +8446,39 @@ function bindUiEvents() {
       m.value = $('srProviderSel').value === 'gemini' ? 'gemini-2.5-flash-image-preview' : 'gpt-image-1';
     }
   };
+
+  if ($('btnSrTestApi')) {
+    const runSplitModalApiTest = async () => {
+      const btn = $('btnSrTestApi');
+      const msg = $('srApiTestMsg');
+      btn.disabled = true;
+      btn.textContent = '拉取模型中...';
+      if (msg) { msg.style.color = 'var(--text-2)'; msg.textContent = '正在探测接口并拉取可用模型...'; }
+      try {
+        const res = await API.testApi({
+          provider: $('srProviderSel').value,
+          model: $('srModelInput').value.trim(),
+          apiKey: ($('srApiKeyInput').value || '').trim(),
+          endpoint: ($('srEndpointInput').value || '').trim(),
+        });
+        if (!res.ok) throw new Error(res.error || '连接失败');
+        renderApiModelPicker(res, {
+          msgEl: msg,
+          pickerEl: $('srModelsPicker'),
+          providerEl: $('srProviderSel'),
+          modelEl: $('srModelInput'),
+          retestFn: runSplitModalApiTest,
+        });
+      } catch (err) {
+        if (msg) { msg.style.color = 'var(--bad)'; msg.textContent = `❌ ${err.message}`; }
+        if ($('srModelsPicker')) $('srModelsPicker').hidden = true;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔌 测试并拉取该站可用模型';
+      }
+    };
+    $('btnSrTestApi').onclick = runSplitModalApiTest;
+  }
 
   const getSelectedSplitLayerIds = () => {
     const scope = $('splitScopeSel').value;

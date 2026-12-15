@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LayerCraft Studio · 开源 AI 拆图工作台</title>
   <link rel="icon" type="image/png" href="/static/img/logo.png?v=5.0" />
-  <link rel="stylesheet" href="/static/css/studio.css?v=9.5" />
+  <link rel="stylesheet" href="/static/css/studio.css?v=9.6" />
 </head>
 <body data-theme="dark" data-layout="ps" data-font-scale="md" data-ws="work">
   <!-- 自定义壁纸底层（支持自由缩放、拖拽定位与毛玻璃压暗遮罩，绝不影响画布精准审色） -->
@@ -19,7 +19,7 @@
       <img src="/static/img/logo.png?v=5.0" alt="LayerCraft Studio" style="width:84px;height:84px;border-radius:19px;box-shadow:0 10px 30px rgba(56,189,248,0.30);" />
       <div style="display:flex;align-items:center;gap:8px;">
         <span style="font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#f8fafc;">LayerCraft Studio</span>
-        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,0.18);color:#7dd3fc;border:1px solid rgba(56,189,248,0.38);">v0.2.5-beta</span>
+        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,0.18);color:#7dd3fc;border:1px solid rgba(56,189,248,0.38);">v0.2.5-hotfix1</span>
       </div>
       <div style="font-size:12.5px;color:#8c96a8;margin-top:-6px;">4K / 5K 二次元商业级拆图、精修与特效工坊</div>
       <div style="width:248px;height:4px;border-radius:999px;margin-top:8px;background:rgba(255,255,255,0.08);overflow:hidden;">
@@ -232,7 +232,7 @@
             <div class="hsh-brand-meta">
               <div class="hsh-title-row">
                 <h1 class="ps-hero-title hsh-title">LayerCraft Studio</h1>
-                <span class="hsh-ver-badge">v0.2.5-beta</span>
+                <span class="hsh-ver-badge">v0.2.5-hotfix1</span>
               </div>
               <p class="hsh-sub">原画前置扩图超分 · 精拆补洞 · 1:1 质感核对 · 3D 展开与微动验收</p>
             </div>
@@ -2133,28 +2133,29 @@
               </select>
             </div>
             <div class="form-row">
-              <div><label for="setApiModel">生图拆层模型 (Image Model ID)</label><small>负责实际拆层与部件重绘，例如 gemini-nano-banana-3 / gpt-image-1</small></div>
-              <input id="setApiModel" class="form-input" type="text" placeholder="gemini-nano-banana-3" />
+              <div><label for="setApiModel">生图拆层模型 (Image Model ID)</label><small>不同中转站的生图模型名不同，建议填完 Key 与地址后点下方「测试并拉取可用模型」一键点选</small></div>
+              <input id="setApiModel" class="form-input" type="text" placeholder="gemini-2.5-flash-image-preview / nano-banana / gpt-image-1" />
             </div>
             <div class="form-row">
-              <div><label for="setApiPlanModel">看图规划 / 助手对话模型 (Vision Text Model)</label><small>负责第一步自动看图规划图层树与 AI 助手对话，例如 gemini-3.8-flash / gpt-4o-mini（留空则沿用上方模型）</small></div>
-              <input id="setApiPlanModel" class="form-input" type="text" placeholder="gemini-3.8-flash" />
+              <div><label for="setApiPlanModel">看图规划 / 助手对话模型 (Vision Text Model)</label><small>负责第一步自动看图规划图层树与 AI 助手对话，例如 gemini-2.5-flash / gpt-4o-mini（留空则沿用上方模型）</small></div>
+              <input id="setApiPlanModel" class="form-input" type="text" placeholder="gemini-2.5-flash 或 gpt-4o-mini（留空沿用上方）" />
             </div>
             <div class="form-row">
               <div><label for="setApiKey">API Key（本地加密保存）</label><small>仅保存在本机 user_settings.json；填入 Gemini / OpenAI 兼容 Key 即可使用 AI 自动规划拆层</small></div>
               <input id="setApiKey" class="form-input" type="password" placeholder="sk-... 或 AIza..." autocomplete="off" />
             </div>
             <div class="form-row">
-              <div><label for="setApiEndpoint">API 接口地址 / Base URL（用中转站 / OneAPI 必填！）</label><small>中转站请填入带 /v1 的完整地址；Google 官方 Gemini Key 可留空</small></div>
-              <input id="setApiEndpoint" class="form-input" type="text" placeholder="https://你的中转站域名/v1（Google 官方留空）" />
+              <div><label for="setApiEndpoint">API 接口地址 / Base URL（用中转站 / OneAPI 必填！）</label><small>直接填中转站域名即可（系统自动适配 /v1 与 /v1beta，不会填错）；Google 官方 Key 留空</small></div>
+              <input id="setApiEndpoint" class="form-input" type="text" placeholder="https://你的中转站域名（Google 官方留空）" />
             </div>
             <div class="form-row">
               <div><label for="setApiWebhook">返工事件 Webhook 回调地址</label><small>点击「打回返工」时自动 POST JSON 到外部自动化服务</small></div>
               <input id="setApiWebhook" class="form-input" type="text" placeholder="http://127.0.0.1:9000/webhook/rework" />
             </div>
             <div id="apiTestResult" class="hint-text" style="min-height:18px;margin-top:2px"></div>
+            <div id="apiModelsPicker" class="api-model-picker" hidden></div>
             <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:6px">
-              <button id="btnTestApiSettings" class="btn primary-soft" type="button">🔌 测试 API 连通性</button>
+              <button id="btnTestApiSettings" class="btn primary-soft" type="button">🔌 测试并拉取可用模型</button>
               <button id="btnSaveApiSettings" class="btn primary" type="button">保存 API 配置</button>
             </div>
 
@@ -2269,7 +2270,7 @@
               <div>
                 <div style="font-size:16px;font-weight:800;color:var(--text-1)">
                   LayerCraft Studio
-                  <span id="aboutVerPill" class="about-ver-pill">v0.2.5-beta</span>
+                  <span id="aboutVerPill" class="about-ver-pill">v0.2.5-hotfix1</span>
                 </div>
                 <div id="aboutRuntimeMeta" style="font-size:12px;color:var(--text-3);margin-top:4px">
                   作者：夜莺Night · 交流群：1126290785 · 面向 Live2D / Spine / 4K-5K 动态壁纸
@@ -2510,12 +2511,12 @@
               <label for="srProviderSel">模型接口类型</label>
               <select id="srProviderSel" class="form-input">
                 <option value="gemini">Google Gemini / Banana Image API</option>
-                <option value="openai">OpenAI Compatible (/images/edits)</option>
+                <option value="openai">OpenAI Compatible（含 OneAPI / NewAPI / 中转站）</option>
               </select>
             </div>
             <div class="form-stack">
               <label for="srModelInput">图像模型 ID</label>
-              <input id="srModelInput" class="form-input" type="text" placeholder="gemini-2.5-flash-image-preview 或 gpt-image-1" />
+              <input id="srModelInput" class="form-input" type="text" placeholder="gemini-2.5-flash-image-preview 或点下方拉取" />
             </div>
             <div class="form-stack">
               <label for="srApiKeyInput">API Key（自动加密保存于本机）</label>
@@ -2523,9 +2524,15 @@
             </div>
             <div class="form-stack">
               <label for="srEndpointInput">自定义代理 Endpoint（可选）</label>
-              <input id="srEndpointInput" class="form-input" type="text" placeholder="留空走官方地址，或填中转站 URL" />
+              <input id="srEndpointInput" class="form-input" type="text" placeholder="填中转站域名即可（官方留空）" />
             </div>
           </div>
+
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
+            <button id="btnSrTestApi" class="btn primary-soft" type="button" style="height:30px;padding:0 12px">🔌 测试并拉取该站可用模型</button>
+            <span id="srApiTestMsg" class="hint-text" style="flex:1;min-width:180px"></span>
+          </div>
+          <div id="srModelsPicker" class="api-model-picker" hidden></div>
 
           <div id="srProgBox" class="prog-card" hidden style="margin-top:10px">
             <div class="prog-head">
@@ -2755,10 +2762,11 @@
               <input id="swApiEndpoint" class="form-input" type="text" placeholder="https://api.example.com/v1" />
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:10px;margin-top:2px">
-            <button id="btnSwTestApi" type="button" class="btn primary-soft">🔌 测试 API 连通性</button>
-            <span id="swApiTestMsg" class="hint-text"></span>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:2px">
+            <button id="btnSwTestApi" type="button" class="btn primary-soft">🔌 测试并拉取可用模型</button>
+            <span id="swApiTestMsg" class="hint-text" style="flex:1;min-width:200px"></span>
           </div>
+          <div id="swModelsPicker" class="api-model-picker" hidden></div>
         </div>
 
         <!-- 底部步骤操作栏 -->
@@ -3044,6 +3052,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/app.js?v=9.11"></script>
+  <script type="module" src="/static/js/app.js?v=9.13"></script>
 </body>
 </html>

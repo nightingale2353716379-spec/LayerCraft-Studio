@@ -137,7 +137,7 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
         "provider": "custom_agent",
         "endpoint": "",
         "apiKey": "",
-        "model": "gemini-nano-banana-3",
+        "model": "gemini-2.5-flash-image-preview",
         "webhookUrl": "",
         "autoWatchRework": True,
     },
@@ -1063,9 +1063,41 @@ def _call_ai_vision_planner(orig_path: Path, settings: dict) -> list[dict[str, A
                 ]
             }]
         }
-        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
-        raw = _urlopen_json(req, timeout=60)
-        text = raw["candidates"][0]["content"]["parts"][0]["text"]
+        headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
+        if _is_custom_relay_endpoint(endpoint):
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+        try:
+            raw = _urlopen_json(req, timeout=60)
+            text = raw["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception as gem_exc:
+            # 若自定义中转站未开 Gemini 原生文本路径，自动尝试同站 OpenAI /v1/chat/completions 兜底
+            if _is_custom_relay_endpoint(endpoint) and ("404" in str(gem_exc) or "405" in str(gem_exc) or _is_fatal_api_config_error(str(gem_exc))):
+                oa_url = f"{_normalize_openai_base(endpoint)}/chat/completions"
+                oa_body = {
+                    "model": m_name,
+                    "messages": [{
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": sys_prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                        ],
+                    }],
+                    "temperature": 0.3,
+                }
+                oa_req = urllib.request.Request(
+                    oa_url,
+                    data=json.dumps(oa_body).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+                    method="POST",
+                )
+                try:
+                    oa_raw = _urlopen_json(oa_req, timeout=60)
+                    text = oa_raw["choices"][0]["message"]["content"]
+                except Exception:
+                    raise gem_exc
+            else:
+                raise
     else:
         m_name = model or "gpt-4o-mini"
         base = _normalize_openai_base(endpoint)
@@ -1610,24 +1642,153 @@ def _unmix_isolated_part(gen_pil: Image.Image, orig_rgb: np.ndarray, key_mode: s
 
 
 def _normalize_gemini_base(endpoint: str) -> str:
+    """将各种中转站 Base URL 稳健归一化为 Gemini 原生 /v1beta 基址，避免用户误填 /v1 或 /chat/completions 导致 404/503。"""
     ep = (endpoint or "").strip().rstrip("/")
     if not ep:
         return "https://generativelanguage.googleapis.com/v1beta"
-    if ep.endswith("/v1beta") or ep.endswith("/v1"):
+    # 剔除用户从 OpenAI 文档复制过来的冗余尾部路径
+    for suffix in ("/chat/completions", "/images/edits", "/images/generations", "/models"):
+        if ep.lower().endswith(suffix):
+            ep = ep[: -len(suffix)].rstrip("/")
+    if ep.lower().endswith("/v1beta") or ep.lower().endswith("/v1alpha"):
         return ep
+    # 大多数 OneAPI / NewAPI 中转站 Gemini 原生路由在 /v1beta 而非 /v1，自动纠正误填的 /v1
+    if ep.lower().endswith("/v1"):
+        ep = ep[:-3].rstrip("/")
     return f"{ep}/v1beta"
 
 
 def _normalize_openai_base(endpoint: str) -> str:
+    """将各种中转站 Base URL 稳健归一化为 OpenAI 兼容 /v1 基址。"""
     ep = (endpoint or "").strip().rstrip("/")
     if not ep:
         return "https://api.openai.com/v1"
-    if ep.endswith("/v1"):
+    for suffix in ("/chat/completions", "/images/edits", "/images/generations", "/models"):
+        if ep.lower().endswith(suffix):
+            ep = ep[: -len(suffix)].rstrip("/")
+    if ep.lower().endswith("/v1beta") or ep.lower().endswith("/v1alpha"):
+        ep = ep.rsplit("/", 1)[0].rstrip("/")
+    if ep.lower().endswith("/v1"):
         return ep
     return f"{ep}/v1"
 
 
+def _is_fatal_api_config_error(msg: str) -> bool:
+    """判断是否为必死配置/鉴权/渠道缺失错误（遇此类错误绝不盲目重试，且队列首层立即熔断）。"""
+    low = (msg or "").lower()
+    fatal_tokens = (
+        "model_not_found",
+        "no available channel",
+        "does not exist",
+        "invalid_api_key",
+        "incorrect api key",
+        "api key not valid",
+        "permission_denied",
+        "insufficient_quota",
+        "quota exceeded",
+        "余额不足",
+        "令牌无效",
+        "无可用渠道",
+        "未找到模型",
+        "http 401",
+        "http 403",
+    )
+    return any(t in low for t in fatal_tokens)
+
+
+def _is_custom_relay_endpoint(endpoint: str) -> bool:
+    ep = (endpoint or "").strip().lower()
+    if not ep:
+        return False
+    return not any(h in ep for h in ("generativelanguage.googleapis.com", "api.openai.com"))
+
+
+def _classify_relay_models(models: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """将中转站返回的原始模型列表去重并智能分拣为：全部 / 生图拆层候选 / 看图规划候选。"""
+    seen: set[str] = set()
+    all_models: list[str] = []
+    for raw_m in models:
+        m = str(raw_m or "").strip()
+        if m.startswith("models/"):
+            m = m[7:]
+        if not m or m in seen:
+            continue
+        seen.add(m)
+        all_models.append(m)
+
+    img_keys = (
+        "banana", "flash-image", "pro-image", "image-preview", "image-gen", "imagen",
+        "gpt-image", "dall-e", "dalle", "flux", "seedream", "kontext", "ideogram",
+        "recraft", "midjourney", "mj-", "cogview", "kolors", "qwen-image", "image",
+    )
+    img_exclude = ("embedding", "moderation", "tts", "whisper", "audio", "realtime", "transcribe", "rerank", "video", "veo", "sora")
+    vision_keys = ("flash", "pro", "gpt-4o", "gpt-4.1", "gpt-5", "claude", "gemini", "qwen", "vl", "vision")
+
+    image_models: list[str] = []
+    vision_models: list[str] = []
+    for m in all_models:
+        ml = m.lower()
+        if any(ex in ml for ex in img_exclude):
+            continue
+        if any(k in ml for k in img_keys):
+            image_models.append(m)
+        elif any(k in ml for k in vision_keys):
+            vision_models.append(m)
+
+    # 生图候选按最适合二次元拆图的优先级排序（banana / gemini image / gpt-image 靠前）
+    def _img_rank(name: str) -> tuple[int, str]:
+        nl = name.lower()
+        if "banana" in nl:
+            return (0, nl)
+        if "gemini" in nl and "image" in nl:
+            return (1, nl)
+        if "gpt-image" in nl:
+            return (2, nl)
+        if "seedream" in nl or "kontext" in nl or "flux" in nl:
+            return (3, nl)
+        return (4, nl)
+
+    image_models.sort(key=_img_rank)
+    return all_models, image_models, vision_models
+
+
+def _fetch_models_by_protocol(protocol: str, endpoint: str, api_key: str, timeout: int = 18) -> list[str]:
+    """按指定协议拉取中转站 / 官方的可用模型 ID 列表（兼容多种 JSON 字段形态）。"""
+    import urllib.request
+
+    if protocol == "gemini":
+        base = _normalize_gemini_base(endpoint)
+        url = f"{base}/models?key={api_key}"
+        headers = {"x-goog-api-key": api_key}
+        if _is_custom_relay_endpoint(endpoint):
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        raw = _urlopen_json(req, timeout=timeout, max_retries=0)
+        items = raw.get("models") or raw.get("data") or []
+        out = []
+        for m in items:
+            if isinstance(m, dict):
+                out.append(str(m.get("name") or m.get("id") or "").replace("models/", ""))
+            elif isinstance(m, str):
+                out.append(m.replace("models/", ""))
+        return [x for x in out if x]
+
+    base = _normalize_openai_base(endpoint)
+    url = f"{base}/models"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"}, method="GET")
+    raw = _urlopen_json(req, timeout=timeout, max_retries=0)
+    items = raw.get("data") or raw.get("models") or []
+    out = []
+    for m in items:
+        if isinstance(m, dict):
+            out.append(str(m.get("id") or m.get("name") or "").replace("models/", ""))
+        elif isinstance(m, str):
+            out.append(m.replace("models/", ""))
+    return [x for x in out if x]
+
+
 def _urlopen_json(req, timeout: int = 120, max_retries: int = 3) -> dict:
+    import http.client
     import urllib.error
     import urllib.request
     # 注入标准客户端请求头，防止 Cloudflare WAF (1010) 拦截 Python 默认 urllib User-Agent！
@@ -1645,16 +1806,20 @@ def _urlopen_json(req, timeout: int = 120, max_retries: int = 3) -> dict:
         except urllib.error.HTTPError as e:
             body = ""
             try:
-                body = e.read().decode("utf-8", errors="ignore")[:320]
+                body = e.read().decode("utf-8", errors="ignore")[:380]
             except Exception:
                 pass
-            # 对 429 限流 / 502 / 503 / 504 临时过载自动退避重试，极大提升批量排队拆层成功率
+            full_msg = f"HTTP {e.code} {e.reason}: {body or '请检查 API Key、模型名与中转地址'}"
+            # 重要：很多 OneAPI / NewAPI 中转站给 model_not_found / 无可用渠道 返回 HTTP 503！遇到此类必死配置错误绝不白等重试！
+            if _is_fatal_api_config_error(full_msg):
+                raise RuntimeError(full_msg) from e
+            # 对真正临时性的 429 限流 / 502 / 503 / 504 过载自动退避重试
             if e.code in (429, 502, 503, 504) and attempt < max_retries:
                 time.sleep(backoff_delays[min(attempt, len(backoff_delays) - 1)])
                 last_err = RuntimeError(f"HTTP {e.code} {e.reason}: {body or '服务繁忙/限流'}")
                 continue
-            raise RuntimeError(f"HTTP {e.code} {e.reason}: {body or '请检查 API Key、模型名与中转地址'}") from e
-        except (urllib.error.URLError, TimeoutError, ConnectionResetError, OSError) as e:
+            raise RuntimeError(full_msg) from e
+        except (urllib.error.URLError, http.client.IncompleteRead, http.client.RemoteDisconnected, TimeoutError, ConnectionResetError, OSError) as e:
             if attempt < max_retries:
                 time.sleep(backoff_delays[min(attempt, len(backoff_delays) - 1)])
                 last_err = e
@@ -1766,6 +1931,28 @@ def _call_ai_split_single_layer(orig_path: Path, layer: dict, api_cfg: dict) -> 
             f"Only naturally complete hidden roots/edges cleanly where overlapped by upper parts.{rev_clause}"
         )
 
+    def _try_openai_chat_image(target_model: str) -> Image.Image | None:
+        oa_url = f"{_normalize_openai_base(endpoint)}/chat/completions"
+        oa_body = {
+            "model": target_model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                ],
+            }],
+            "modalities": ["image", "text"],
+        }
+        oa_req = urllib.request.Request(
+            oa_url,
+            data=json.dumps(oa_body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+            method="POST",
+        )
+        oa_raw = _urlopen_json(oa_req, timeout=120)
+        return _extract_image_from_chat_completion(oa_raw)
+
     if provider == "gemini":
         m_name = model or "gemini-2.5-flash-image-preview"
         base = _normalize_gemini_base(endpoint)
@@ -1779,47 +1966,47 @@ def _call_ai_split_single_layer(orig_path: Path, layer: dict, api_cfg: dict) -> 
             }],
             "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
         }
+        headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
+        if _is_custom_relay_endpoint(endpoint):
+            headers["Authorization"] = f"Bearer {api_key}"
         req = urllib.request.Request(
             url,
             data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            headers=headers,
             method="POST",
         )
-        raw = _urlopen_json(req, timeout=120)
+        try:
+            raw = _urlopen_json(req, timeout=120)
+        except Exception as gem_exc:
+            # 许多 OneAPI / NewAPI 中转站只把 Gemini/Banana 生图模型挂在 OpenAI /v1/chat/completions 通道下：自动静默尝试一次兜底！
+            err_s = str(gem_exc)
+            if _is_custom_relay_endpoint(endpoint) and ("404" in err_s or "405" in err_s or "not supported" in err_s.lower() or "model_not_found" in err_s.lower() or "no available channel" in err_s.lower()):
+                try:
+                    fb_img = _try_openai_chat_image(m_name)
+                    if fb_img is not None:
+                        return fb_img, key_mode
+                except Exception:
+                    pass
+            raise
         for cand in raw.get("candidates") or []:
             for part in (cand.get("content") or {}).get("parts") or []:
                 inl = part.get("inlineData") or part.get("inline_data")
                 if inl and inl.get("data"):
                     img_bytes = base64.b64decode(inl["data"])
                     return Image.open(io.BytesIO(img_bytes)).convert("RGB"), key_mode
+        # 部分中转站走 Gemini 路径却返回 OpenAI choices 结构，顺手兼容解析
+        alt_img = _extract_image_from_chat_completion(raw)
+        if alt_img is not None:
+            return alt_img, key_mode
         raise RuntimeError(f"Gemini 模型未返回图像内容（请确认模型 {m_name} 支持图像输出）")
 
-    # OpenAI 兼容模式：自动判断 /images/edits 还是中转站 /chat/completions（如用 OpenAI 协议调 Gemini/NanoBanana！）
+    # OpenAI 兼容模式：自动判断 /images/edits 还是中转站 /chat/completions（如用 OpenAI 协议调 Gemini/NanoBanana/Seedream！）
     m_name = model or "gpt-image-1"
     base = _normalize_openai_base(endpoint)
-    is_chat_image_model = any(k in m_name.lower() for k in ("gemini", "banana", "flash-image", "pro-image"))
+    is_chat_image_model = any(k in m_name.lower() for k in ("gemini", "banana", "flash-image", "pro-image", "image-preview", "seedream", "gpt-4o", "imagen"))
 
     if is_chat_image_model:
-        url = f"{base}/chat/completions"
-        chat_body = {
-            "model": m_name,
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                ],
-            }],
-            "modalities": ["image", "text"],
-        }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(chat_body).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-            method="POST",
-        )
-        raw = _urlopen_json(req, timeout=120)
-        img = _extract_image_from_chat_completion(raw)
+        img = _try_openai_chat_image(m_name)
         if img is not None:
             return img, key_mode
         raise RuntimeError(f"OpenAI 中转模型 {m_name} 未返回有效图像（请确认中转支持图像生成或切为 Gemini 原生模式）")
@@ -1856,11 +2043,12 @@ def _call_ai_split_single_layer(orig_path: Path, layer: dict, api_cfg: dict) -> 
 
 @v1_bp.route("/settings/test-api", methods=["POST"])
 def v1_test_api():
-    """内测必备：一键实测用户配置的 Gemini / OpenAI 兼容中转站 API 连通性与鉴权状态。"""
-    import urllib.request
+    """多中转站自适应连通测试：拉取真实模型列表、智能推荐生图/规划模型、双协议自动探测并杜绝假绿灯！"""
     payload = request.get_json(force=True) or {}
     saved_api = (load_user_settings().get("api") or {})
     provider = (payload.get("provider") or saved_api.get("provider") or "gemini").strip().lower()
+    if provider not in ("gemini", "openai"):
+        provider = "gemini"
     api_key = (payload.get("apiKey") or saved_api.get("apiKey") or "").strip()
     endpoint = (payload.get("endpoint") or saved_api.get("endpoint") or "").strip()
     model = (payload.get("model") or saved_api.get("model") or "").strip()
@@ -1869,40 +2057,89 @@ def v1_test_api():
         return jsonify({"ok": False, "error": "请先填入 API Key 再测试连接"}), 400
 
     t0 = time.perf_counter()
+    primary_err: Exception | None = None
+    models_raw: list[str] = []
+    suggested_provider = ""
+    alt_models_raw: list[str] = []
+
     try:
-        if provider == "gemini":
-            base = _normalize_gemini_base(endpoint)
-            url = f"{base}/models?key={api_key}"
-            req = urllib.request.Request(url, headers={"x-goog-api-key": api_key}, method="GET")
-            raw = _urlopen_json(req, timeout=20)
-            models = [m.get("name", "").replace("models/", "") for m in (raw.get("models") or [])]
-            ms = int((time.perf_counter() - t0) * 1000)
-            return jsonify({
-                "ok": True,
-                "provider": "gemini",
-                "latency_ms": ms,
-                "model_count": len(models),
-                "model_found": (not model) or any(model in m for m in models),
-                "message": f"Gemini 接口连通成功 ({ms}ms，可用模型 {len(models)} 个)",
-            })
-        else:
-            base = _normalize_openai_base(endpoint)
-            url = f"{base}/models"
-            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"}, method="GET")
-            raw = _urlopen_json(req, timeout=20)
-            models = [m.get("id", "") for m in (raw.get("data") or [])]
-            ms = int((time.perf_counter() - t0) * 1000)
-            return jsonify({
-                "ok": True,
-                "provider": "openai",
-                "latency_ms": ms,
-                "model_count": len(models),
-                "model_found": (not model) or any(model in m for m in models),
-                "message": f"OpenAI 兼容接口连通成功 ({ms}ms，可用模型 {len(models)} 个)",
-            })
+        models_raw = _fetch_models_by_protocol(provider, endpoint, api_key, timeout=18)
     except Exception as exc:
-        ms = int((time.perf_counter() - t0) * 1000)
-        return jsonify({"ok": False, "provider": provider, "latency_ms": ms, "error": str(exc)}), 502
+        primary_err = exc
+
+    # 若使用自定义中转站：主协议失败、或主协议里找不到所填模型/生图模型时，自动跨协议静默探测一次另一协议！
+    is_relay = _is_custom_relay_endpoint(endpoint)
+    alt_proto = "openai" if provider == "gemini" else "gemini"
+    all_primary, img_primary, vis_primary = _classify_relay_models(models_raw)
+    primary_has_model = bool((not model) or any(m.lower() == model.lower() for m in all_primary))
+
+    if is_relay and (primary_err is not None or (not primary_has_model) or (not img_primary)):
+        try:
+            alt_models_raw = _fetch_models_by_protocol(alt_proto, endpoint, api_key, timeout=14)
+        except Exception:
+            alt_models_raw = []
+
+    all_alt, img_alt, vis_alt = _classify_relay_models(alt_models_raw)
+    ms = int((time.perf_counter() - t0) * 1000)
+
+    if primary_err is not None and not all_alt:
+        return jsonify({"ok": False, "provider": provider, "latency_ms": ms, "error": str(primary_err)}), 502
+
+    # 合并展示策略：主协议通了就优先展示主协议模型，同时合并另一协议独有的模型并标注是否建议切换协议
+    if primary_err is not None and all_alt:
+        suggested_provider = alt_proto
+        all_models, image_models, vision_models = all_alt, img_alt, vis_alt
+        model_found = bool((not model) or any(m.lower() == model.lower() for m in all_models))
+    else:
+        # 若所填模型在主协议没有、但在另一协议存在，提示切换协议
+        if model and (not primary_has_model) and any(m.lower() == model.lower() for m in all_alt):
+            suggested_provider = alt_proto
+        elif (not img_primary) and img_alt:
+            suggested_provider = alt_proto
+        # 合并去重供用户一眼看到该站全部可用模型
+        merged_raw = list(all_primary) + [m for m in all_alt if m not in set(all_primary)]
+        all_models, image_models, vision_models = _classify_relay_models(merged_raw)
+        model_found = bool((not model) or any(m.lower() == model.lower() for m in all_primary))
+
+    rec_img = image_models[0] if image_models else ""
+    rec_plan = vision_models[0] if vision_models else (all_models[0] if all_models else "")
+    proto_label = "Gemini 原生协议" if provider == "gemini" else "OpenAI 兼容协议"
+    alt_label = "OpenAI 兼容协议" if alt_proto == "openai" else "Gemini 原生协议"
+
+    warning = ""
+    if primary_err is not None and all_alt:
+        warning = f"当前 {proto_label} 未连通，但自动探测到该中转站的「{alt_label}」可用（共 {len(all_models)} 个模型），请一键切换协议！"
+        message = warning
+    elif model and not model_found:
+        if suggested_provider:
+            warning = f"接口已通 ({ms}ms)，但当前 {proto_label} 中不存在「{model}」；已在「{alt_label}」检测到可用模型，建议切换协议或在下方一键点选！"
+        elif image_models:
+            warning = f"接口已通 ({ms}ms，共 {len(all_models)} 个模型)，但该站不存在「{model}」！请在下方点选该站真实生图模型（推荐：{rec_img}）。"
+        else:
+            warning = f"接口已通 ({ms}ms，共 {len(all_models)} 个模型)，但该分组不存在「{model}」且未检测到明显生图模型（请检查中转站令牌分组是否包含画图/Banana/Image 渠道）。"
+        message = warning
+    else:
+        if not image_models and not model:
+            warning = f"{proto_label} 已通 ({ms}ms，共 {len(all_models)} 个模型)，但未识别到明显生图模型，请确认分组是否包含画图渠道。"
+            message = warning
+        else:
+            message = f"{proto_label} 连通成功 ({ms}ms，共 {len(all_models)} 个可用模型" + (f"，其中 {len(image_models)} 个生图模型" if image_models else "") + ")"
+
+    return jsonify({
+        "ok": True,
+        "provider": provider,
+        "latency_ms": ms,
+        "model_count": len(all_models),
+        "model_found": model_found,
+        "models": all_models[:120],
+        "image_models": image_models[:40],
+        "vision_models": vision_models[:30],
+        "recommended_image_model": rec_img,
+        "recommended_plan_model": rec_plan,
+        "suggested_provider": suggested_provider,
+        "warning": warning,
+        "message": message,
+    })
 
 
 # ============================================================================
@@ -2449,7 +2686,7 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
                 log(f"✅ 完成 {lname}")
             except Exception as exc:
                 failed_count += 1
-                err_txt = str(exc)[:180]
+                err_txt = str(exc)[:240]
                 log(f"❌ {lname} 失败：{err_txt}")
                 with srv._LOCK:
                     data, cfg_path = srv.load_project(project_id)
@@ -2460,6 +2697,11 @@ def _run_ai_split_worker(project_id: str, target_ids: list[str], api_cfg: dict):
                         data["tree"] = srv.strip_runtime_fields(tree)
                         cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
                 publish_event("progress_updated", {"project_id": project_id, "layer_id": lid, "progress": {"state": "error", "percent": 0, "stage": f"拆层失败：{err_txt[:60]}"}})
+                # 配置/模型缺失/鉴权必死错误：立即熔断队列，绝不浪费时间连续报错几十层！
+                if _is_fatal_api_config_error(err_txt):
+                    used_m = (api_cfg.get("model") or "").strip() or "未填模型名"
+                    log(f"⛔ 检测到中转站配置/渠道错误（模型「{used_m}」在当前分组不可用或鉴权失败），已自动熔断停止后续 {len(target_ids) - idx - 1} 层！请点「测试并拉取可用模型」一键点选该站真实生图模型后重试。")
+                    break
 
         # 拆层收尾强制自动自检（仅在至少成功拆出 1 层时运行，避免全失败时卡住！）
         qc_report = None
@@ -3034,7 +3276,7 @@ def v1_download_fx_export(project_id: str, filename: str):
 # ============================================================================
 # 自动更新系统（GitHub Releases 检测 + 保留用户工程/配置的静默热更新）
 # ============================================================================
-APP_VERSION = "0.2.5-beta"
+APP_VERSION = "0.2.5-hotfix1"
 GITHUB_REPO = "nightingale2353716379-spec/LayerCraft-Studio"
 _UPDATE_LOCK = threading.RLock()
 _UPDATE_STATE: dict[str, Any] = {
